@@ -297,6 +297,17 @@ def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "")
         # Round label: post-specific if mentioned, otherwise inherits thread round label
         post_round = extract_round_label(content_text) or thread_round_label
 
+        # Post direct URL
+        post_url = ""
+        post_link_el = el.select_one(".message-attribution a[href*='post-'], .message-attribution a")
+        if post_link_el and post_link_el.get("href"):
+            href = post_link_el.get("href")
+            post_url = urllib.parse.urljoin(SMOGON_BASE_URL, href)
+        elif post_id:
+            post_num = re.sub(r"[^\d]", "", post_id)
+            if post_num:
+                post_url = f"{SMOGON_BASE_URL}/forums/posts/{post_num}/"
+
         posts.append({
             "post_id": post_id,
             "thread_id": thread_id,
@@ -305,6 +316,7 @@ def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "")
             "content": content_text,
             "replay_links": replay_links,
             "round_label": post_round,
+            "post_url": post_url,
         })
 
     return posts
@@ -551,6 +563,7 @@ class SmogonCrawler:
                 content=post["content"],
                 replay_links=post["replay_links"],
                 round_label=post.get("round_label"),
+                post_url=post.get("post_url"),
             )
 
         if last_post_date:

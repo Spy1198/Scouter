@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""CLI entrypoint for Scout Core pipeline stage.
+
+Usage:
+    # List candidate tournament subforums
+    python scout.py --list-subforums
+
+    # Dry-run search for a player (zero network requests)
+    python scout.py --player Alice --format gen9ou --dry-run
+
+    # Full pipeline run with approved tournament crawl
+    python scout.py --player Alice --format gen9ou --since 2026-01-01 --subforums 463 --crawl-approved --output alice.json
+"""
+
+import sys
+import os
+import json
+import argparse
+import logging
+
+from config import DEFAULT_DB_PATH
+from db import ScoutingDB
+from pipeline import (
+    get_candidate_subforums,
+    estimate_pipeline_requests,
+    run_pipeline,
+)
+from crawler import parse_since_timestamp
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Scout Core: Pokémon Showdown and Smogon Tournament Scouting Pipeline",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--player",
+        type=str,
+        help="Target player's Showdown or Smogon username",
+    )
+    parser.add_argument(
+        "--format",
+        type=str,
+        default="gen9ou",
+        help="Format tier (e.g. gen9ou, gen9ubers, gen8ou). Default: gen9ou",
+    )
+    parser.add_argument(
+        "--since",
+        type=str,
+        default="0",
+        help="Filter replays uploaded on or after date (YYYY-MM-DD) or unix timestamp",
+    )
+    parser.add_argument(
+        "--subforums",
+        type=str,
+        help="Comma-separated candidate subforum numbers/IDs/URLs to crawl, or 'all'",
+    )
+    parser.add_argument(
+        "--list-subforums",
+        action="store_true",
+        help="List candidate tournament subforums from config/cache and exit",
+    )
+    parser.add_argument(
+        "--crawl-approved",
+        action="store_true",
+        help="Explicitly approve crawling the specified Smogon tournament subforums",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simulate execution making zero network requests and show request estimate",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=1.0,
+        help="Delay in seconds between HTTP requests (default: 1.0)",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        help="Path to save output JSON data",
+    )
+    parser.add_argument(
+        "--db",
+        type=str,
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite database path (default: {DEFAULT_DB_PATH})",
+    )
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Enable verbose debug logging",
+    )
+    return parser.parse_args()
+
+
+def print_candidate_subforums(candidates):
+    print("=" * 70)
+    print("CANDIDATE TOURNAMENT SUBFORUMS")
+    print("=" * 70)
+    for idx, c in enumerate(candidates, 1):
+        cached_str = "Cached" if c["cached"] else "Not Cached"
+        print(f"[{idx:2d}] {c['name']:<35} (ID: {c['id']:<5} | {cached_str})")
+        print(f"     URL: {c['url']}")
+    print("=" * 70)
+    print("To crawl any of these, specify their number or ID with --subforums <id> --crawl-approved")
+
+
+def print_dry_run_estimate(player, format_tier, since, estimate, selected_subforums):
+    print("\n" + "=" * 70)
+    print("[DRY-RUN ESTIMATION]")
+    print(f"Target Player: {player}")
+    print(f"Format Tier:   {format_tier}")
+    print(f"Since:         {since}")
+    if selected_subforums:
+        print(f"Subforums:     {', '.join(selected_subforums)}")
+    else:
+        print("Subforums:     None selected")
+    print("-" * 70)
+    print("Estimated HTTP Requests:")
+    print(f"  - Showdown Replay Search: ~{estimate['search_requests']} requests")
+    print(f"  - Smogon Forum Crawl:     ~{estimate['forum_requests']} requests")
+    print(f"  - Missing Replay Logs:    ~{estimate['replay_log_requests']} requests")
+    print(f"  - TOTAL ESTIMATED:        ~{estimate['total_estimated_requests']} requests")
+    print("=" * 70 + "\n")
+
+
+def print_summary(results):
+    stats = results.get("stats", {})
+    alts = results.get("scouted_alts", [])
+    names_used = results.get("showdown_names_used", [])
+
+    print("\n" + "=" * 70)
+    print("[SCOUT PIPELINE SUMMARY]")
+    print("=" * 70)
+    print(f"Target Player:      {results.get('target_player')}")
+    print(f"Format Tier:        {results.get('format')}")
+    print(f"Total Games:        {stats.get('total_games', 0)}")
+    print(f"Wins:               {stats.get('wins', 0)}")
+    print(f"Losses:             {stats.get('losses', 0)}")
+    print(f"Ties:               {stats.get('ties', 0)}")
+    print(f"Unknown:            {stats.get('unknown', 0)}")
+    print(f"Alts Discovered:    {len(alts)} ({', '.join(alts)})")
+    if names_used:
+        print(f"Showdown Names:     {', '.join(names_used)}")
+    print(f"Unconfirmed Count:  {stats.get('unconfirmed_count', 0)}")
+    print("=" * 70 + "\n")
+
+
+def main():
+    args = parse_args()
+
+    # Configure logging
+    log_level = logging.DEBUG if args.verbose else logging.INFO
+    logging.basicConfig(level=log_level, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    db = ScoutingDB(args.db)
+    candidates = get_candidate_subforums(db=db)
+
+    # 1. Handle --list-subforums
+    if args.list_subforums:
+        print_candidate_subforums(candidates)
+        return 0
+
+    if not args.player:
+        print("Error: --player is required (unless using --list-subforums)", file=sys.stderr)
+        return 1
+
+    since_ts = parse_since_timestamp(args.since)
+
+    # Resolve selected subforums
+    selected_subforum_urls = []
+    if args.subforums:
+        raw_selections = [s.strip() for s in args.subforums.split(",")]
+        if "all" in [s.lower() for s in raw_selections]:
+            selected_subforum_urls = [c["url"] for c in candidates]
+        else:
+            for s in raw_selections:
+                matched = False
+                # Try index matching (1-based)
+                if s.isdigit():
+                    idx = int(s)
+                    if 1 <= idx <= len(candidates):
+                        selected_subforum_urls.append(candidates[idx - 1]["url"])
+                        matched = True
+                if not matched:
+                    # Try matching by ID or URL snippet
+                    for c in candidates:
+                        if s == c["id"] or s in c["url"] or s.lower() in c["name"].lower():
+                            if c["url"] not in selected_subforum_urls:
+                                selected_subforum_urls.append(c["url"])
+                            matched = True
+                            break
+                if not matched and s.startswith("/"):
+                    selected_subforum_urls.append(s)
+
+    # Check crawl approval
+    crawl_approved = args.crawl_approved
+    if selected_subforum_urls and not crawl_approved:
+        if not args.dry_run and sys.stdin.isatty():
+            print("Candidate subforums selected for crawling:")
+            for u in selected_subforum_urls:
+                print(f"  - {u}")
+            confirm = input("\nSmogon crawler approval required. Crawl these subforums? [y/N]: ").strip().lower()
+            if confirm in ("y", "yes"):
+                crawl_approved = True
+            else:
+                print("Crawl not approved. Skipping Smogon forum crawling and proceeding with Showdown search only.")
+                selected_subforum_urls = []
+        elif not args.dry_run:
+            print("Notice: --subforums specified without --crawl-approved in non-interactive mode.")
+            print("Forum crawl skipped. To crawl, pass --crawl-approved explicitly.")
+            selected_subforum_urls = []
+
+    # 7. Always run --dry-run first and show request count
+    estimate = estimate_pipeline_requests(
+        player=args.player,
+        format_tier=args.format,
+        since_timestamp=since_ts,
+        subforums=selected_subforum_urls,
+        crawl_approved=crawl_approved,
+        db=db,
+    )
+    print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
+
+    # Execute pipeline (either in dry-run mode or live mode)
+    results = run_pipeline(
+        player=args.player,
+        format_tier=args.format,
+        since=args.since,
+        subforums=selected_subforum_urls if crawl_approved else None,
+        crawl_approved=crawl_approved,
+        dry_run=args.dry_run,
+        db=db,
+        delay=args.delay,
+    )
+
+    # Print summary at the end
+    print_summary(results)
+
+    # Save output if requested
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8") as f:
+                json.dump(results, f, indent=2)
+            print(f"Results exported successfully to {args.output}")
+        except Exception as e:
+            print(f"Error writing output to {args.output}: {e}", file=sys.stderr)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

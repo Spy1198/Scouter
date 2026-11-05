@@ -1,4 +1,4 @@
-# HANDOFF.md — Scout Core (Stages 1–4 & Name Resolution Complete)
+# HANDOFF.md — Scout Core (Stages 1–5 & CLI Complete)
 
 ## What is Done
 1. **Stage 1: Showdown Fetcher (`fetcher.py`)**:
@@ -8,10 +8,12 @@
 
 2. **Stage 2: SQLite Caching Layer (`db.py`)**:
    - Implemented `ScoutingDB` managing SQLite database (`scout.db`).
-   - Tables created: `replays`, `threads`, `posts` (including `round_label`), `player_alts`, `cached_pages`.
+   - Tables created: `replays`, `threads`, `posts` (including `round_label` and `post_url`), `player_alts`, `cached_pages`.
    - Methods for caching and retrieving replays, forum threads, posts, player alt mappings, and raw cached pages.
    - `thread_needs_recheck(thread_id, current_last_post_date)` compares the stored `last_post_date` against the current value from the forum listing; returns `True` only if posts are newer or thread is unseen.
    - `get_cached_replay_ids()` lists all cached replay IDs for rerun-without-network workflows.
+   - `find_posts_for_player(player_names)` finds forum posts referencing the player or their alts.
+   - Automatic migration adds `post_url` column to `posts` table if missing.
    - Deterministic connection lifecycle using `@contextmanager` to prevent Python 3.14 resource warnings.
 
 3. **Stage 3: Smogon Forum Crawler (`crawler.py`)**:
@@ -24,11 +26,11 @@
      - Dual-layer caching: raw HTML cached in `cached_pages` table, and threads skipped via `thread_needs_recheck` if `last_post_date` is unchanged.
      - Low volume: crawls only tournament subforums listed in `subforums.json`, filters threads by `--since` date, and supports `--max-requests`.
      - Dry-run mode (`--dry-run`): executes zero network requests and estimates HTTP request volume.
-     - DOM parsing: extracts post ID, author, date, text body, Showdown/Smogtours replay links, and round/week labels (`extract_round_label`).
+     - DOM parsing: extracts post ID, author, date, text body, Showdown/Smogtours replay links, round/week labels (`extract_round_label`), and direct XenForo post URLs (`post_url`) for spreadsheet hyperlinks.
 
 4. **Stage 4: Replay Log Parser (`parser.py`)**:
-   - `parse_replay_log(replay_data)` accepts a replay JSON dict (from the API or from DB cache via `log_data`).
-   - Extracts: both players' Showdown names, winner (`|win|`), turn count, uploadtime, formatid, each side's team (from `|poke|` lines plus `|switch|`/`|drag|` for revealed formes).
+   - `parse_replay_log(replay_data)` accepts a replay JSON dict (from the API or from DB cache via `log_data`) or raw log string.
+   - Extracts: both players' Showdown names, winner (`|win|`), explicit tie (`|tie|`), turn count, uploadtime, formatid, each side's team (from `|poke|` lines plus `|switch|`/`|drag|` for revealed formes).
    - Extracts moves used (`|move|`), abilities (`|-ability|`), items (`|-item|`/`|-enditem|`), and tera type (`|-terastallize|`).
    - Normalizes battle-only forme changes (`Aegislash-Blade` → `Aegislash`, `Darmanitan-Galar-Zen` → `Darmanitan-Galar`, etc.) via `FORME_ALIASES` dict. Strips `-*` suffix (e.g. `Zamazenta-*`).
    - Keeps real alternate formes (`Landorus-Therian`, `Ogerpon-Wellspring`, `Urshifu-Rapid-Strike`).
@@ -39,18 +41,29 @@
    - Comprehensive edge-case handling verified with unit tests:
      - **Player using an alt name**: Pre-configured in DB, discovered via post declaration (`playing as <Alt>`, `on alt <Alt>`), declared in pairings (`Alice (Alt) vs Bob`), and inferred from tournament opponent pairings.
      - **Forum name differs from Showdown name**: Matches handles differing in punctuation/casing automatically, infers battle handles from tournament matchups, and supports explicit mapping (`link_forum_identity`).
-     - **Multiple games between same players in one thread**: Tracks matches independently by `replay_id` (e.g. Bo3 sets or tiebreakers) with distinct win/loss results and round labels.
+     - **Multiple games between same players in one thread**: Tracks matches independently by `replay_id` (e.g. Bo3 sets or tiebreakers) with distinct win/loss results, dates, round labels, and forum post URLs.
      - **Replay linked in forum but missing from `search.json`**: Confirms forum-only replays (e.g. private Smogtours battles) with `source="forum"`; dual-source replays merge to `source="both"`.
-     - **Replays matching neither side**: Accurately classified as `UnconfirmedMatchRecord` with explicit `why_not_counted="Neither player matches target player or known alts"`, without polluting target player stats.
+     - **Strict Result Rule**: ONLY explicit `|tie|` events produce `result = "TIE"`. If winner matches neither player (or is missing), `result = "UNKNOWN"` and the match is routed to `unconfirmed` with an explanatory reason.
+     - **Replays matching neither side**: Classified as `UnconfirmedMatchRecord` with explicit `why_not_counted="Neither player matches target player or known alts"`, without polluting target player stats.
      - **Corrupted / 404 replay logs**: Categorized as `UnconfirmedMatchRecord` with `why_not_counted="Replay log missing or empty"`.
      - **Target player as P2**: Re-orients teams (`target_team` / `opponent_team`) and win/loss results accurately.
    - High-level orchestrator `resolve_player_matches(target_player, search_replays, forum_posts, ...)` merging search results and forum crawl posts into structured stats and records.
 
-6. **Testing & Verification**:
-   - 70 unit tests across `test_stages.py` (33 tests), `test_crawler.py` (16 tests), and `test_matcher.py` (21 tests) all passing.
-   - All crawler and matcher unit tests run completely offline using saved fixtures and mock providers.
-   - Includes test proving reruns make zero requests for unchanged threads and cached pages.
-   - Live smoke test verified against Smogon OST subforum and thread #3780035 (PoW solved in 5ms, 25 posts stored in SQLite, 4 total requests made, 0 requests on rerun).
+6. **Stage 5: Pipeline Orchestrator & CLI (`pipeline.py` & `scout.py`)**:
+   - `get_candidate_subforums(config_path, db)`: Discovers candidate tournament subforums from `subforums.json` or defaults and flags whether their listings/threads are cached in SQLite.
+   - `estimate_pipeline_requests(...)`: Calculates exact estimated HTTP requests for Showdown searches, forum listings, thread rechecks, and missing replay logs before making live calls.
+   - Smogon forum crawling approval gate: Forum crawling is NEVER initiated unless explicit user approval is granted (`crawl_approved=True` / `--crawl-approved`).
+   - Alt discovery feedback loop: Searches Showdown for the target player and all known alts -> parses replays and forum posts -> identifies new declared/inferred alts -> feeds new alts back into the search queue -> terminates when no new alts appear or hard cap (`max_alt_rounds`) is reached.
+   - Cache-first replay retrieval: Always checks `db.get_replay(rid)` first; only fetches missing replays over network and immediately stores them in SQLite. Cached replays never trigger network fetches.
+   - Output schema compliance: Confirmed games include tournament/week label, `post_url`, date, formatid, turn count, both Showdown names, result, both teams (with moves, abilities, items, and tera types), and `why_it_counts`. Unconfirmed games include `why_not_counted`, `post_url`, and reason strings. Includes alias list (`scouted_alts`) and Showdown names used (`showdown_names_used`).
+   - CLI Entrypoint (`scout.py`):
+     - `--list-subforums`: Lists candidate subforums with cache status and exits.
+     - `--dry-run`: Runs full flow without network calls, outputting estimated requests and simulated summary.
+     - Supports `--player`, `--format`, `--since`, `--subforums`, `--crawl-approved`, `--delay`, and `--output` (JSON). Always prints dry-run estimation first and full summary at completion.
+
+7. **Testing & Verification**:
+   - 90 unit tests across `test_stages.py` (33 tests), `test_crawler.py` (16 tests), `test_matcher.py` (21 tests), and `test_pipeline.py` (20 tests) all passing with zero network calls.
+   - All tests use mocks and fixtures. Reruns verify zero redundant network calls on cached data.
 
 ## Crawler Approval
 
@@ -59,134 +72,114 @@ Smogon staff have approved a polite, low-volume crawler. Rules:
 - 1–2 s delay between requests, one request at a time, retry with backoff, stop on repeated 403/429.
 - User-Agent: `ScoutCore/1.0 (Smogon user: SorRel)`.
 - Cache every page in SQLite and re-check a thread only if its latest-post date changed.
+- Candidate tournament subforums must be presented to the user; never crawl without explicit approval.
 
 ---
 
 ## Function Signatures for Subsequent Modules
 
-### `config.py`
+### `pipeline.py`
 ```python
-USER_AGENT = "ScoutCore/1.0 (Smogon user: SorRel)"
-SMOGON_BASE_URL = "https://www.smogon.com"
-ROBOTS_TXT_URL = "https://www.smogon.com/robots.txt"
-DEFAULT_DELAY = 1.5
-MAX_RETRIES = 3
-MAX_CONSECUTIVE_RATE_LIMITS = 3
-DEFAULT_DB_PATH = "scout.db"
-DEFAULT_TOURNAMENT_SUBFORUMS = [...]
+def get_candidate_subforums(config_path: str = None, db: ScoutingDB = None) -> list[dict]:
+    """Lists candidate tournament subforums with id, name, url, and cached boolean."""
+
+def estimate_pipeline_requests(player: str, format_tier: str, since_timestamp: int = 0, subforums: list[str] = None, crawl_approved: bool = False, db: ScoutingDB = None) -> dict:
+    """Calculates estimated HTTP requests before executing live calls."""
+
+def run_pipeline(
+    player: str,
+    format_tier: str,
+    since: str | int = 0,
+    subforums: list[str] = None,
+    crawl_approved: bool = False,
+    dry_run: bool = False,
+    db: ScoutingDB = None,
+    delay: float = 1.0,
+    max_alt_rounds: int = 5,
+    search_fetcher: Callable = None,
+    log_fetcher: Callable = None,
+    crawler: SmogonCrawler = None,
+) -> dict:
+    """Executes the full Scout Core pipeline data flow. Returns structured dictionary conforming to Excel output stage."""
 ```
 
-### `fetcher.py`
-```python
-def fetch_replay_search(player: str, format_tier: str, since_timestamp: int = 0, delay: float = 1.0) -> list:
-    """Fetches all public Showdown replays with pagination."""
-
-def fetch_replay_log(replay_id: str, delay: float = 0.5) -> dict:
-    """Fetches individual replay JSON log."""
+### Output Schema Structure (from `run_pipeline`)
+```json
+{
+  "target_player": "Alice",
+  "format": "gen9ou",
+  "since": "2026-01-01",
+  "since_timestamp": 1767225600,
+  "scouted_alts": ["Alice", "WonderWoman"],
+  "showdown_names_used": ["Alice", "WonderWoman"],
+  "confirmed": [
+    {
+      "replay_id": "gen9ou-12345",
+      "replay_url": "https://replay.pokemonshowdown.com/gen9ou-12345",
+      "post_url": "https://www.smogon.com/forums/posts/10934000/",
+      "thread_title": "Official Smogon Tournament XXII - Finals",
+      "round_label": "Finals",
+      "date": "2026-04-01",
+      "formatid": "gen9ou",
+      "turn_count": 25,
+      "player": "Alice",
+      "opponent": "Bob",
+      "result": "WIN",
+      "why_it_counts": "Target player 'Alice' matched player 1 (result: WIN)",
+      "target_team": [
+        {
+          "species": "Great Tusk",
+          "moves": ["Close Combat", "Earthquake", "Ice Spinner", "Rapid Spin"],
+          "ability": "Protosynthesis",
+          "item": "Booster Energy",
+          "tera_type": "Ice"
+        }
+      ],
+      "opponent_team": [...]
+    }
+  ],
+  "unconfirmed": [
+    {
+      "replay_id": "gen9ou-99999",
+      "replay_url": "https://replay.pokemonshowdown.com/gen9ou-99999",
+      "post_url": "https://www.smogon.com/forums/posts/10935000/",
+      "players": ["Charlie", "Dave"],
+      "winner": "Charlie",
+      "result": "UNKNOWN",
+      "why_not_counted": "Neither player matches target player or known alts"
+    }
+  ],
+  "stats": {
+    "total_games": 1,
+    "total_replays": 2,
+    "confirmed_count": 1,
+    "unconfirmed_count": 1,
+    "wins": 1,
+    "losses": 0,
+    "ties": 0,
+    "unknown": 1,
+    "alts": 2
+  }
+}
 ```
 
-### `db.py`
-```python
-class ScoutingDB:
-    def __init__(self, db_path: str = "scout.db"): ...
-    def save_replay(self, replay_id: str, format_tier: str, uploadtime: int, players: list, winner: str, log_data: dict): ...
-    def get_replay(self, replay_id: str) -> dict: ...
-    def save_thread(self, thread_id: str, title: str, url: str, last_post_date: int): ...
-    def get_thread(self, thread_id: str) -> dict: ...
-    def thread_needs_recheck(self, thread_id: str, current_last_post_date: int) -> bool: ...
-    def save_post(self, post_id: str, thread_id: str, author: str, date: str, content: str, replay_links: list, round_label: str = None): ...
-    def get_post(self, post_id: str) -> dict: ...
-    def get_posts_for_thread(self, thread_id: str) -> list: ...
-    def save_cached_page(self, url: str, content: str, status_code: int = 200): ...
-    def get_cached_page(self, url: str) -> dict: ...
-    def save_player_alt(self, primary_name: str, alt_name: str): ...
-    def get_player_alts(self, primary_name: str) -> list: ...
-    def get_cached_replay_ids(self) -> list: ...
-```
+### `scout.py` (CLI Usage)
+```bash
+# List candidate tournament subforums
+python scout.py --list-subforums
 
-### `crawler.py`
-```python
-def solve_smogon_pow(challenge: str, prefix_zeros: int = 4) -> int:
-    """Solves Smogon SHA-256 proof-of-work challenge."""
+# Dry-run search for a player (zero network requests, shows request estimate)
+python scout.py --player Alice --format gen9ou --dry-run
 
-def is_pow_challenge(html: str) -> bool:
-    """Detects whether an HTML response is the Smogon JS proof-of-work challenge page."""
-
-def extract_pow_challenge(html: str) -> str | None:
-    """Extracts challenge string c from Smogon PoW challenge page."""
-
-def extract_round_label(text: str) -> str | None:
-    """Extracts and normalizes round/week label (e.g. 'Round 1-B', 'Finals', 'Week 4')."""
-
-def extract_replay_links(text_or_soup) -> list[str]:
-    """Extracts deduplicated Showdown/Smogtours replay URLs."""
-
-def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) -> list[dict]:
-    """Parses XenForo subforum listing for threads with IDs, titles, dates, round labels."""
-
-def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "") -> list[dict]:
-    """Parses XenForo thread HTML for posts, author, date, text, replays, round label."""
-
-class SmogonRobotsChecker:
-    def parse(self, text: str): ...
-    def can_fetch(self, url: str) -> bool: ...
-
-class SmogonCrawler:
-    def __init__(self, db: ScoutingDB = None, delay: float = 1.5, max_requests: int = None, dry_run: bool = False): ...
-    def load_robots_txt(self, force_network: bool = False) -> bool: ...
-    def fetch_url(self, url: str, check_robots: bool = True, force_network: bool = False) -> tuple[str | None, bool]: ...
-    def crawl_thread(self, thread_url: str, thread_title: str = "", thread_id: str = "", last_post_date: int = 0, max_pages: int = 5) -> list[dict]: ...
-    def crawl_subforum(self, subforum_url: str, since_timestamp: int = 0) -> dict: ...
-    def crawl(self, subforums: list[str], since_timestamp: int = 0) -> dict: ...
-```
-
-### `parser.py`
-```python
-def normalize_forme(name: str) -> str:
-    """Collapses battle-only formes, strips -* suffix."""
-
-def parse_replay_log(replay_data: dict) -> dict | None:
-    """Parses a replay JSON dict. Returns dict with players, winner, turn_count, uploadtime, formatid, p1_team, p2_team. Each team entry has species, moves, ability, item, tera_type (where revealed). Returns None for empty/missing log."""
-```
-
-### `matcher.py` / `parser.py` (Name Resolution & Match Classifier)
-```python
-def to_id(text: Any) -> str:
-    """Normalize a Showdown or Smogon username to its canonical ID (re.sub(r'[^a-zA-Z0-9]', '', str(text)).lower())."""
-
-def extract_replay_id(url_or_id: str) -> str:
-    """Extract canonical replay ID from Showdown/Smogtours URLs or raw IDs."""
-
-def strip_clan_tag(name: str) -> str:
-    """Strips bracketed clan/team tags like '[AF] Name' or '(Clan) Name'."""
-
-def extract_declared_alts(text: str) -> list[tuple[str, str]]:
-    """Extract explicit alt declarations from forum post text (e.g. 'Player (Alt) vs Opponent', 'playing as Alt')."""
-
-def extract_matchup_players(text: str) -> list[tuple[str, str]]:
-    """Extract matchup pairings from text (e.g. 'Alice vs Bob')."""
-
-class MatchClassifier:
-    def __init__(self, target_player: str, db: ScoutingDB = None, known_alts: list = None, forum_usernames: list = None): ...
-    def add_alt(self, alt_name: str, persist: bool = True): ...
-    def is_target_player(self, name: str) -> bool: ...
-    def link_forum_identity(self, forum_name: str, showdown_name: str, persist: bool = True): ...
-    def classify_replay(self, replay_data: dict, forum_context: dict = None) -> tuple[bool, MatchRecord | UnconfirmedMatchRecord]: ...
-    def process_forum_posts(self, posts: list[dict], log_provider: dict = None, threads_map: dict = None): ...
-    def process_search_replays(self, search_replays: list[dict], log_provider: dict = None): ...
-    def get_confirmed_matches(self) -> list[dict]: ...
-    def get_unconfirmed_matches(self) -> list[dict]: ...
-    def get_scouted_alts(self) -> dict[str, str]: ...
-
-def resolve_player_matches(target_player: str, search_replays: list = None, forum_posts: list = None, db: ScoutingDB = None, log_provider: dict = None) -> dict:
-    """High-level resolution pipeline producing stats, confirmed matches, unconfirmed matches, and scouted alts."""
+# Full pipeline run with approved tournament subforum crawl
+python scout.py --player Alice --format gen9ou --since 2026-01-01 --subforums 463 --crawl-approved --output alice.json
 ```
 
 ---
 
 ## What Is Left to Build
-1. **Sprites & Excel Writer (`sprites.py`, `excel_writer.py`)**: Download and cache Pokémon sprites locally, generate `<player>_<format>_<timestamp>.xlsx` with 9 styled sheets and embedded sprites.
-2. **Flask Web App & CLI (`app.py`, `scout.py`)**: Narrow side-panel dark theme UI with queue and live progress log, plus CLI entrypoint `scout.py`.
+1. **Sprites & Excel Writer (`sprites.py`, `excel_writer.py`)**: Download and cache Pokémon sprites locally, generate `<player>_<format>_<timestamp>.xlsx` with 9 styled sheets and embedded sprites from the pipeline's JSON output.
+2. **Flask Web App (`app.py`)**: Narrow side-panel dark theme UI with queue and live progress log.
 
 ---
 

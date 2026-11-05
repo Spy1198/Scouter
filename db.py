@@ -47,7 +47,8 @@ class ScoutingDB:
                     date TEXT,
                     content TEXT,
                     replay_links TEXT,
-                    round_label TEXT
+                    round_label TEXT,
+                    post_url TEXT
                 )
             """)
             conn.execute("""
@@ -65,11 +66,13 @@ class ScoutingDB:
                     UNIQUE(primary_name, alt_name)
                 )
             """)
-            # Migration check: ensure round_label column exists in posts
+            # Migration checks: ensure round_label and post_url columns exist in posts
             cursor = conn.execute("PRAGMA table_info(posts)")
             columns = [row["name"] for row in cursor.fetchall()]
             if "round_label" not in columns:
                 conn.execute("ALTER TABLE posts ADD COLUMN round_label TEXT")
+            if "post_url" not in columns:
+                conn.execute("ALTER TABLE posts ADD COLUMN post_url TEXT")
             conn.commit()
 
     def save_replay(self, replay_id: str, format_tier: str, uploadtime: int, players: list, winner: str, log_data: dict):
@@ -123,11 +126,21 @@ class ScoutingDB:
             return True
         return current_last_post_date > thread["last_post_date"]
 
-    def save_post(self, post_id: str, thread_id: str, author: str, date: str, content: str, replay_links: list, round_label: str = None):
+    def save_post(
+        self,
+        post_id: str,
+        thread_id: str,
+        author: str,
+        date: str,
+        content: str,
+        replay_links: list,
+        round_label: str = None,
+        post_url: str = None,
+    ):
         with self.get_connection() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO posts (post_id, thread_id, author, date, content, replay_links, round_label)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO posts (post_id, thread_id, author, date, content, replay_links, round_label, post_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 post_id,
                 thread_id,
@@ -135,7 +148,8 @@ class ScoutingDB:
                 date,
                 content,
                 json.dumps(replay_links),
-                round_label
+                round_label,
+                post_url,
             ))
             conn.commit()
 
@@ -156,6 +170,33 @@ class ScoutingDB:
                 d = dict(r)
                 d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
                 results.append(d)
+            return results
+
+    def get_all_posts(self) -> list:
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT * FROM posts ORDER BY date ASC").fetchall()
+            results = []
+            for r in rows:
+                d = dict(r)
+                d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
+                results.append(d)
+            return results
+
+    def find_posts_for_player(self, player_names: list) -> list:
+        """Finds all posts mentioning any of the player names/alts or authored by them."""
+        if not player_names:
+            return []
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT * FROM posts WHERE replay_links != '[]' AND replay_links IS NOT NULL").fetchall()
+            results = []
+            lower_names = [name.lower() for name in player_names]
+            for r in rows:
+                d = dict(r)
+                d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
+                author_lower = (d.get("author") or "").lower()
+                content_lower = (d.get("content") or "").lower()
+                if any(nl in author_lower or nl in content_lower for nl in lower_names):
+                    results.append(d)
             return results
 
     def save_cached_page(self, url: str, content: str, status_code: int = 200):

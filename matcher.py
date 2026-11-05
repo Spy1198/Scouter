@@ -5,6 +5,7 @@ and separates confirmed matches from unconfirmed matches with explanatory reason
 """
 
 import re
+from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Tuple, Any
 
@@ -76,6 +77,7 @@ def extract_declared_alts(text: str) -> List[Tuple[str, str]]:
     )
     for m in alt_phrase_pattern.finditer(text):
         alt = m.group(1).strip()
+        alt = re.split(r"\s+(?:vs\.?|v\.?)\s+", alt, flags=re.IGNORECASE)[0].strip()
         if alt:
             results.append(("", alt))
 
@@ -113,15 +115,18 @@ class MatchRecord:
     thread_title: Optional[str] = None
     thread_id: Optional[str] = None
     post_id: Optional[str] = None
+    post_url: Optional[str] = None
     source: str = "search"
     replay_url: str = ""
     uploadtime: Optional[int] = None
+    date: str = ""
     formatid: str = ""
     turn_count: int = 0
     p1_team: List[Dict[str, Any]] = field(default_factory=list)
     p2_team: List[Dict[str, Any]] = field(default_factory=list)
     target_team: List[Dict[str, Any]] = field(default_factory=list)
     opponent_team: List[Dict[str, Any]] = field(default_factory=list)
+    why_it_counts: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -133,10 +138,12 @@ class UnconfirmedMatchRecord:
     replay_url: str = ""
     players: List[str] = field(default_factory=list)
     winner: Optional[str] = None
+    result: str = "UNKNOWN"
     round_label: Optional[str] = None
     thread_title: Optional[str] = None
     thread_id: Optional[str] = None
     post_id: Optional[str] = None
+    post_url: Optional[str] = None
     source: str = "forum"
     why_not_counted: str = ""
 
@@ -354,26 +361,54 @@ class MatchClassifier:
                 replay_url=replay_url,
                 players=players,
                 winner=parsed.get("winner") if parsed else replay_data.get("winner"),
+                result="UNKNOWN",
                 round_label=forum_context.get("round_label"),
                 thread_title=forum_context.get("thread_title"),
                 thread_id=forum_context.get("thread_id"),
                 post_id=forum_context.get("post_id"),
+                post_url=forum_context.get("post_url"),
                 source=source,
                 why_not_counted="Neither player matches target player or known alts",
             )
             return False, unconf
 
         # Determine winner and result
+        is_tie = parsed.get("is_tie", False) if parsed else False
         winner = parsed.get("winner") if parsed else replay_data.get("winner")
-        if winner:
+
+        if is_tie:
+            result = "TIE"
+        elif winner:
             if self.is_target_player(winner) or to_id(winner) == to_id(player_name):
                 result = "WIN"
             elif to_id(winner) == to_id(opponent_name):
                 result = "LOSS"
             else:
-                result = "TIE"
+                result = "UNKNOWN"
         else:
             result = "UNKNOWN"
+
+        if result == "UNKNOWN":
+            why = (
+                f"Winner '{winner}' matches neither player (result UNKNOWN)"
+                if winner
+                else "Winner matches neither player or missing (result UNKNOWN)"
+            )
+            unconf = UnconfirmedMatchRecord(
+                replay_id=rid,
+                replay_url=replay_url,
+                players=players,
+                winner=winner,
+                result="UNKNOWN",
+                round_label=forum_context.get("round_label") or replay_data.get("round_label"),
+                thread_title=forum_context.get("thread_title"),
+                thread_id=forum_context.get("thread_id"),
+                post_id=forum_context.get("post_id"),
+                post_url=forum_context.get("post_url"),
+                source=source,
+                why_not_counted=why,
+            )
+            return False, unconf
 
         # Teams
         p1_team = parsed.get("p1_team", []) if parsed else []
@@ -388,6 +423,23 @@ class MatchClassifier:
         # Ensure player_name is tracked in scouted_alts
         self.add_alt(player_name, persist=False)
 
+        # Determine date string
+        uploadtime = parsed.get("uploadtime") if parsed else replay_data.get("uploadtime")
+        date_str = ""
+        if uploadtime:
+            try:
+                date_str = datetime.fromtimestamp(uploadtime, timezone.utc).strftime("%Y-%m-%d")
+            except Exception:
+                date_str = ""
+        if not date_str and forum_context.get("date"):
+            date_str = str(forum_context.get("date"))
+
+        # Build "why it counts" explanation
+        if to_id(player_name) == self.target_id:
+            why_it_counts = f"Player '{player_name}' matches target player '{self.target_player}'"
+        else:
+            why_it_counts = f"Player '{player_name}' matches known alt/pairing for target player '{self.target_player}'"
+
         match_record = MatchRecord(
             replay_id=rid,
             player=player_name,
@@ -398,15 +450,18 @@ class MatchClassifier:
             thread_title=forum_context.get("thread_title"),
             thread_id=forum_context.get("thread_id"),
             post_id=forum_context.get("post_id"),
+            post_url=forum_context.get("post_url"),
             source=source,
             replay_url=replay_url,
-            uploadtime=parsed.get("uploadtime") if parsed else replay_data.get("uploadtime"),
-            formatid=parsed.get("formatid", "") if parsed else replay_data.get("formatid", ""),
+            uploadtime=uploadtime,
+            date=date_str,
+            formatid=(parsed.get("formatid", "") if parsed else "") or replay_data.get("formatid", "") or replay_data.get("format", ""),
             turn_count=parsed.get("turn_count", 0) if parsed else 0,
             p1_team=p1_team,
             p2_team=p2_team,
             target_team=target_team,
             opponent_team=opponent_team,
+            why_it_counts=why_it_counts,
         )
         return True, match_record
 
@@ -469,6 +524,7 @@ class MatchClassifier:
 
             forum_ctx = {
                 "post_id": post.get("post_id"),
+                "post_url": post.get("post_url"),
                 "thread_id": thread_id,
                 "thread_title": thread_title,
                 "round_label": post_round,
@@ -476,6 +532,7 @@ class MatchClassifier:
                 "post_content": post_content,
                 "declared_opponents": declared_opponents,
                 "source": "forum",
+                "date": post.get("date", ""),
             }
 
             for link in replay_links:
@@ -502,6 +559,7 @@ class MatchClassifier:
                         thread_title=thread_title,
                         thread_id=thread_id,
                         post_id=post.get("post_id"),
+                        post_url=post.get("post_url"),
                         source="forum",
                         why_not_counted="Replay log missing or empty",
                     )
@@ -520,6 +578,7 @@ class MatchClassifier:
                             thread_title=thread_title,
                             thread_id=thread_id,
                             post_id=post.get("post_id"),
+                            post_url=post.get("post_url"),
                             source="forum",
                             why_not_counted="Replay log missing or empty",
                         )
@@ -542,6 +601,8 @@ class MatchClassifier:
                             existing.thread_id = record.thread_id
                         if not existing.post_id and record.post_id:
                             existing.post_id = record.post_id
+                        if not existing.post_url and record.post_url:
+                            existing.post_url = record.post_url
                     else:
                         self.confirmed_matches[rid] = record
                 else:
@@ -639,15 +700,18 @@ def resolve_player_matches(
     wins = sum(1 for m in confirmed if m["result"] == "WIN")
     losses = sum(1 for m in confirmed if m["result"] == "LOSS")
     ties = sum(1 for m in confirmed if m["result"] == "TIE")
-    unknown = sum(1 for m in confirmed if m["result"] == "UNKNOWN")
+    unknown = sum(1 for m in unconfirmed if m.get("result") == "UNKNOWN")
+    showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
 
     return {
         "target_player": target_player,
         "scouted_alts": sorted(list(alts.values())),
         "scouted_alts_map": alts,
+        "showdown_names_used": showdown_names_used,
         "confirmed": confirmed,
         "unconfirmed": unconfirmed,
         "stats": {
+            "total_games": len(confirmed),
             "total_replays": len(confirmed) + len(unconfirmed),
             "confirmed_count": len(confirmed),
             "unconfirmed_count": len(unconfirmed),
@@ -655,5 +719,6 @@ def resolve_player_matches(
             "losses": losses,
             "ties": ties,
             "unknown": unknown,
+            "alts": len(alts),
         },
     }

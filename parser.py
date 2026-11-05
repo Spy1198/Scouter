@@ -44,9 +44,28 @@ def _parse_species_from_details(details):
 
 
 def parse_replay_log(replay_data):
-    log_text = replay_data.get("log") or replay_data.get("log_data", {}).get("log", "")
-    if isinstance(log_text, dict):
-        log_text = log_text.get("log", "")
+    if not replay_data:
+        return None
+
+    if isinstance(replay_data, str):
+        log_text = replay_data
+        uploadtime = None
+        formatid = ""
+    elif isinstance(replay_data, dict):
+        log_text = replay_data.get("log")
+        if not log_text and "log_data" in replay_data:
+            ld = replay_data["log_data"]
+            if isinstance(ld, dict):
+                log_text = ld.get("log", "")
+            elif isinstance(ld, str):
+                log_text = ld
+        if isinstance(log_text, dict):
+            log_text = log_text.get("log", "")
+        uploadtime = replay_data.get("uploadtime")
+        formatid = replay_data.get("formatid") or replay_data.get("format") or ""
+    else:
+        return None
+
     if not log_text:
         return None
 
@@ -60,13 +79,14 @@ def parse_replay_log(replay_data):
     items = {"p1": {}, "p2": {}}
     tera = {"p1": {}, "p2": {}}
     winner = None
+    is_tie = False
     turn_count = 0
 
     for line in lines:
         if not line.startswith("|"):
             continue
         parts = line.split("|")
-        if len(parts) < 3:
+        if len(parts) < 2:
             continue
         cmd = parts[1]
 
@@ -144,7 +164,14 @@ def parse_replay_log(replay_data):
                 nickname_map[side][nickname] = base
 
         elif cmd == "win" and len(parts) >= 3:
-            winner = parts[2]
+            winner = parts[2].strip()
+
+        elif cmd == "tier" and len(parts) >= 3:
+            if not formatid:
+                formatid = to_id(parts[2])
+
+        elif cmd == "tie":
+            is_tie = True
 
         elif cmd == "turn" and len(parts) >= 3:
             try:
@@ -170,9 +197,10 @@ def parse_replay_log(replay_data):
     return {
         "players": [players.get("p1", ""), players.get("p2", "")],
         "winner": winner,
+        "is_tie": is_tie,
         "turn_count": turn_count,
-        "uploadtime": replay_data.get("uploadtime"),
-        "formatid": replay_data.get("formatid", ""),
+        "uploadtime": uploadtime,
+        "formatid": formatid,
         "p1_team": _build_team_details("p1"),
         "p2_team": _build_team_details("p2"),
     }

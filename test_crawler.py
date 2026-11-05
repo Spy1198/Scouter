@@ -109,6 +109,7 @@ class TestHTMLParsing(unittest.TestCase):
         self.assertIn("Welcome to the final round", p1["content"])
         self.assertEqual(p1["replay_links"], [])
         self.assertEqual(p1["round_label"], "Finals")
+        self.assertIn("post-10933356", p1["post_url"])
 
         p2 = posts[1]
         self.assertEqual(p2["post_id"], "post-10934000")
@@ -117,6 +118,7 @@ class TestHTMLParsing(unittest.TestCase):
         self.assertIn("https://replay.pokemonshowdown.com/smogtours-gen9ou-770723", p2["replay_links"])
         self.assertIn("https://replay.pokemonshowdown.com/gen9ou-99998888", p2["replay_links"])
         self.assertEqual(p2["round_label"], "Finals")
+        self.assertIn("post-10934000", p2["post_url"])
 
         p3 = posts[2]
         self.assertEqual(p3["post_id"], "post-10935000")

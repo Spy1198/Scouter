@@ -1,0 +1,337 @@
+"""Pipeline stage for Scout Core.
+
+Coordinates Showdown replay searches, Smogon forum crawling (with user approval),
+alt discovery loops, replay log fetching with SQLite caching, and match classification.
+Returns plain Python/JSON structured data for the later Excel stage.
+"""
+
+import os
+import re
+import json
+import logging
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
+from config import (
+    DEFAULT_DB_PATH,
+    DEFAULT_TOURNAMENT_SUBFORUMS,
+    SUBFORUMS_CONFIG_FILE,
+    SMOGON_BASE_URL,
+)
+from db import ScoutingDB
+from fetcher import fetch_replay_search, fetch_replay_log
+from crawler import SmogonCrawler, parse_since_timestamp
+from parser import parse_replay_log
+from matcher import (
+    to_id,
+    extract_replay_id,
+    MatchClassifier,
+    resolve_player_matches,
+)
+
+logger = logging.getLogger("scout.pipeline")
+
+
+def get_candidate_subforums(
+    config_path: Optional[str] = None,
+    db: Optional[ScoutingDB] = None,
+) -> List[Dict[str, Any]]:
+    """Lists candidate tournament subforums from config or cached forum index.
+
+    Returns a list of dictionaries with subforum id, title/name, url, and cache status.
+    """
+    subforum_urls = []
+    cfg = config_path or SUBFORUMS_CONFIG_FILE
+
+    if cfg and os.path.isfile(cfg):
+        try:
+            with open(cfg, "r", encoding="utf-8") as f:
+                subforum_urls = json.load(f)
+        except Exception as e:
+            logger.warning(f"Could not load subforums from {cfg}: {e}")
+
+    if not subforum_urls:
+        subforum_urls = list(DEFAULT_TOURNAMENT_SUBFORUMS)
+
+    candidates = []
+    for url in subforum_urls:
+        url_clean = url.strip()
+        # Extract ID (e.g. "463" from "...official-smogon-tournament.463/")
+        id_match = re.search(r"\.(\d+)/?$", url_clean)
+        subforum_id = id_match.group(1) if id_match else url_clean
+
+        # Generate a clean display name from URL slug
+        slug_match = re.search(r"/forums/forums/([^/.]+)", url_clean)
+        if slug_match:
+            slug = slug_match.group(1)
+            name = slug.replace("-", " ").title()
+        else:
+            name = f"Subforum {subforum_id}"
+
+        # Check if DB has any cached pages or threads
+        is_cached = False
+        if db:
+            cached_page = db.get_cached_page(f"{SMOGON_BASE_URL}{url_clean}") or db.get_cached_page(url_clean)
+            if cached_page:
+                is_cached = True
+
+        candidates.append({
+            "id": subforum_id,
+            "name": name,
+            "url": url_clean,
+            "cached": is_cached,
+        })
+
+    return candidates
+
+
+def estimate_pipeline_requests(
+    player: str,
+    format_tier: str,
+    since_timestamp: int = 0,
+    subforums: Optional[List[str]] = None,
+    crawl_approved: bool = False,
+    db: Optional[ScoutingDB] = None,
+) -> Dict[str, Any]:
+    """Estimates the number of HTTP requests the pipeline would make.
+
+    Always run before executing live network requests.
+    """
+    known_alts = {to_id(player): player}
+    if db:
+        for alt in db.get_player_alts(player):
+            known_alts[to_id(alt)] = alt
+
+    # Showdown search requests: estimate ~1-2 requests per known alt
+    est_search_requests = max(1, len(known_alts))
+
+    # Forum requests: only if approved and subforums specified
+    est_forum_requests = 0
+    if crawl_approved and subforums:
+        crawler = SmogonCrawler(db=db, dry_run=True)
+        crawler.robots_checker.loaded = True
+        crawler.crawl(subforums, since_timestamp=since_timestamp)
+        est_forum_requests = crawler.dry_run_request_count
+
+    # Replay log requests: estimate replay logs missing from cache
+    # In initial estimation, we estimate based on typical search batch
+    est_replay_requests = est_search_requests * 5
+
+    total = est_search_requests + est_forum_requests + est_replay_requests
+
+    return {
+        "search_requests": est_search_requests,
+        "forum_requests": est_forum_requests,
+        "replay_log_requests": est_replay_requests,
+        "total_estimated_requests": total,
+        "crawl_approved": crawl_approved,
+        "known_alts_count": len(known_alts),
+    }
+
+
+def run_pipeline(
+    player: str,
+    format_tier: str,
+    since: Union[str, int] = 0,
+    subforums: Optional[List[str]] = None,
+    crawl_approved: bool = False,
+    dry_run: bool = False,
+    db: Optional[ScoutingDB] = None,
+    delay: float = 1.0,
+    max_alt_rounds: int = 5,
+    search_fetcher: Optional[Callable] = None,
+    log_fetcher: Optional[Callable] = None,
+    crawler: Optional[SmogonCrawler] = None,
+) -> Dict[str, Any]:
+    """Executes the full Scout Core pipeline data flow:
+
+    1. Checks candidate subforums and crawl approval (does not crawl without approval).
+    2. Crawls approved subforums via crawler.py, extracting posts, replay links, round labels, post URLs.
+    3. Runs the Alt Discovery Loop: queries search.json for player and all discovered alts,
+       fetching missing replay logs through the cache (never re-fetching cached replays).
+    4. Parses replay logs and classifies matches into Confirmed vs Unconfirmed.
+    5. Returns structured dictionary conforming to Excel output stage specifications.
+    """
+    if db is None:
+        db = ScoutingDB(DEFAULT_DB_PATH)
+
+    if search_fetcher is None:
+        search_fetcher = fetch_replay_search
+
+    if log_fetcher is None:
+        log_fetcher = fetch_replay_log
+
+    since_timestamp = parse_since_timestamp(since)
+
+    # Track discovered alts: canonical_id -> display_name
+    discovered_alts: Dict[str, str] = {to_id(player): player}
+    for alt in db.get_player_alts(player):
+        discovered_alts[to_id(alt)] = alt
+
+    # -------------------------------------------------------------
+    # Step 1: Smogon Forum Crawling (Only if crawl_approved is True)
+    # -------------------------------------------------------------
+    forum_posts: List[Dict[str, Any]] = []
+    threads_map: Dict[str, Any] = {}
+
+    if subforums and crawl_approved:
+        logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
+        if crawler is None:
+            crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run)
+
+        crawl_results = crawler.crawl(subforums, since_timestamp=since_timestamp)
+        threads_map = crawl_results.get("threads", {})
+
+        # Load posts matching player or known alts from DB or crawl
+        forum_posts = db.find_posts_for_player(list(discovered_alts.values()))
+    else:
+        # Check if DB has existing cached posts for this player
+        cached_player_posts = db.find_posts_for_player(list(discovered_alts.values()))
+        if cached_player_posts:
+            forum_posts = cached_player_posts
+
+    # Extract thread titles for thread_id lookups
+    for p in forum_posts:
+        tid = p.get("thread_id")
+        if tid and tid not in threads_map:
+            t = db.get_thread(tid)
+            if t:
+                threads_map[tid] = t
+
+    # -------------------------------------------------------------
+    # Step 2: Alt Discovery Loop & Showdown Search
+    # -------------------------------------------------------------
+    searched_alts: set[str] = set()
+    all_search_replays: List[Dict[str, Any]] = []
+    seen_replay_ids: set[str] = set()
+
+    for round_num in range(max_alt_rounds):
+        unsearched = [name for cid, name in discovered_alts.items() if cid not in searched_alts]
+        if not unsearched:
+            break
+
+        logger.info(f"Alt Discovery Round {round_num + 1}: searching for {unsearched}")
+
+        for alt_name in unsearched:
+            cid = to_id(alt_name)
+            searched_alts.add(cid)
+
+            if dry_run:
+                replays_batch = []
+            else:
+                replays_batch = search_fetcher(
+                    player=alt_name,
+                    format_tier=format_tier,
+                    since_timestamp=since_timestamp,
+                    delay=delay,
+                )
+
+            for item in replays_batch:
+                rid = extract_replay_id(item.get("id", ""))
+                if rid and rid not in seen_replay_ids:
+                    seen_replay_ids.add(rid)
+                    all_search_replays.append(item)
+
+        # Collect replay IDs from forum posts as well
+        for post in forum_posts:
+            links = post.get("replay_links", [])
+            if isinstance(links, str):
+                try:
+                    links = json.loads(links)
+                except Exception:
+                    links = [links]
+            for link in links:
+                rid = extract_replay_id(link)
+                if rid:
+                    seen_replay_ids.add(rid)
+
+        # Fetch missing replay logs through cache (never re-fetch cached replays)
+        if not dry_run:
+            for rid in seen_replay_ids:
+                cached = db.get_replay(rid)
+                if not cached:
+                    # Fetch from network and save to DB cache
+                    log_data = log_fetcher(rid, delay=delay)
+                    if log_data:
+                        parsed = parse_replay_log(log_data)
+                        p1 = parsed["players"][0] if (parsed and parsed.get("players")) else ""
+                        p2 = parsed["players"][1] if (parsed and len(parsed.get("players", [])) > 1) else ""
+                        winner = parsed.get("winner") if parsed else ""
+                        uploadtime = parsed.get("uploadtime", 0) if parsed else 0
+                        fmt = parsed.get("formatid", format_tier) if parsed else format_tier
+                        db.save_replay(
+                            replay_id=rid,
+                            format_tier=fmt,
+                            uploadtime=uploadtime,
+                            players=[p1, p2],
+                            winner=winner,
+                            log_data=log_data,
+                        )
+
+        # Run intermediate classification pass to discover new alts
+        classifier = MatchClassifier(
+            target_player=player,
+            db=db,
+            known_alts=list(discovered_alts.values()),
+        )
+        if forum_posts:
+            classifier.process_forum_posts(forum_posts, threads_map=threads_map)
+        if all_search_replays:
+            classifier.process_search_replays(all_search_replays)
+
+        current_alts = classifier.get_scouted_alts()
+        new_alts_found = False
+        for alt_cid, alt_display in current_alts.items():
+            if alt_cid not in discovered_alts:
+                discovered_alts[alt_cid] = alt_display
+                new_alts_found = True
+
+        if not new_alts_found:
+            # No new alts discovered in this round; stop loop
+            break
+
+    # -------------------------------------------------------------
+    # Step 3: Final Classification & Output Assembly
+    # -------------------------------------------------------------
+    final_classifier = MatchClassifier(
+        target_player=player,
+        db=db,
+        known_alts=list(discovered_alts.values()),
+    )
+    if forum_posts:
+        final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
+    if all_search_replays:
+        final_classifier.process_search_replays(all_search_replays)
+
+    confirmed = final_classifier.get_confirmed_matches()
+    unconfirmed = final_classifier.get_unconfirmed_matches()
+    alts_map = final_classifier.get_scouted_alts()
+    alts_list = sorted(list(alts_map.values()))
+    showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
+
+    wins = sum(1 for m in confirmed if m.get("result") == "WIN")
+    losses = sum(1 for m in confirmed if m.get("result") == "LOSS")
+    ties = sum(1 for m in confirmed if m.get("result") == "TIE")
+    unknown = sum(1 for m in unconfirmed if m.get("result") == "UNKNOWN")
+
+    return {
+        "target_player": player,
+        "format": format_tier,
+        "since": str(since),
+        "since_timestamp": since_timestamp,
+        "scouted_alts": alts_list,
+        "scouted_alts_map": alts_map,
+        "showdown_names_used": showdown_names_used,
+        "confirmed": confirmed,
+        "unconfirmed": unconfirmed,
+        "stats": {
+            "total_games": len(confirmed),
+            "total_replays": len(confirmed) + len(unconfirmed),
+            "confirmed_count": len(confirmed),
+            "unconfirmed_count": len(unconfirmed),
+            "wins": wins,
+            "losses": losses,
+            "ties": ties,
+            "unknown": unknown,
+            "alts": len(alts_list),
+        },
+    }

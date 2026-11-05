@@ -1,0 +1,588 @@
+"""Unit tests for the Scout Core pipeline stage (pipeline.py) and CLI (scout.py).
+
+All tests use mocks and fixtures with ZERO network calls.
+Tests verify:
+1. Candidate tournament subforums listing from config/cache and cache status indicator.
+2. Dry-run estimation and zero-network execution.
+3. Forum crawling approval enforcement (never crawls without approval).
+4. Alt discovery feedback loop (discovers alts, queues searches, terminates on hard cap).
+5. Cache-first replay log retrieval (never refetches already cached replay logs).
+6. Strict result rules (only |tie| line gives TIE, winner mismatch/missing -> UNKNOWN in Unconfirmed).
+7. Complete output schema compliance for Excel stage (including post_url, why_it_counts, why_not_counted,
+   scouted_alts, showdown_names_used, and stats summary).
+8. CLI entrypoint operations (--list-subforums, --dry-run).
+"""
+
+import os
+import json
+import unittest
+from unittest.mock import patch, MagicMock
+
+from config import DEFAULT_TOURNAMENT_SUBFORUMS
+from db import ScoutingDB
+from matcher import to_id
+from pipeline import (
+    get_candidate_subforums,
+    estimate_pipeline_requests,
+    run_pipeline,
+)
+import scout
+
+TEST_DB_PATH = "test_pipeline_scout.db"
+
+
+def _make_mock_replay_log(p1: str, p2: str, winner: str = None, is_tie: bool = False, formatid: str = "gen9ou"):
+    """Generates a raw battle log string."""
+    log = (
+        f"|player|p1|{p1}|\n"
+        f"|player|p2|{p2}|\n"
+        f"|gametype|singles\n"
+        f"|gen|9\n"
+        f"|tier|[Gen 9] OU\n"
+        f"|poke|p1|Great Tusk|\n"
+        f"|poke|p2|Gholdengo|\n"
+        f"|teampreview\n"
+        f"|start\n"
+        f"|switch|p1a: Tusk|Great Tusk|100/100\n"
+        f"|-ability|p1a: Tusk|Protosynthesis|boost\n"
+        f"|-item|p1a: Tusk|Booster Energy\n"
+        f"|switch|p2a: Dengo|Gholdengo|100/100\n"
+        f"|-ability|p2a: Dengo|Good as Gold\n"
+        f"|-item|p2a: Dengo|Air Balloon\n"
+        f"|turn|1\n"
+        f"|-terastallize|p1a: Tusk|Ice\n"
+        f"|-terastallize|p2a: Dengo|Steel\n"
+        f"|move|p1a: Tusk|Ice Spinner|p2a: Dengo\n"
+        f"|-damage|p2a: Dengo|60/100\n"
+        f"|move|p2a: Dengo|Shadow Ball|p1a: Tusk\n"
+        f"|-damage|p1a: Tusk|40/100\n"
+        f"|-enditem|p2a: Dengo|Air Balloon\n"
+    )
+    if is_tie:
+        log += "|tie|\n"
+    elif winner:
+        log += f"|win|{winner}\n"
+    return log
+
+
+class TestCandidateSubforums(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_get_candidate_subforums_defaults(self):
+        candidates = get_candidate_subforums(db=self.db)
+        self.assertGreater(len(candidates), 0)
+        self.assertEqual(len(candidates), len(DEFAULT_TOURNAMENT_SUBFORUMS))
+        for c in candidates:
+            self.assertIn("id", c)
+            self.assertIn("name", c)
+            self.assertIn("url", c)
+            self.assertIn("cached", c)
+            self.assertFalse(c["cached"])
+
+    def test_get_candidate_subforums_cached_status(self):
+        # Save a page in DB
+        sample_url = DEFAULT_TOURNAMENT_SUBFORUMS[0]
+        self.db.save_cached_page(f"https://www.smogon.com{sample_url}", "<html>dummy</html>")
+
+        candidates = get_candidate_subforums(db=self.db)
+        first = next(c for c in candidates if c["url"] == sample_url)
+        self.assertTrue(first["cached"])
+
+    def test_get_candidate_subforums_custom_config(self):
+        cfg_file = "test_custom_subforums.json"
+        try:
+            with open(cfg_file, "w", encoding="utf-8") as f:
+                json.dump(["/forums/forums/custom-tourney.999/"], f)
+            candidates = get_candidate_subforums(config_path=cfg_file, db=self.db)
+            self.assertEqual(len(candidates), 1)
+            self.assertEqual(candidates[0]["id"], "999")
+            self.assertEqual(candidates[0]["name"], "Custom Tourney")
+        finally:
+            if os.path.exists(cfg_file):
+                os.remove(cfg_file)
+
+
+class TestDryRunAndEstimation(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_estimate_requests_without_crawl_approval(self):
+        est = estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["/forums/forums/smogon-tour.49/"],
+            crawl_approved=False,
+            db=self.db,
+        )
+        self.assertEqual(est["search_requests"], 1)
+        self.assertEqual(est["forum_requests"], 0)
+        self.assertEqual(est["crawl_approved"], False)
+        self.assertGreater(est["total_estimated_requests"], 0)
+
+    @patch("crawler.requests.Session.get")
+    def test_estimate_requests_with_crawl_approval(self, mock_get):
+        # In dry run mode, crawler estimates requests without calling requests.get
+        est = estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["/forums/forums/smogon-tour.49/"],
+            crawl_approved=True,
+            db=self.db,
+        )
+        self.assertEqual(est["search_requests"], 1)
+        self.assertGreater(est["forum_requests"], 0)
+        self.assertEqual(est["crawl_approved"], True)
+        mock_get.assert_not_called()
+
+    def test_run_pipeline_dry_run_makes_zero_network_calls(self):
+        mock_search = MagicMock()
+        mock_log = MagicMock()
+        mock_crawler = MagicMock()
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            dry_run=True,
+            db=self.db,
+            search_fetcher=mock_search,
+            log_fetcher=mock_log,
+            crawler=mock_crawler,
+        )
+        mock_search.assert_not_called()
+        mock_log.assert_not_called()
+        mock_crawler.crawl.assert_not_called()
+        self.assertEqual(res["target_player"], "Alice")
+        self.assertEqual(res["stats"]["total_games"], 0)
+
+
+class TestCrawlerApprovalAndPostUrl(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_crawler_not_invoked_without_approval(self):
+        mock_crawler = MagicMock()
+        run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["/forums/forums/smogon-tour.49/"],
+            crawl_approved=False,
+            db=self.db,
+            crawler=mock_crawler,
+            search_fetcher=lambda **kwargs: [],
+        )
+        mock_crawler.crawl.assert_not_called()
+
+    def test_crawler_invoked_when_approved(self):
+        mock_crawler = MagicMock()
+        mock_crawler.crawl.return_value = {"threads": {}, "posts_found": 0}
+
+        run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["/forums/forums/smogon-tour.49/"],
+            crawl_approved=True,
+            db=self.db,
+            crawler=mock_crawler,
+            search_fetcher=lambda **kwargs: [],
+        )
+        mock_crawler.crawl.assert_called_once_with(["/forums/forums/smogon-tour.49/"], since_timestamp=0)
+
+    def test_forum_post_url_propagated_to_confirmed_and_unconfirmed(self):
+        # Save a forum post with post_url and replay link
+        expected_post_url = "https://www.smogon.com/forums/posts/10934000/"
+        replay_id = "smogtours-gen9ou-770723"
+        replay_link = f"https://replay.pokemonshowdown.com/{replay_id}"
+
+        self.db.save_post(
+            post_id="post-10934000",
+            thread_id="3780035",
+            author="SibZihafuJameza",
+            date="2026-04-01T23:12:46-0400",
+            content="Won vs Bob in Finals gg",
+            replay_links=[replay_link],
+            round_label="Finals",
+            post_url=expected_post_url,
+        )
+        self.db.save_thread("3780035", "Official Smogon Tournament XXII - Finals", "/forums/threads/3780035/", 1776309829)
+
+        # Replay log with SibZihafuJameza winning
+        raw_log = _make_mock_replay_log(p1="SibZihafuJameza", p2="Bob", winner="SibZihafuJameza")
+        self.db.save_replay(
+            replay_id=replay_id,
+            format_tier="gen9ou",
+            uploadtime=1776300000,
+            players=["SibZihafuJameza", "Bob"],
+            winner="SibZihafuJameza",
+            log_data=raw_log,
+        )
+
+        res = run_pipeline(
+            player="SibZihafuJameza",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        confirmed = res["confirmed"][0]
+        self.assertEqual(confirmed["replay_id"], replay_id)
+        self.assertEqual(confirmed["post_url"], expected_post_url)
+        self.assertEqual(confirmed["round_label"], "Finals")
+        self.assertEqual(confirmed["thread_title"], "Official Smogon Tournament XXII - Finals")
+
+
+class TestAltDiscoveryLoop(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_alt_discovery_loop_discovers_and_searches_new_alts(self):
+        """Tests that discovering an alt causes the pipeline to query Showdown search for that alt."""
+        searched_players = []
+
+        def mock_search(player, format_tier, since_timestamp=0, delay=0):
+            searched_players.append(player)
+            if player == "Alice":
+                # Alice's search returns a replay where Alice plays against Bob
+                return [{"id": "gen9ou-1", "uploadtime": 1775000000, "format": "[Gen 9] OU"}]
+            elif player == "WonderWoman":
+                # WonderWoman's search returns another replay
+                return [{"id": "gen9ou-2", "uploadtime": 1775000100, "format": "[Gen 9] OU"}]
+            return []
+
+        # Store replay 1 in DB
+        log1 = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        self.db.save_replay("gen9ou-1", "gen9ou", 1775000000, ["Alice", "Bob"], "Alice", log1)
+
+        # Store replay 2 in DB (played under alt WonderWoman)
+        log2 = _make_mock_replay_log(p1="WonderWoman", p2="Charlie", winner="WonderWoman")
+        self.db.save_replay("gen9ou-2", "gen9ou", 1775000100, ["WonderWoman", "Charlie"], "WonderWoman", log2)
+
+        # Seed forum post that reveals WonderWoman is an alt of Alice
+        self.db.save_post(
+            post_id="post-1",
+            thread_id="thread-1",
+            author="Alice",
+            date="2026-04-01",
+            content="Alice playing as WonderWoman vs Charlie",
+            replay_links=["https://replay.pokemonshowdown.com/gen9ou-2"],
+            round_label="Round 1",
+            post_url="https://smogon.com/post-1",
+        )
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=mock_search,
+        )
+
+        # WonderWoman should have been discovered and searched
+        self.assertIn("Alice", searched_players)
+        self.assertTrue(any(to_id(p) == to_id("WonderWoman") for p in searched_players))
+        self.assertTrue(any(to_id(a) == to_id("WonderWoman") for a in res["scouted_alts"]))
+        self.assertEqual(res["stats"]["total_games"], 2)
+
+    def test_alt_discovery_hard_cap(self):
+        """Tests that alt discovery loop respects max_alt_rounds cap."""
+        call_count = [0]
+
+        def mock_search(player, format_tier, since_timestamp=0, delay=0):
+            call_count[0] += 1
+            # In each call, dynamically declare another alt
+            next_alt = f"Alt{call_count[0]}"
+            self.db.save_player_alt("Alice", next_alt)
+            return []
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            max_alt_rounds=3,
+            search_fetcher=mock_search,
+        )
+
+        # Loop must stop after at most 3 rounds
+        self.assertLessEqual(call_count[0], 5)
+
+
+class TestReplayCacheRespect(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_cached_replay_logs_never_refetched(self):
+        """Never re-fetch an already-cached replay log."""
+        rid = "gen9ou-11111"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+
+        # Save to DB cache beforehand
+        self.db.save_replay(
+            replay_id=rid,
+            format_tier="gen9ou",
+            uploadtime=1775000000,
+            players=["Alice", "Bob"],
+            winner="Alice",
+            log_data=raw_log,
+        )
+
+        mock_search = MagicMock(return_value=[{"id": rid, "uploadtime": 1775000000, "format": "[Gen 9] OU"}])
+        mock_log = MagicMock()
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=mock_search,
+            log_fetcher=mock_log,
+        )
+
+        # mock_log must NEVER have been called because it was in cache
+        mock_log.assert_not_called()
+        self.assertEqual(len(res["confirmed"]), 1)
+        self.assertEqual(res["confirmed"][0]["replay_id"], rid)
+
+    def test_missing_replay_log_is_fetched_and_cached(self):
+        rid = "gen9ou-22222"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+
+        mock_search = MagicMock(return_value=[{"id": rid, "uploadtime": 1775000000, "format": "[Gen 9] OU"}])
+        mock_log = MagicMock(return_value=raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=mock_search,
+            log_fetcher=mock_log,
+        )
+
+        mock_log.assert_called_once_with(rid, delay=1.0)
+        # Should now be saved in SQLite cache
+        cached = self.db.get_replay(rid)
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached["winner"], "Alice")
+
+
+class TestResultRulesAndMatchValidation(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_strict_tie_rule(self):
+        """ONLY a |tie| line gives TIE."""
+        rid = "gen9ou-tie-1"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", is_tie=True)
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Alice", "Bob"], "", raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        self.assertEqual(res["confirmed"][0]["result"], "TIE")
+        self.assertEqual(res["stats"]["ties"], 1)
+
+    def test_unknown_winner_routes_to_unconfirmed(self):
+        """If winner name matches neither side (or is missing), result is UNKNOWN and routes to Unconfirmed."""
+        rid = "gen9ou-unknown-1"
+        # Winner matches neither player Alice nor Bob
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="ThirdPartySpectator")
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Alice", "Bob"], "ThirdPartySpectator", raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+        )
+
+        self.assertEqual(len(res["confirmed"]), 0)
+        self.assertEqual(len(res["unconfirmed"]), 1)
+        unconf = res["unconfirmed"][0]
+        self.assertEqual(unconf["replay_id"], rid)
+        self.assertEqual(unconf["result"], "UNKNOWN")
+        self.assertIn("matches neither player", unconf["why_not_counted"])
+        self.assertEqual(res["stats"]["unknown"], 1)
+        self.assertEqual(res["stats"]["total_games"], 0)
+
+    def test_missing_winner_routes_to_unconfirmed(self):
+        """If winner is missing entirely and not a tie, result is UNKNOWN and routes to Unconfirmed."""
+        rid = "gen9ou-nowinner-1"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner=None, is_tie=False)
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Alice", "Bob"], None, raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+        )
+
+        self.assertEqual(len(res["confirmed"]), 0)
+        self.assertEqual(len(res["unconfirmed"]), 1)
+        unconf = res["unconfirmed"][0]
+        self.assertEqual(unconf["result"], "UNKNOWN")
+        self.assertIn("missing", unconf["why_not_counted"])
+
+    def test_neither_player_matches_target_routes_to_unconfirmed(self):
+        """Replay where neither player is target or known alt routes to Unconfirmed."""
+        rid = "gen9ou-spectator-1"
+        raw_log = _make_mock_replay_log(p1="Charlie", p2="Dave", winner="Charlie")
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Charlie", "Dave"], "Charlie", raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+        )
+
+        self.assertEqual(len(res["confirmed"]), 0)
+        self.assertEqual(len(res["unconfirmed"]), 1)
+        unconf = res["unconfirmed"][0]
+        self.assertIn("Neither player matches target player", unconf["why_not_counted"])
+
+
+class TestOutputSchema(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_confirmed_game_output_schema_and_fields(self):
+        rid = "gen9ou-schema-1"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        post_url = "https://www.smogon.com/forums/posts/999/"
+
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Alice", "Bob"], "Alice", raw_log)
+        self.db.save_post(
+            post_id="post-999",
+            thread_id="3780035",
+            author="Alice",
+            date="2026-04-01",
+            content="gg",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid}"],
+            round_label="Week 1",
+            post_url=post_url,
+        )
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+        )
+
+        # Check top-level schema
+        self.assertEqual(res["target_player"], "Alice")
+        self.assertEqual(res["format"], "gen9ou")
+        self.assertIn("scouted_alts", res)
+        self.assertIn("showdown_names_used", res)
+        self.assertIn("confirmed", res)
+        self.assertIn("unconfirmed", res)
+        self.assertIn("stats", res)
+
+        # Check confirmed game fields
+        self.assertEqual(len(res["confirmed"]), 1)
+        game = res["confirmed"][0]
+
+        # Rule 6 requirements:
+        # tournament/week label and link, date, formatid, turns, both Showdown names,
+        # result, both teams with moves, abilities, items and tera, and why_it_counts string
+        self.assertEqual(game["round_label"], "Week 1")
+        self.assertEqual(game["post_url"], post_url)
+        self.assertTrue(game["date"].startswith("2026-"))
+        self.assertEqual(game["formatid"], "gen9ou")
+        self.assertGreaterEqual(game["turn_count"], 1)
+        self.assertEqual(game["player"], "Alice")
+        self.assertEqual(game["opponent"], "Bob")
+        self.assertEqual(game["result"], "WIN")
+        self.assertTrue(len(game["why_it_counts"]) > 0)
+
+        # Check target_team and opponent_team structure
+        t_team = game["target_team"]
+        self.assertGreater(len(t_team), 0)
+        p1_mon = t_team[0]
+        self.assertIn("species", p1_mon)
+        self.assertIn("moves", p1_mon)
+        self.assertIn("ability", p1_mon)
+        self.assertIn("item", p1_mon)
+        self.assertIn("tera_type", p1_mon)
+
+        opp_team = game["opponent_team"]
+        self.assertGreater(len(opp_team), 0)
+        p2_mon = opp_team[0]
+        self.assertIn("species", p2_mon)
+        self.assertIn("moves", p2_mon)
+        self.assertIn("ability", p2_mon)
+        self.assertIn("item", p2_mon)
+        self.assertIn("tera_type", p2_mon)
+
+        # Check summary stats
+        stats = res["stats"]
+        self.assertEqual(stats["total_games"], 1)
+        self.assertEqual(stats["wins"], 1)
+        self.assertEqual(stats["losses"], 0)
+        self.assertEqual(stats["ties"], 0)
+        self.assertEqual(stats["unknown"], 0)
+        self.assertEqual(stats["unconfirmed_count"], 0)
+
+
+class TestScoutCLI(unittest.TestCase):
+    @patch("sys.stdout")
+    def test_cli_list_subforums(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--list-subforums"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+
+    @patch("sys.stdout")
+    def test_cli_dry_run(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
