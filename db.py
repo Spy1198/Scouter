@@ -98,6 +98,12 @@ class ScoutingDB:
             row = conn.execute("SELECT * FROM threads WHERE thread_id = ?", (thread_id,)).fetchone()
             return dict(row) if row else None
 
+    def thread_needs_recheck(self, thread_id: str, current_last_post_date: int) -> bool:
+        thread = self.get_thread(thread_id)
+        if thread is None:
+            return True
+        return current_last_post_date > thread["last_post_date"]
+
     def save_post(self, post_id: str, thread_id: str, author: str, date: str, content: str, replay_links: list):
         with self.get_connection() as conn:
             conn.execute("""
@@ -125,3 +131,8 @@ class ScoutingDB:
         with self.get_connection() as conn:
             rows = conn.execute("SELECT alt_name FROM player_alts WHERE primary_name = ?", (primary_name.lower(),)).fetchall()
             return [r["alt_name"] for r in rows]
+
+    def get_cached_replay_ids(self) -> list:
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT id FROM replays").fetchall()
+            return [r["id"] for r in rows]

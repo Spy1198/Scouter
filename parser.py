@@ -1,0 +1,178 @@
+import re
+
+
+FORME_ALIASES = {
+    "Aegislash-Blade": "Aegislash",
+    "Aegislash-Shield": "Aegislash",
+    "Darmanitan-Zen": "Darmanitan",
+    "Darmanitan-Galar-Zen": "Darmanitan-Galar",
+    "Meloetta-Pirouette": "Meloetta",
+    "Mimikyu-Busted": "Mimikyu",
+    "Minior-Meteor": "Minior",
+    "Palafin-Hero": "Palafin",
+    "Wishiwashi-School": "Wishiwashi",
+    "Zygarde-Complete": "Zygarde",
+    "Morpeko-Hangry": "Morpeko",
+    "Eiscue-Noice": "Eiscue",
+    "Cramorant-Gorging": "Cramorant",
+    "Cramorant-Gulping": "Cramorant",
+    "Cherrim-Sunshine": "Cherrim",
+    "Castform-Rainy": "Castform",
+    "Castform-Snowy": "Castform",
+    "Castform-Sunny": "Castform",
+}
+
+
+def normalize_forme(name):
+    name = name.strip()
+    if name.endswith("-*"):
+        name = name[:-2]
+    return FORME_ALIASES.get(name, name)
+
+
+def _parse_pokemon_slot(slot_str):
+    m = re.match(r"(p[12])[a-z]?: (.+)", slot_str)
+    if m:
+        return m.group(1), m.group(2)
+    return None, None
+
+
+def _parse_species_from_details(details):
+    parts = details.split(",")
+    species = parts[0].strip()
+    return normalize_forme(species)
+
+
+def parse_replay_log(replay_data):
+    log_text = replay_data.get("log") or replay_data.get("log_data", {}).get("log", "")
+    if isinstance(log_text, dict):
+        log_text = log_text.get("log", "")
+    if not log_text:
+        return None
+
+    lines = log_text.split("\n")
+
+    players = {}
+    teams = {"p1": [], "p2": []}
+    nickname_map = {"p1": {}, "p2": {}}
+    moves = {"p1": {}, "p2": {}}
+    abilities = {"p1": {}, "p2": {}}
+    items = {"p1": {}, "p2": {}}
+    tera = {"p1": {}, "p2": {}}
+    winner = None
+    turn_count = 0
+
+    for line in lines:
+        if not line.startswith("|"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 3:
+            continue
+        cmd = parts[1]
+
+        if cmd == "player" and len(parts) >= 4:
+            side = parts[2]
+            name = parts[3]
+            if side in ("p1", "p2") and name:
+                players[side] = name
+
+        elif cmd == "poke" and len(parts) >= 4:
+            side = parts[2]
+            details = parts[3]
+            species = _parse_species_from_details(details)
+            if side in teams and species not in teams[side]:
+                teams[side].append(species)
+
+        elif cmd in ("switch", "drag") and len(parts) >= 4:
+            slot_str = parts[2]
+            details = parts[3]
+            side, nickname = _parse_pokemon_slot(slot_str)
+            if side:
+                species = _parse_species_from_details(details)
+                nickname_map[side][nickname] = species
+
+        elif cmd == "move" and len(parts) >= 4:
+            slot_str = parts[2]
+            move_name = parts[3]
+            side, nickname = _parse_pokemon_slot(slot_str)
+            if side and nickname:
+                species = nickname_map[side].get(nickname, nickname)
+                if species not in moves[side]:
+                    moves[side][species] = set()
+                moves[side][species].add(move_name)
+
+        elif cmd == "-ability" and len(parts) >= 4:
+            slot_str = parts[2]
+            ability = parts[3]
+            side, nickname = _parse_pokemon_slot(slot_str)
+            if side and nickname:
+                species = nickname_map[side].get(nickname, nickname)
+                base = normalize_forme(species)
+                if base not in abilities[side]:
+                    abilities[side][base] = ability
+
+        elif cmd in ("-item", "-enditem") and len(parts) >= 4:
+            slot_str = parts[2]
+            item_name = parts[3]
+            side, nickname = _parse_pokemon_slot(slot_str)
+            if side and nickname:
+                species = nickname_map[side].get(nickname, nickname)
+                base = normalize_forme(species)
+                if base not in items[side]:
+                    items[side][base] = item_name
+
+        elif cmd == "-terastallize" and len(parts) >= 4:
+            slot_str = parts[2]
+            tera_type = parts[3]
+            side, nickname = _parse_pokemon_slot(slot_str)
+            if side and nickname:
+                species = nickname_map[side].get(nickname, nickname)
+                base = normalize_forme(species)
+                tera[side][base] = tera_type
+
+        elif cmd == "-formechange" and len(parts) >= 4:
+            slot_str = parts[2]
+            new_forme = parts[3]
+            side, nickname = _parse_pokemon_slot(slot_str)
+            if side and nickname:
+                base = normalize_forme(new_forme)
+                old = nickname_map[side].get(nickname)
+                if old:
+                    base_old = normalize_forme(old)
+                    if base == base_old:
+                        continue
+                nickname_map[side][nickname] = base
+
+        elif cmd == "win" and len(parts) >= 3:
+            winner = parts[2]
+
+        elif cmd == "turn" and len(parts) >= 3:
+            try:
+                turn_count = int(parts[2])
+            except ValueError:
+                pass
+
+    def _build_team_details(side):
+        result = []
+        for species in teams[side]:
+            entry = {"species": species}
+            if species in moves[side]:
+                entry["moves"] = sorted(moves[side][species])
+            if species in abilities[side]:
+                entry["ability"] = abilities[side][species]
+            if species in items[side]:
+                entry["item"] = items[side][species]
+            if species in tera[side]:
+                entry["tera_type"] = tera[side][species]
+            result.append(entry)
+        return result
+
+    return {
+        "players": [players.get("p1", ""), players.get("p2", "")],
+        "winner": winner,
+        "turn_count": turn_count,
+        "uploadtime": replay_data.get("uploadtime"),
+        "formatid": replay_data.get("formatid", ""),
+        "p1_team": _build_team_details("p1"),
+        "p2_team": _build_team_details("p2"),
+    }
