@@ -176,3 +176,17 @@ def parse_replay_log(replay_data):
         "p1_team": _build_team_details("p1"),
         "p2_team": _build_team_details("p2"),
     }
+
+
+# Re-export name resolution symbols from matcher
+from matcher import (  # noqa: E402
+    to_id,
+    extract_replay_id,
+    extract_declared_alts,
+    extract_matchup_players,
+    MatchRecord,
+    UnconfirmedMatchRecord,
+    MatchClassifier,
+    resolve_player_matches,
+)
+

@@ -1,4 +1,4 @@
-# HANDOFF.md — Scout Core (Stages 1, 2, 3 & 4 Complete)
+# HANDOFF.md — Scout Core (Stages 1–4 & Name Resolution Complete)
 
 ## What is Done
 1. **Stage 1: Showdown Fetcher (`fetcher.py`)**:
@@ -33,9 +33,22 @@
    - Normalizes battle-only forme changes (`Aegislash-Blade` → `Aegislash`, `Darmanitan-Galar-Zen` → `Darmanitan-Galar`, etc.) via `FORME_ALIASES` dict. Strips `-*` suffix (e.g. `Zamazenta-*`).
    - Keeps real alternate formes (`Landorus-Therian`, `Ogerpon-Wellspring`, `Urshifu-Rapid-Strike`).
 
-5. **Testing & Verification**:
-   - 49 unit tests across `test_stages.py` (33 tests) and `test_crawler.py` (16 tests) all passing.
-   - All crawler unit tests run completely offline using saved HTML fixtures (`fixtures/robots.txt`, `fixtures/pow_challenge.html`, `fixtures/subforum_listing.html`, `fixtures/thread_page.html`, `fixtures/thread_page_2.html`).
+5. **Name Resolution & Match Classifier (`matcher.py` / `parser.py`)**:
+   - Canonical username normalization via `to_id(text)` adhering to Pokémon Showdown standards (`re.sub(r"[^a-zA-Z0-9]", "", text).lower()`).
+   - Clan/team tag stripping (`strip_clan_tag`) for formats like `[AF] Alice` or `(Team) Alice`.
+   - Comprehensive edge-case handling verified with unit tests:
+     - **Player using an alt name**: Pre-configured in DB, discovered via post declaration (`playing as <Alt>`, `on alt <Alt>`), declared in pairings (`Alice (Alt) vs Bob`), and inferred from tournament opponent pairings.
+     - **Forum name differs from Showdown name**: Matches handles differing in punctuation/casing automatically, infers battle handles from tournament matchups, and supports explicit mapping (`link_forum_identity`).
+     - **Multiple games between same players in one thread**: Tracks matches independently by `replay_id` (e.g. Bo3 sets or tiebreakers) with distinct win/loss results and round labels.
+     - **Replay linked in forum but missing from `search.json`**: Confirms forum-only replays (e.g. private Smogtours battles) with `source="forum"`; dual-source replays merge to `source="both"`.
+     - **Replays matching neither side**: Accurately classified as `UnconfirmedMatchRecord` with explicit `why_not_counted="Neither player matches target player or known alts"`, without polluting target player stats.
+     - **Corrupted / 404 replay logs**: Categorized as `UnconfirmedMatchRecord` with `why_not_counted="Replay log missing or empty"`.
+     - **Target player as P2**: Re-orients teams (`target_team` / `opponent_team`) and win/loss results accurately.
+   - High-level orchestrator `resolve_player_matches(target_player, search_replays, forum_posts, ...)` merging search results and forum crawl posts into structured stats and records.
+
+6. **Testing & Verification**:
+   - 70 unit tests across `test_stages.py` (33 tests), `test_crawler.py` (16 tests), and `test_matcher.py` (21 tests) all passing.
+   - All crawler and matcher unit tests run completely offline using saved fixtures and mock providers.
    - Includes test proving reruns make zero requests for unchanged threads and cached pages.
    - Live smoke test verified against Smogon OST subforum and thread #3780035 (PoW solved in 5ms, 25 posts stored in SQLite, 4 total requests made, 0 requests on rerun).
 
@@ -136,12 +149,44 @@ def parse_replay_log(replay_data: dict) -> dict | None:
     """Parses a replay JSON dict. Returns dict with players, winner, turn_count, uploadtime, formatid, p1_team, p2_team. Each team entry has species, moves, ability, item, tera_type (where revealed). Returns None for empty/missing log."""
 ```
 
+### `matcher.py` / `parser.py` (Name Resolution & Match Classifier)
+```python
+def to_id(text: Any) -> str:
+    """Normalize a Showdown or Smogon username to its canonical ID (re.sub(r'[^a-zA-Z0-9]', '', str(text)).lower())."""
+
+def extract_replay_id(url_or_id: str) -> str:
+    """Extract canonical replay ID from Showdown/Smogtours URLs or raw IDs."""
+
+def strip_clan_tag(name: str) -> str:
+    """Strips bracketed clan/team tags like '[AF] Name' or '(Clan) Name'."""
+
+def extract_declared_alts(text: str) -> list[tuple[str, str]]:
+    """Extract explicit alt declarations from forum post text (e.g. 'Player (Alt) vs Opponent', 'playing as Alt')."""
+
+def extract_matchup_players(text: str) -> list[tuple[str, str]]:
+    """Extract matchup pairings from text (e.g. 'Alice vs Bob')."""
+
+class MatchClassifier:
+    def __init__(self, target_player: str, db: ScoutingDB = None, known_alts: list = None, forum_usernames: list = None): ...
+    def add_alt(self, alt_name: str, persist: bool = True): ...
+    def is_target_player(self, name: str) -> bool: ...
+    def link_forum_identity(self, forum_name: str, showdown_name: str, persist: bool = True): ...
+    def classify_replay(self, replay_data: dict, forum_context: dict = None) -> tuple[bool, MatchRecord | UnconfirmedMatchRecord]: ...
+    def process_forum_posts(self, posts: list[dict], log_provider: dict = None, threads_map: dict = None): ...
+    def process_search_replays(self, search_replays: list[dict], log_provider: dict = None): ...
+    def get_confirmed_matches(self) -> list[dict]: ...
+    def get_unconfirmed_matches(self) -> list[dict]: ...
+    def get_scouted_alts(self) -> dict[str, str]: ...
+
+def resolve_player_matches(target_player: str, search_replays: list = None, forum_posts: list = None, db: ScoutingDB = None, log_provider: dict = None) -> dict:
+    """High-level resolution pipeline producing stats, confirmed matches, unconfirmed matches, and scouted alts."""
+```
+
 ---
 
 ## What Is Left to Build
-1. **Name Resolution**: Resolve player aliases (`Scouted Alts`) and separate confirmed vs. unconfirmed matches using forum post context.
-2. **Sprites & Excel Writer (`sprites.py`, `excel_writer.py`)**: Download and cache Pokémon sprites locally, generate `<player>_<format>_<timestamp>.xlsx` with 9 styled sheets and embedded sprites.
-3. **Flask Web App & CLI (`app.py`, `scout.py`)**: Narrow side-panel dark theme UI with queue and live progress log, plus CLI entrypoint `scout.py`.
+1. **Sprites & Excel Writer (`sprites.py`, `excel_writer.py`)**: Download and cache Pokémon sprites locally, generate `<player>_<format>_<timestamp>.xlsx` with 9 styled sheets and embedded sprites.
+2. **Flask Web App & CLI (`app.py`, `scout.py`)**: Narrow side-panel dark theme UI with queue and live progress log, plus CLI entrypoint `scout.py`.
 
 ---
 
