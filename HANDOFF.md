@@ -51,6 +51,10 @@ class ScoutingDB:
 ---
 
 ## API Quirks & Notes
-- **Showdown Search**: Pagination requires passing `&before=<uploadtime>` of the oldest item in the current batch.
+- **Showdown Search Page Size**: 51 results per page (not 10).
+- **Showdown Search**: Pagination requires passing `&before=<uploadtime>` of the oldest item in the current batch. Empty array `[]` means no more results.
+- **No `winner` in Search**: The search endpoint does NOT return a `winner` field. The winner must be extracted from the individual replay log (`.json` endpoint).
+- **Format Field**: Search returns display format (e.g., `[Gen 8] OU`), not the query format (`gen8ou`). The replay log endpoint also returns a `formatid` field.
 - **Rate Limits**: Showdown returns HTTP 429 if searched too rapidly; 1-2 second delays and retry backoff prevent blocks.
-- **Replay IDs**: Smogtours replays use format `smogtours-<format>-<id>` and work seamlessly with the standard `.json` log endpoint.
+- **Replay IDs**: Smogtours replays use format `smogtours-<format>-<id>` and appear in search results alongside regular replays.
+- **Smogon PoW Gate**: Smogon forums use a JavaScript proof-of-work anti-bot challenge (SHA-256, 4-hex-zero prefix). Must solve and set `xf_smogon_gate` cookie to access forum HTML. The crawler will need to handle this.

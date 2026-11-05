@@ -4,8 +4,10 @@ import logging
 
 logger = logging.getLogger("scout.fetcher")
 
-USER_AGENT = "ScoutCore/1.0 (Educational Showdown & Smogon Scouting Tool; contact: admin@example.com)"
+USER_AGENT = "ScoutCore/1.0 (educational Showdown & Smogon scouting tool)"
 HEADERS = {"User-Agent": USER_AGENT}
+
+SEARCH_PAGE_SIZE = 51
 
 def fetch_replay_search(player: str, format_tier: str, since_timestamp: int = 0, delay: float = 1.0) -> list:
     """
@@ -53,7 +55,7 @@ def fetch_replay_search(player: str, format_tier: str, since_timestamp: int = 0,
         all_replays.extend(batch_replays)
 
         # If fewer than expected or oldest replay is older than since_timestamp, or no new oldest time, break
-        if len(data) < 10 or (since_timestamp and oldest_time and oldest_time < since_timestamp):
+        if len(data) < SEARCH_PAGE_SIZE or (since_timestamp and oldest_time and oldest_time < since_timestamp):
             break
 
         # Avoid infinite loop if before doesn't change

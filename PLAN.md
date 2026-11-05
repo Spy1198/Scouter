@@ -7,22 +7,26 @@ Build a comprehensive Pokémon Showdown and Smogon tournament scouting tool in P
 
 ## Research Findings
 
-1. **Showdown Replays API**:
+1. **Showdown Replays API** (verified 2026-11-05):
    - **Endpoint**: `https://replay.pokemonshowdown.com/search.json?user=NAME&format=FORMAT`
-   - **Response Fields**: JSON array of objects containing `id`, `format`, `players` (array of two strings), `uploadtime` (integer unix timestamp), `rating`, `private`, `password`.
-   - **Pagination**: Uses `&before=TIMESTAMP` parameter (where timestamp is the `uploadtime` of the oldest replay from the previous batch) to fetch older replays iteratively until no more results are returned.
-   - **Replay Logs**: Individual replay JSON logs are fetched from `https://replay.pokemonshowdown.com/{id}.json` (or `.log` format).
-   - **Smogtours**: Replays follow the ID naming convention `smogtours-<format>-<id>` and can be fetched via `https://replay.pokemonshowdown.com/smogtours-<format>-<id>.json`.
+   - **Response Fields**: JSON array of objects containing `id`, `format` (display name like `[Gen 8] OU`), `players` (array of two strings), `uploadtime` (integer unix timestamp), `rating`, `private`, `password`. **Note**: search results do NOT include `winner` — that must be extracted from the individual replay log.
+   - **Page Size**: 51 results per page (verified).
+   - **Pagination**: Uses `&before=TIMESTAMP` parameter (where timestamp is the `uploadtime` of the oldest replay from the previous batch). An empty array `[]` signals no more results.
+   - **Replay Logs**: Individual replay JSON logs are fetched from `https://replay.pokemonshowdown.com/{id}.json`. Response includes `id`, `format`, `players`, `log` (battle log text), `uploadtime`, `views`, `formatid`, `rating`, `private`, `password`.
+   - **Smogtours**: Replays follow the ID naming convention `smogtours-<format>-<id>` and DO appear in search results. They are fetchable via `https://replay.pokemonshowdown.com/smogtours-<format>-<id>.json` (verified).
 
-2. **Smogon Forums**:
-   - **Organization**: Tournament subforums ("Official Smogon Tournament", "SPL", "WCOP", "Circuit Tournaments", etc.).
-   - **Thread URL Pattern**: `https://www.smogon.com/forums/threads/<slug>.<id>/`
-   - **Post Pagination**: XenForo-based pagination using `/page-N` suffix.
-   - **Cheap New Post Detection**: Store thread `last_post_date` or thread last updated timestamp from forum listing/thread metadata in SQLite, re-checking only if the thread has been updated since `last_checked_at`.
+2. **Smogon Forums** (partially verified 2026-11-05):
+   - **Anti-Bot Gate**: Smogon uses a JavaScript proof-of-work challenge (SHA-256 with 4-hex-zero prefix). Must solve and set `xf_smogon_gate` cookie before accessing content. Simple HTTP requests without solving this will get a stub page. [VERIFIED]
+   - **Organization**: Tournament subforums ("Official Smogon Tournament", "SPL", "WCOP", "Circuit Tournaments", etc.). [VERIFIED]
+   - **Thread URL Pattern**: `/forums/threads/<slug>.<id>/` or `/forums/threads/<id>/`. Posts addressed as `/post-<post_id>`. [VERIFIED]
+   - **Post Pagination**: XenForo-based pagination using `/page-N` suffix. [VERIFIED]
+   - **Post Structure**: Posts are in `<article>` tags with class `message--post`, `data-author` attribute, and `data-content="post-<id>"`. [VERIFIED]
+   - **Cheap New Post Detection**: Forum listing provides `structItem-latestDate` with `<time datetime="...">` per thread. Compare against stored `last_checked_at`. [VERIFIED]
+   - **Thread Listing**: 50+ threads per page, with reply counts and last-post dates in structured HTML. [VERIFIED]
 
-3. **Sprites**:
+3. **Sprites** (UNVERIFIED):
    - **URL Pattern**: `https://play.pokemonshowdown.com/sprites/dex/<normalized_name>.png` or item/type sprites.
-   - **Forme Mapping**: Lowercase, strip special characters/spaces/hyphens or map standard Showdown formatted names (e.g., `Landorus-Therian` -> `landorustherian` or `landorus-therian.png`). Unverified exact sprite fallback logic will be tested during Stage 5.
+   - **Forme Mapping**: Lowercase, strip special characters/spaces/hyphens or map standard Showdown formatted names (e.g., `Landorus-Therian` -> `landorustherian` or `landorus-therian.png`). Exact sprite fallback logic unverified.
 
 4. **SQLite Schema**:
    - `replays`: `id` (TEXT PRIMARY KEY), `format` (TEXT), `uploadtime` (INTEGER), `players` (TEXT JSON), `winner` (TEXT), `log_data` (TEXT JSON), `fetched_at` (TIMESTAMP).
