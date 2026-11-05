@@ -189,22 +189,33 @@ def main():
         else:
             for s in raw_selections:
                 matched = False
+                # Strip full Smogon URL to a path for matching
+                effective = s
+                for prefix in ("https://www.smogon.com", "http://www.smogon.com",
+                               "https://smogon.com", "http://smogon.com"):
+                    if effective.lower().startswith(prefix):
+                        effective = effective[len(prefix):]
+                        break
+
                 # Try index matching (1-based)
-                if s.isdigit():
-                    idx = int(s)
+                if effective.isdigit():
+                    idx = int(effective)
                     if 1 <= idx <= len(candidates):
                         selected_subforum_urls.append(candidates[idx - 1]["url"])
                         matched = True
                 if not matched:
-                    # Try matching by ID or URL snippet
                     for c in candidates:
-                        if s == c["id"] or s in c["url"] or s.lower() in c["name"].lower():
+                        if effective == c["id"] or effective in c["url"] or effective.lower() in c["name"].lower():
                             if c["url"] not in selected_subforum_urls:
                                 selected_subforum_urls.append(c["url"])
                             matched = True
                             break
-                if not matched and s.startswith("/"):
-                    selected_subforum_urls.append(s)
+                if not matched:
+                    print(f"Error: --subforums value '{s}' did not match any known subforum.", file=sys.stderr)
+                    print("Valid subforum IDs:", file=sys.stderr)
+                    for c in candidates:
+                        print(f"  {c['id']:>5}  {c['name']:<40} {c['url']}", file=sys.stderr)
+                    return 1
 
     # Check crawl approval
     crawl_approved = args.crawl_approved

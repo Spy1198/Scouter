@@ -78,7 +78,7 @@ class TestCandidateSubforums(unittest.TestCase):
     def test_get_candidate_subforums_defaults(self):
         candidates = get_candidate_subforums(db=self.db)
         self.assertGreater(len(candidates), 0)
-        self.assertEqual(len(candidates), len(DEFAULT_TOURNAMENT_SUBFORUMS))
+        self.assertGreaterEqual(len(candidates), len(DEFAULT_TOURNAMENT_SUBFORUMS))
         for c in candidates:
             self.assertIn("id", c)
             self.assertIn("name", c)
@@ -725,6 +725,66 @@ class TestReplayFetchConfirmation(unittest.TestCase):
             db=self.db,
         )
         self.assertTrue(est["replay_log_is_lower_bound"])
+
+
+class TestSubforumsConfig(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_old_gen_metagames_circuits_in_config(self):
+        candidates = get_candidate_subforums(db=self.db)
+        ids = [c["id"] for c in candidates]
+        self.assertIn("475", ids)
+        entry = next(c for c in candidates if c["id"] == "475")
+        self.assertIn("old-gen-metagames-circuits", entry["url"])
+        self.assertEqual(entry["name"], "Old Gen Metagames Circuits")
+
+
+class TestSubforumValidation(unittest.TestCase):
+    @patch("sys.stderr")
+    @patch("sys.stdout")
+    def test_invalid_subforum_exits_with_error(self, mock_stdout, mock_stderr):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou",
+                                "--dry-run", "--subforums", "nonexistent_forum"]):
+            ret = scout.main()
+            self.assertEqual(ret, 1)
+
+    @patch("sys.stderr")
+    @patch("sys.stdout")
+    def test_invalid_subforum_among_valid_exits_with_error(self, mock_stdout, mock_stderr):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou",
+                                "--dry-run", "--subforums", "463,bogus"]):
+            ret = scout.main()
+            self.assertEqual(ret, 1)
+
+    @patch("sys.stdout")
+    def test_full_smogon_url_accepted(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou",
+                                "--dry-run", "--subforums",
+                                "https://www.smogon.com/forums/forums/smogon-tour.49/"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+
+    @patch("sys.stdout")
+    def test_full_url_for_new_subforum(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou",
+                                "--dry-run", "--subforums",
+                                "https://www.smogon.com/forums/forums/old-gen-metagames-circuits.475/"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+
+    @patch("sys.stdout")
+    def test_subforum_id_475_accepted(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou",
+                                "--dry-run", "--subforums", "475"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
 
 
 if __name__ == "__main__":
