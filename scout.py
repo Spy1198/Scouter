@@ -92,6 +92,17 @@ def parse_args():
         action="store_true",
         help="Enable verbose debug logging",
     )
+    parser.add_argument(
+        "--max-requests",
+        type=int,
+        default=None,
+        help="Maximum number of HTTP requests for Smogon forum crawling",
+    )
+    parser.add_argument(
+        "-y", "--yes",
+        action="store_true",
+        help="Skip confirmation prompts (auto-approve replay log fetching)",
+    )
     return parser.parse_args()
 
 
@@ -121,8 +132,8 @@ def print_dry_run_estimate(player, format_tier, since, estimate, selected_subfor
     print("Estimated HTTP Requests:")
     print(f"  - Showdown Replay Search: ~{estimate['search_requests']} requests")
     print(f"  - Smogon Forum Crawl:     ~{estimate['forum_requests']} requests")
-    print(f"  - Missing Replay Logs:    ~{estimate['replay_log_requests']} requests")
-    print(f"  - TOTAL ESTIMATED:        ~{estimate['total_estimated_requests']} requests")
+    print(f"  - Missing Replay Logs:    ≥{estimate['replay_log_requests']} requests (lower bound)")
+    print(f"  - TOTAL ESTIMATED:        ≥{estimate['total_estimated_requests']} requests (lower bound)")
     print("=" * 70 + "\n")
 
 
@@ -221,6 +232,7 @@ def main():
         subforums=selected_subforum_urls,
         crawl_approved=crawl_approved,
         db=db,
+        max_requests=args.max_requests,
     )
     print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
 
@@ -234,6 +246,8 @@ def main():
         dry_run=args.dry_run,
         db=db,
         delay=args.delay,
+        max_requests=args.max_requests,
+        auto_confirm=args.yes,
     )
 
     # Print summary at the end

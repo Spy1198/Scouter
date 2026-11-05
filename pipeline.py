@@ -7,6 +7,7 @@ Returns plain Python/JSON structured data for the later Excel stage.
 
 import os
 import re
+import sys
 import json
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -91,6 +92,7 @@ def estimate_pipeline_requests(
     subforums: Optional[List[str]] = None,
     crawl_approved: bool = False,
     db: Optional[ScoutingDB] = None,
+    max_requests: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Estimates the number of HTTP requests the pipeline would make.
 
@@ -107,7 +109,7 @@ def estimate_pipeline_requests(
     # Forum requests: only if approved and subforums specified
     est_forum_requests = 0
     if crawl_approved and subforums:
-        crawler = SmogonCrawler(db=db, dry_run=True)
+        crawler = SmogonCrawler(db=db, dry_run=True, max_requests=max_requests)
         crawler.robots_checker.loaded = True
         crawler.crawl(subforums, since_timestamp=since_timestamp)
         est_forum_requests = crawler.dry_run_request_count
@@ -122,6 +124,7 @@ def estimate_pipeline_requests(
         "search_requests": est_search_requests,
         "forum_requests": est_forum_requests,
         "replay_log_requests": est_replay_requests,
+        "replay_log_is_lower_bound": True,
         "total_estimated_requests": total,
         "crawl_approved": crawl_approved,
         "known_alts_count": len(known_alts),
@@ -141,6 +144,8 @@ def run_pipeline(
     search_fetcher: Optional[Callable] = None,
     log_fetcher: Optional[Callable] = None,
     crawler: Optional[SmogonCrawler] = None,
+    max_requests: Optional[int] = None,
+    auto_confirm: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -176,7 +181,7 @@ def run_pipeline(
     if subforums and crawl_approved:
         logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
         if crawler is None:
-            crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run)
+            crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run, max_requests=max_requests)
 
         crawl_results = crawler.crawl(subforums, since_timestamp=since_timestamp)
         threads_map = crawl_results.get("threads", {})
@@ -244,29 +249,6 @@ def run_pipeline(
                 if rid:
                     seen_replay_ids.add(rid)
 
-        # Fetch missing replay logs through cache (never re-fetch cached replays)
-        if not dry_run:
-            for rid in seen_replay_ids:
-                cached = db.get_replay(rid)
-                if not cached:
-                    # Fetch from network and save to DB cache
-                    log_data = log_fetcher(rid, delay=delay)
-                    if log_data:
-                        parsed = parse_replay_log(log_data)
-                        p1 = parsed["players"][0] if (parsed and parsed.get("players")) else ""
-                        p2 = parsed["players"][1] if (parsed and len(parsed.get("players", [])) > 1) else ""
-                        winner = parsed.get("winner") if parsed else ""
-                        uploadtime = parsed.get("uploadtime", 0) if parsed else 0
-                        fmt = parsed.get("formatid", format_tier) if parsed else format_tier
-                        db.save_replay(
-                            replay_id=rid,
-                            format_tier=fmt,
-                            uploadtime=uploadtime,
-                            players=[p1, p2],
-                            winner=winner,
-                            log_data=log_data,
-                        )
-
         # Run intermediate classification pass to discover new alts
         classifier = MatchClassifier(
             target_player=player,
@@ -288,6 +270,52 @@ def run_pipeline(
         if not new_alts_found:
             # No new alts discovered in this round; stop loop
             break
+
+    # -------------------------------------------------------------
+    # Step 2b: Confirm and fetch missing replay logs
+    # -------------------------------------------------------------
+    missing_replay_ids = []
+    if not dry_run:
+        for rid in seen_replay_ids:
+            if not db.get_replay(rid):
+                missing_replay_ids.append(rid)
+
+    if missing_replay_ids and not dry_run:
+        search_requests_made = len(searched_alts)
+        print(f"\nShowdown search complete. {len(seen_replay_ids)} replays found, "
+              f"{len(missing_replay_ids)} logs missing from cache.")
+        print(f"Requests so far: {search_requests_made}. "
+              f"Replay log fetches needed: {len(missing_replay_ids)}. "
+              f"Total: ~{search_requests_made + len(missing_replay_ids)}.")
+
+        if not auto_confirm:
+            if sys.stdin.isatty():
+                confirm = input("Fetch missing replay logs? [y/N]: ").strip().lower()
+                if confirm not in ("y", "yes"):
+                    print("Skipping replay log fetching. Results will use cached data only.")
+                    missing_replay_ids = []
+            else:
+                logger.warning("Non-interactive mode without --yes; skipping replay log fetch.")
+                missing_replay_ids = []
+
+    if not dry_run:
+        for rid in missing_replay_ids:
+            log_data = log_fetcher(rid, delay=delay)
+            if log_data:
+                parsed = parse_replay_log(log_data)
+                p1 = parsed["players"][0] if (parsed and parsed.get("players")) else ""
+                p2 = parsed["players"][1] if (parsed and len(parsed.get("players", [])) > 1) else ""
+                winner = parsed.get("winner") if parsed else ""
+                uploadtime = parsed.get("uploadtime", 0) if parsed else 0
+                fmt = parsed.get("formatid", format_tier) if parsed else format_tier
+                db.save_replay(
+                    replay_id=rid,
+                    format_tier=fmt,
+                    uploadtime=uploadtime,
+                    players=[p1, p2],
+                    winner=winner,
+                    log_data=log_data,
+                )
 
     # -------------------------------------------------------------
     # Step 3: Final Classification & Output Assembly

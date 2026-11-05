@@ -384,6 +384,7 @@ class TestReplayCacheRespect(unittest.TestCase):
             db=self.db,
             search_fetcher=mock_search,
             log_fetcher=mock_log,
+            auto_confirm=True,
         )
 
         mock_log.assert_called_once_with(rid, delay=1.0)
@@ -582,6 +583,148 @@ class TestScoutCLI(unittest.TestCase):
         with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run"]):
             ret = scout.main()
             self.assertEqual(ret, 0)
+
+    @patch("sys.stdout")
+    def test_cli_max_requests_arg(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run", "--max-requests", "10"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+
+    @patch("sys.stdout")
+    def test_cli_yes_flag(self, mock_stdout):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run", "--yes"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+
+
+class TestMaxRequests(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    @patch("pipeline.SmogonCrawler")
+    def test_max_requests_passed_to_crawler(self, MockCrawler):
+        mock_instance = MockCrawler.return_value
+        mock_instance.crawl.return_value = {"threads": {}, "posts_found": 0}
+
+        run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["/forums/forums/smogon-tour.49/"],
+            crawl_approved=True,
+            db=self.db,
+            max_requests=10,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        MockCrawler.assert_called_once_with(db=self.db, delay=1.0, dry_run=False, max_requests=10)
+
+    def test_estimate_includes_max_requests(self):
+        est = estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            max_requests=5,
+        )
+        self.assertIn("replay_log_is_lower_bound", est)
+        self.assertTrue(est["replay_log_is_lower_bound"])
+
+
+class TestReplayFetchConfirmation(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_auto_confirm_skips_prompt(self):
+        rid = "gen9ou-autoyes-1"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_search = MagicMock(return_value=[{"id": rid, "uploadtime": 1775000000}])
+        mock_log = MagicMock(return_value=raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=mock_search,
+            log_fetcher=mock_log,
+            auto_confirm=True,
+        )
+
+        mock_log.assert_called_once_with(rid, delay=1.0)
+
+    def test_confirmation_denied_skips_fetch(self):
+        rid = "gen9ou-deny-1"
+        mock_search = MagicMock(return_value=[{"id": rid, "uploadtime": 1775000000}])
+        mock_log = MagicMock()
+
+        with patch("builtins.input", return_value="n"), \
+             patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=mock_search,
+                log_fetcher=mock_log,
+                auto_confirm=False,
+            )
+
+        mock_log.assert_not_called()
+
+    def test_confirmation_accepted_fetches_logs(self):
+        rid = "gen9ou-accept-1"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_search = MagicMock(return_value=[{"id": rid, "uploadtime": 1775000000}])
+        mock_log = MagicMock(return_value=raw_log)
+
+        with patch("builtins.input", return_value="y"), \
+             patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=mock_search,
+                log_fetcher=mock_log,
+                auto_confirm=False,
+            )
+
+        mock_log.assert_called_once()
+
+    def test_dry_run_skips_confirmation(self):
+        mock_search = MagicMock()
+        mock_log = MagicMock()
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            dry_run=True,
+            db=self.db,
+            search_fetcher=mock_search,
+            log_fetcher=mock_log,
+        )
+
+        mock_search.assert_not_called()
+        mock_log.assert_not_called()
+
+    def test_estimate_lower_bound_flag(self):
+        est = estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+        )
+        self.assertTrue(est["replay_log_is_lower_bound"])
 
 
 if __name__ == "__main__":
