@@ -1,0 +1,6 @@
+User-agent: Amazonbot
+Allow: /
+
+User-agent: *
+Disallow: /forums/admin/
+Allow: /

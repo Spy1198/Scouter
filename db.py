@@ -1,16 +1,21 @@
 import sqlite3
 import json
 from datetime import datetime, timezone
+from contextlib import contextmanager
 
 class ScoutingDB:
     def __init__(self, db_path="scout.db"):
         self.db_path = db_path
         self.init_db()
 
+    @contextmanager
     def get_connection(self):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     def init_db(self):
         with self.get_connection() as conn:
@@ -41,7 +46,16 @@ class ScoutingDB:
                     author TEXT,
                     date TEXT,
                     content TEXT,
-                    replay_links TEXT
+                    replay_links TEXT,
+                    round_label TEXT
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS cached_pages (
+                    url TEXT PRIMARY KEY,
+                    content TEXT,
+                    status_code INTEGER,
+                    fetched_at TIMESTAMP
                 )
             """)
             conn.execute("""
@@ -51,6 +65,11 @@ class ScoutingDB:
                     UNIQUE(primary_name, alt_name)
                 )
             """)
+            # Migration check: ensure round_label column exists in posts
+            cursor = conn.execute("PRAGMA table_info(posts)")
+            columns = [row["name"] for row in cursor.fetchall()]
+            if "round_label" not in columns:
+                conn.execute("ALTER TABLE posts ADD COLUMN round_label TEXT")
             conn.commit()
 
     def save_replay(self, replay_id: str, format_tier: str, uploadtime: int, players: list, winner: str, log_data: dict):
@@ -104,20 +123,58 @@ class ScoutingDB:
             return True
         return current_last_post_date > thread["last_post_date"]
 
-    def save_post(self, post_id: str, thread_id: str, author: str, date: str, content: str, replay_links: list):
+    def save_post(self, post_id: str, thread_id: str, author: str, date: str, content: str, replay_links: list, round_label: str = None):
         with self.get_connection() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO posts (post_id, thread_id, author, date, content, replay_links)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO posts (post_id, thread_id, author, date, content, replay_links, round_label)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (
                 post_id,
                 thread_id,
                 author,
                 date,
                 content,
-                json.dumps(replay_links)
+                json.dumps(replay_links),
+                round_label
             ))
             conn.commit()
+
+    def get_post(self, post_id: str) -> dict:
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT * FROM posts WHERE post_id = ?", (post_id,)).fetchone()
+            if row:
+                d = dict(row)
+                d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
+                return d
+            return None
+
+    def get_posts_for_thread(self, thread_id: str) -> list:
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT * FROM posts WHERE thread_id = ? ORDER BY date ASC", (thread_id,)).fetchall()
+            results = []
+            for r in rows:
+                d = dict(r)
+                d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
+                results.append(d)
+            return results
+
+    def save_cached_page(self, url: str, content: str, status_code: int = 200):
+        with self.get_connection() as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO cached_pages (url, content, status_code, fetched_at)
+                VALUES (?, ?, ?, ?)
+            """, (
+                url,
+                content,
+                status_code,
+                datetime.now(timezone.utc).isoformat()
+            ))
+            conn.commit()
+
+    def get_cached_page(self, url: str) -> dict:
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT * FROM cached_pages WHERE url = ?", (url,)).fetchone()
+            return dict(row) if row else None
 
     def save_player_alt(self, primary_name: str, alt_name: str):
         with self.get_connection() as conn:

@@ -4,7 +4,7 @@ import logging
 
 logger = logging.getLogger("scout.fetcher")
 
-USER_AGENT = "ScoutCore/1.0 (educational Showdown & Smogon scouting tool)"
+from config import USER_AGENT
 HEADERS = {"User-Agent": USER_AGENT}
 
 SEARCH_PAGE_SIZE = 51

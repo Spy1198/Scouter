@@ -1,0 +1,740 @@
+"""Smogon Forum Crawler for ScoutCore (Stage 3).
+
+Follows Crawler Approval rules:
+- User-Agent: ScoutCore/1.0 (Smogon user: SorRel)
+- Solve the proof-of-work gate once per session and reuse cookie (xf_smogon_gate)
+- 1-2 s polite delay between requests
+- Synchronous, one request at a time
+- Retry with exponential backoff
+- Stop on repeated 403/429
+- Cache every page in SQLite
+- Re-check threads only if latest-post date changed
+- Fetch and respect robots.txt first
+"""
+
+import os
+import sys
+import time
+import json
+import logging
+import hashlib
+import re
+import urllib.parse
+import urllib.robotparser
+from datetime import datetime, timezone
+import requests
+from bs4 import BeautifulSoup
+
+from config import (
+    USER_AGENT,
+    SMOGON_BASE_URL,
+    ROBOTS_TXT_URL,
+    DEFAULT_DELAY,
+    MAX_RETRIES,
+    MAX_CONSECUTIVE_RATE_LIMITS,
+    DEFAULT_DB_PATH,
+    DEFAULT_TOURNAMENT_SUBFORUMS,
+    SUBFORUMS_CONFIG_FILE,
+)
+from db import ScoutingDB
+
+logger = logging.getLogger("scout.crawler")
+
+# Regex for detecting round/week labels
+ROUND_REGEX = re.compile(
+    r'(?i)\b(Round\s+of\s+\d+|Round\s+\d+(?:-[A-Za-z0-9]+)?|Week\s+\d+|'
+    r'Semi(?:-|\s+)?finals?|Quarter(?:-|\s+)?finals?|Finals?|Tiebreak(?:er)?|'
+    r'Top\s+(?:Cut|\d+)|Playoffs?|Sign-?ups?|Bracket)\b'
+)
+
+# Regex for extracting Showdown / Smogtours replay URLs
+REPLAY_URL_REGEX = re.compile(
+    r'https?://(?:replay\.pokemonshowdown\.com/[a-zA-Z0-9_-]+|smogtours\.psim\.us/[a-zA-Z0-9_-]+)'
+)
+
+
+class RateLimitError(Exception):
+    """Raised when repeated 403 or 429 rate limit errors are encountered."""
+    pass
+
+
+def solve_smogon_pow(challenge: str, prefix_zeros: int = 4) -> int:
+    """
+    Solves Smogon SHA-256 proof-of-work challenge.
+    Finds the integer n >= 0 such that sha256(challenge + str(n)) has prefix_zeros leading hex zeros.
+    """
+    prefix = "0" * prefix_zeros
+    n = 0
+    while True:
+        data = f"{challenge}{n}".encode("utf-8")
+        if hashlib.sha256(data).hexdigest().startswith(prefix):
+            return n
+        n += 1
+
+
+def is_pow_challenge(html: str) -> bool:
+    """Detects whether an HTML response is the Smogon JS proof-of-work challenge page."""
+    if not html:
+        return False
+    return ("Checking your browser..." in html or "xf_smogon_gate" in html) and "crypto.subtle" in html
+
+
+def extract_pow_challenge(html: str) -> str | None:
+    """Extracts challenge string c from Smogon PoW challenge page."""
+    match = re.search(r'const\s+c\s*=\s*["\']([a-f0-9]+)["\']', html)
+    return match.group(1) if match else None
+
+
+def extract_round_label(text: str) -> str | None:
+    """Extracts and normalizes round or week label from text or thread title."""
+    if not text:
+        return None
+    match = ROUND_REGEX.search(text)
+    if not match:
+        return None
+
+    raw_label = match.group(1).strip()
+
+    # Normalization rules for standard tournament formats
+    m = re.match(r'(?i)round\s+(\d+)-([a-z0-9]+)', raw_label)
+    if m:
+        return f"Round {m.group(1)}-{m.group(2).upper()}"
+    m = re.match(r'(?i)round\s+(\d+)', raw_label)
+    if m:
+        return f"Round {m.group(1)}"
+    m = re.match(r'(?i)round\s+of\s+(\d+)', raw_label)
+    if m:
+        return f"Round of {m.group(1)}"
+    m = re.match(r'(?i)week\s+(\d+)', raw_label)
+    if m:
+        return f"Week {m.group(1)}"
+    if re.match(r'(?i)quarter[- ]?finals?', raw_label):
+        return "Quarterfinals"
+    if re.match(r'(?i)semi[- ]?finals?', raw_label):
+        return "Semifinals"
+    if re.match(r'(?i)finals?', raw_label):
+        return "Finals"
+    if re.match(r'(?i)tiebreak(?:er)?', raw_label):
+        return "Tiebreaker"
+    if re.match(r'(?i)playoffs?', raw_label):
+        return "Playoffs"
+    if re.match(r'(?i)sign-?ups?', raw_label):
+        return "Signups"
+    m = re.match(r'(?i)top\s+(\d+)', raw_label)
+    if m:
+        return f"Top {m.group(1)}"
+    if re.match(r'(?i)top\s+cut', raw_label):
+        return "Top Cut"
+
+    return " ".join(word.capitalize() for word in raw_label.split())
+
+
+def extract_replay_links(text_or_soup) -> list[str]:
+    """
+    Extracts all Showdown and Smogtours replay URLs from an HTML element or string.
+    Deduplicates links while preserving order.
+    """
+    links = []
+    seen = set()
+
+    # If it's a BeautifulSoup Tag or NavigableString
+    if hasattr(text_or_soup, "find_all"):
+        for a in text_or_soup.find_all("a", href=True):
+            href = a["href"].strip()
+            if "replay.pokemonshowdown.com" in href or "smogtours.psim.us" in href:
+                # Remove anchor fragments or trailing punctuation
+                clean_href = href.split("#")[0].rstrip(".,;!?)")
+                if clean_href and clean_href not in seen:
+                    seen.add(clean_href)
+                    links.append(clean_href)
+        text = text_or_soup.get_text()
+    else:
+        text = str(text_or_soup or "")
+
+    # Also search for raw text URLs
+    for match in REPLAY_URL_REGEX.finditer(text):
+        url = match.group(0).rstrip(".,;!?)")
+        if url not in seen:
+            seen.add(url)
+            links.append(url)
+
+    return links
+
+
+def parse_since_timestamp(since_val: str | int | None) -> int:
+    """Parses a timestamp, YYYY-MM-DD string, or ISO string into a UTC unix timestamp."""
+    if not since_val:
+        return 0
+    if isinstance(since_val, int):
+        return since_val
+    if isinstance(since_val, str):
+        if since_val.isdigit():
+            return int(since_val)
+        try:
+            dt = datetime.fromisoformat(since_val)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except Exception:
+            pass
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S"):
+            try:
+                dt = datetime.strptime(since_val, fmt).replace(tzinfo=timezone.utc)
+                return int(dt.timestamp())
+            except ValueError:
+                continue
+    logger.warning(f"Could not parse since date: {since_val}, defaulting to 0")
+    return 0
+
+
+def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) -> list[dict]:
+    """
+    Parses a XenForo subforum listing HTML page.
+    Returns list of dicts with keys: thread_id, title, url, last_post_date, round_label.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    thread_items = soup.select(".structItem--thread")
+    threads = []
+
+    for item in thread_items:
+        # Extract title and link
+        title_tag = (
+            item.select_one(".structItem-title a[data-xf-init='preview-tooltip']")
+            or item.select_one(".structItem-title a:last-child")
+        )
+        if not title_tag:
+            continue
+
+        raw_title = title_tag.get_text(strip=True)
+        href = title_tag.get("href", "")
+        if not href or "threads/" not in href:
+            continue
+
+        full_url = urllib.parse.urljoin(base_url, href)
+
+        # Extract thread ID
+        thread_id = None
+        # Check classes like 'js-threadListItem-3780035'
+        for cls in item.get("class", []):
+            if cls.startswith("js-threadListItem-"):
+                thread_id = cls.replace("js-threadListItem-", "")
+                break
+        if not thread_id:
+            # Fallback to URL matching /threads/<slug>.<id>/ or /threads/<id>/
+            id_match = re.search(r'\.(\d+)/?$', href) or re.search(r'/threads/(?:[^/]+\.)?(\d+)/?$', href)
+            if id_match:
+                thread_id = id_match.group(1)
+
+        if not thread_id:
+            continue
+
+        # Extract last post date
+        last_post_date = 0
+        latest_cell = item.select_one(".structItem-cell--latest")
+        latest_time_tag = (
+            item.select_one("time.structItem-latestDate")
+            or (latest_cell.select_one("time") if latest_cell else None)
+        )
+        if latest_time_tag:
+            # Prefer data-timestamp if present
+            data_ts = latest_time_tag.get("data-timestamp")
+            if data_ts and str(data_ts).isdigit():
+                last_post_date = int(data_ts)
+            else:
+                dt_str = latest_time_tag.get("datetime")
+                if dt_str:
+                    last_post_date = parse_since_timestamp(dt_str)
+
+        round_label = extract_round_label(raw_title)
+
+        threads.append({
+            "thread_id": str(thread_id),
+            "title": raw_title,
+            "url": full_url,
+            "last_post_date": last_post_date,
+            "round_label": round_label,
+        })
+
+    return threads
+
+
+def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "") -> list[dict]:
+    """
+    Parses a XenForo thread HTML page for posts.
+    Returns list of dicts with keys: post_id, thread_id, author, date, content, replay_links, round_label.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    post_elements = soup.select("article.message--post, article.message")
+    posts = []
+    thread_round_label = extract_round_label(thread_title)
+
+    for el in post_elements:
+        post_id = el.get("data-content") or el.get("id") or ""
+        # Normalize e.g. "post-10933356"
+        if not post_id and el.get("id"):
+            post_id = el.get("id")
+
+        author = el.get("data-author") or ""
+        if not author:
+            author_el = el.select_one(".message-name, .username")
+            if author_el:
+                author = author_el.get_text(strip=True)
+
+        # Attribution time
+        attr_time = (
+            el.select_one(".message-attribution time")
+            or el.select_one(".message-attribution-main time")
+            or el.select_one("time")
+        )
+        date_str = ""
+        if attr_time:
+            date_str = attr_time.get("datetime") or attr_time.get("data-timestamp") or attr_time.get_text(strip=True)
+
+        body_el = el.select_one(".message-body")
+        content_text = body_el.get_text(separator=" ", strip=True) if body_el else ""
+        replay_links = extract_replay_links(body_el or content_text)
+
+        # Round label: post-specific if mentioned, otherwise inherits thread round label
+        post_round = extract_round_label(content_text) or thread_round_label
+
+        posts.append({
+            "post_id": post_id,
+            "thread_id": thread_id,
+            "author": author,
+            "date": str(date_str),
+            "content": content_text,
+            "replay_links": replay_links,
+            "round_label": post_round,
+        })
+
+    return posts
+
+
+def extract_thread_pagination(html: str, base_url: str = SMOGON_BASE_URL) -> list[str]:
+    """Finds additional page URLs for a thread from XenForo pagination."""
+    soup = BeautifulSoup(html, "html.parser")
+    page_urls = []
+    seen = set()
+
+    for a in soup.select(".pageNav-page a"):
+        href = a.get("href")
+        if href:
+            full_url = urllib.parse.urljoin(base_url, href)
+            if full_url not in seen:
+                seen.add(full_url)
+                page_urls.append(full_url)
+
+    return page_urls
+
+
+class SmogonRobotsChecker:
+    """Manages fetching and checking robots.txt rules for smogon.com."""
+
+    def __init__(self, user_agent: str = USER_AGENT, robots_url: str = ROBOTS_TXT_URL):
+        self.user_agent = user_agent
+        self.robots_url = robots_url
+        self.rp = urllib.robotparser.RobotFileParser()
+        self.rp.parse([])  # Default allow-all until robots.txt is parsed
+        self.loaded = False
+
+    def parse(self, text: str):
+        self.rp.parse(text.splitlines())
+        self.loaded = True
+
+    def can_fetch(self, url: str) -> bool:
+        if not self.loaded:
+            return True
+        return self.rp.can_fetch(self.user_agent, url)
+
+
+class SmogonCrawler:
+    """
+    Polite, low-volume crawler for Smogon tournament subforums.
+    Adheres strictly to Crawler Approval guidelines.
+    """
+
+    def __init__(
+        self,
+        db: ScoutingDB | None = None,
+        db_path: str = DEFAULT_DB_PATH,
+        user_agent: str = USER_AGENT,
+        base_url: str = SMOGON_BASE_URL,
+        delay: float = DEFAULT_DELAY,
+        max_requests: int | None = None,
+        dry_run: bool = False,
+        consecutive_limit_stop: int = MAX_CONSECUTIVE_RATE_LIMITS,
+        session: requests.Session | None = None,
+    ):
+        self.db = db or ScoutingDB(db_path)
+        self.user_agent = user_agent
+        self.base_url = base_url
+        self.delay = max(1.0, float(delay))
+        self.max_requests = max_requests
+        self.dry_run = dry_run
+        self.consecutive_limit_stop = consecutive_limit_stop
+
+        self.session = session or requests.Session()
+        self.session.headers.update({"User-Agent": self.user_agent})
+
+        self.request_count = 0
+        self.dry_run_request_count = 0
+        self.last_request_time = 0.0
+        self.consecutive_rate_limits = 0
+        self.pow_solved = False
+        self.robots_checker = SmogonRobotsChecker(user_agent=self.user_agent)
+
+    def load_robots_txt(self, force_network: bool = False) -> bool:
+        """Fetches and parses robots.txt respecting cache."""
+        logger.info(f"Checking robots.txt: {ROBOTS_TXT_URL}")
+        content, _ = self.fetch_url(ROBOTS_TXT_URL, check_robots=False, force_network=force_network)
+        if content:
+            self.robots_checker.parse(content)
+            logger.info("Successfully loaded and parsed robots.txt")
+            return True
+        return False
+
+    def fetch_url(
+        self,
+        url: str,
+        check_robots: bool = True,
+        force_network: bool = False,
+    ) -> tuple[str | None, bool]:
+        """
+        Fetches a URL respecting SQLite caching, dry-run mode, robots.txt, rate limits, and PoW gate.
+        Returns: (html_content, from_network)
+        """
+        # 1. SQLite Cache Check
+        if not force_network:
+            cached = self.db.get_cached_page(url)
+            if cached and cached.get("content"):
+                logger.debug(f"Cache HIT for {url}")
+                return cached["content"], False
+
+        # 2. Dry-run mode
+        if self.dry_run:
+            self.dry_run_request_count += 1
+            logger.info(f"[DRY RUN] Would request ({self.dry_run_request_count}): {url}")
+            return None, False
+
+        # 3. Robots.txt check
+        if check_robots and self.robots_checker.loaded:
+            if not self.robots_checker.can_fetch(url):
+                logger.warning(f"URL disallowed by robots.txt: {url}")
+                return None, False
+
+        # 4. Max requests limit check
+        if self.max_requests is not None and self.request_count >= self.max_requests:
+            logger.warning(
+                f"Reached --max-requests limit ({self.max_requests}). Skipping network request: {url}"
+            )
+            return None, False
+
+        # 5. Polite delay between consecutive network requests
+        if self.last_request_time > 0:
+            elapsed = time.time() - self.last_request_time
+            if elapsed < self.delay:
+                sleep_sec = self.delay - elapsed
+                logger.debug(f"Polite delay: sleeping {sleep_sec:.2f}s")
+                time.sleep(sleep_sec)
+
+        # 6. Execute network request with retry and backoff
+        for attempt in range(MAX_RETRIES):
+            try:
+                logger.info(f"Fetching URL [req #{self.request_count + 1}]: {url}")
+                response = self.session.get(url, timeout=15)
+                self.request_count += 1
+                self.last_request_time = time.time()
+
+                # Handle rate limits
+                if response.status_code in (403, 429):
+                    self.consecutive_rate_limits += 1
+                    logger.warning(
+                        f"Received status {response.status_code} for {url} "
+                        f"(consecutive rate limits: {self.consecutive_rate_limits})"
+                    )
+                    if self.consecutive_rate_limits >= self.consecutive_limit_stop:
+                        raise RateLimitError(
+                            f"Aborting crawl: hit {self.consecutive_rate_limits} consecutive rate limit errors ({response.status_code})."
+                        )
+                    backoff = (attempt + 1) * 5
+                    logger.info(f"Backing off for {backoff}s before retry...")
+                    time.sleep(backoff)
+                    continue
+
+                # Successful HTTP response
+                self.consecutive_rate_limits = 0
+
+                # Check for Proof-of-Work Anti-Bot Gate
+                if is_pow_challenge(response.text):
+                    logger.info("Detected Smogon proof-of-work challenge. Solving...")
+                    challenge = extract_pow_challenge(response.text)
+                    if challenge:
+                        ans = solve_smogon_pow(challenge)
+                        logger.info(f"Solved PoW (n={ans}). Setting xf_smogon_gate cookie.")
+                        self.session.cookies.set("xf_smogon_gate", str(ans), domain=".smogon.com", path="/")
+                        self.pow_solved = True
+
+                        time.sleep(self.delay)
+                        logger.info(f"Re-fetching URL after solving PoW: {url}")
+                        response = self.session.get(url, timeout=15)
+                        self.request_count += 1
+                        self.last_request_time = time.time()
+
+                response.raise_for_status()
+                content = response.text
+
+                # Cache page in SQLite
+                self.db.save_cached_page(url, content, response.status_code)
+                return content, True
+
+            except RateLimitError:
+                raise
+            except Exception as e:
+                logger.error(f"Attempt {attempt + 1} failed for {url}: {e}")
+                if attempt == MAX_RETRIES - 1:
+                    break
+                time.sleep(2 * (attempt + 1))
+
+        return None, False
+
+    def crawl_thread(
+        self,
+        thread_url: str,
+        thread_title: str = "",
+        thread_id: str = "",
+        last_post_date: int = 0,
+        max_pages: int = 5,
+    ) -> list[dict]:
+        """
+        Crawls a single thread, parsing all posts and pagination pages.
+        Caches pages and saves posts to db.
+        """
+        all_posts = []
+        content, _ = self.fetch_url(thread_url)
+        if not content:
+            return all_posts
+
+        # Extract title if missing
+        if not thread_title:
+            soup = BeautifulSoup(content, "html.parser")
+            h1 = soup.select_one("h1.p-title-value")
+            if h1:
+                thread_title = h1.get_text(strip=True)
+
+        # Extract thread_id if missing
+        if not thread_id:
+            id_match = re.search(r'\.(\d+)/?$', thread_url) or re.search(r'/threads/(?:[^/]+\.)?(\d+)/?$', thread_url)
+            if id_match:
+                thread_id = id_match.group(1)
+            else:
+                thread_id = thread_url
+
+        # Parse posts on page 1
+        page1_posts = extract_posts_from_thread(content, thread_id, thread_title)
+        all_posts.extend(page1_posts)
+
+        # Check for pagination
+        page_urls = extract_thread_pagination(content, base_url=self.base_url)
+        for page_url in page_urls[:max_pages - 1]:
+            page_content, _ = self.fetch_url(page_url)
+            if page_content:
+                extra_posts = extract_posts_from_thread(page_content, thread_id, thread_title)
+                all_posts.extend(extra_posts)
+
+        # Store posts and thread in DB
+        for post in all_posts:
+            self.db.save_post(
+                post_id=post["post_id"],
+                thread_id=post["thread_id"],
+                author=post["author"],
+                date=post["date"],
+                content=post["content"],
+                replay_links=post["replay_links"],
+                round_label=post.get("round_label"),
+            )
+
+        if last_post_date:
+            self.db.save_thread(thread_id, thread_title, thread_url, last_post_date)
+
+        logger.info(f"Crawled thread {thread_id} ('{thread_title}'): {len(all_posts)} posts stored")
+        return all_posts
+
+    def crawl_subforum(
+        self,
+        subforum_url: str,
+        since_timestamp: int = 0,
+    ) -> dict:
+        """
+        Crawls a tournament subforum:
+        - Fetches forum listing page (or reads from cache).
+        - Filters threads by since_timestamp.
+        - Re-checks only threads whose latest-post date changed.
+        """
+        full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
+        stats = {
+            "subforum": full_subforum_url,
+            "threads_found": 0,
+            "threads_eligible": 0,
+            "threads_crawled": 0,
+            "threads_skipped_unchanged": 0,
+            "threads_skipped_since": 0,
+            "posts_saved": 0,
+        }
+
+        content, _ = self.fetch_url(full_subforum_url)
+        if not content:
+            return stats
+
+        threads = extract_threads_from_subforum(content, base_url=self.base_url)
+        stats["threads_found"] = len(threads)
+
+        for th in threads:
+            thread_id = th["thread_id"]
+            title = th["title"]
+            url = th["url"]
+            last_post_date = th["last_post_date"]
+
+            # Filter by "since" date
+            if since_timestamp and last_post_date and last_post_date < since_timestamp:
+                stats["threads_skipped_since"] += 1
+                logger.debug(f"Skipping thread {thread_id} ('{title}'): post date {last_post_date} < since {since_timestamp}")
+                continue
+
+            stats["threads_eligible"] += 1
+
+            # Check if thread needs recheck
+            if not self.db.thread_needs_recheck(thread_id, last_post_date):
+                stats["threads_skipped_unchanged"] += 1
+                logger.debug(f"Skipping thread {thread_id} ('{title}'): unchanged latest-post date {last_post_date}")
+                continue
+
+            # Crawl thread
+            posts = self.crawl_thread(
+                thread_url=url,
+                thread_title=title,
+                thread_id=thread_id,
+                last_post_date=last_post_date,
+            )
+            stats["threads_crawled"] += 1
+            stats["posts_saved"] += len(posts)
+
+            # Check if max requests reached
+            if self.max_requests is not None and self.request_count >= self.max_requests:
+                logger.info(f"Max requests reached during subforum crawl.")
+                break
+
+        return stats
+
+    def crawl(
+        self,
+        subforums: list[str],
+        since_timestamp: int = 0,
+    ) -> dict:
+        """
+        Main entry point for crawling a list of tournament subforums.
+        Loads robots.txt first, then crawls each subforum.
+        """
+        # 1. Fetch and respect robots.txt first
+        self.load_robots_txt()
+
+        overall_stats = {
+            "requests_made": 0,
+            "subforums_crawled": len(subforums),
+            "threads_found": 0,
+            "threads_crawled": 0,
+            "threads_skipped_unchanged": 0,
+            "posts_saved": 0,
+            "subforum_details": [],
+        }
+
+        for subforum in subforums:
+            subforum_stats = self.crawl_subforum(subforum, since_timestamp=since_timestamp)
+            overall_stats["threads_found"] += subforum_stats["threads_found"]
+            overall_stats["threads_crawled"] += subforum_stats["threads_crawled"]
+            overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
+            overall_stats["posts_saved"] += subforum_stats["posts_saved"]
+            overall_stats["subforum_details"].append(subforum_stats)
+
+            if self.max_requests is not None and self.request_count >= self.max_requests:
+                logger.info("Reached --max-requests limit. Stopping subforum crawl.")
+                break
+
+        overall_stats["requests_made"] = self.request_count
+        return overall_stats
+
+
+def load_subforums_from_config(config_path: str = SUBFORUMS_CONFIG_FILE) -> list[str]:
+    """Loads list of subforum URLs from a JSON config file, falling back to defaults."""
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    return data
+        except Exception as e:
+            logger.warning(f"Error loading {config_path}: {e}")
+    return DEFAULT_TOURNAMENT_SUBFORUMS
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Smogon Tournament Forum Crawler (Stage 3)")
+    parser.add_argument("--subforum", action="append", help="Subforum URL or path to crawl (can specify multiple)")
+    parser.add_argument("--config", default=SUBFORUMS_CONFIG_FILE, help="Path to JSON config with subforum list")
+    parser.add_argument("--thread", help="Direct thread URL to crawl (single thread)")
+    parser.add_argument("--since", default=None, help="Crawl threads active since date (YYYY-MM-DD or timestamp)")
+    parser.add_argument("--dry-run", action="store_true", help="Fetches nothing, prints how many requests a run would make")
+    parser.add_argument("--max-requests", type=int, default=None, help="Maximum number of HTTP requests to make")
+    parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Delay between requests in seconds (min 1.0)")
+    parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to SQLite database file")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose debug logging")
+
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    )
+
+    since_ts = parse_since_timestamp(args.since)
+    db = ScoutingDB(args.db)
+
+    crawler = SmogonCrawler(
+        db=db,
+        delay=args.delay,
+        max_requests=args.max_requests,
+        dry_run=args.dry_run,
+    )
+
+    if args.dry_run:
+        print("[DRY RUN] Mode enabled. Zero network requests will be made.")
+
+    if args.thread:
+        print(f"Crawling single thread: {args.thread}")
+        posts = crawler.crawl_thread(args.thread)
+        print(f"Done. Extracted {len(posts)} posts. Actual requests made: {crawler.request_count}")
+        if args.dry_run:
+            print(f"[DRY RUN] Would make {crawler.dry_run_request_count} request(s).")
+        return
+
+    # Subforum list
+    subforums = args.subforum
+    if not subforums:
+        subforums = load_subforums_from_config(args.config)
+
+    print(f"Starting crawl for {len(subforums)} subforum(s) (since: {args.since or 'all time'})...")
+    results = crawler.crawl(subforums, since_timestamp=since_ts)
+
+    print("\n--- Crawl Results ---")
+    print(f"Requests made: {results['requests_made']}")
+    print(f"Threads found: {results['threads_found']}")
+    print(f"Threads crawled: {results['threads_crawled']}")
+    print(f"Threads skipped (unchanged): {results['threads_skipped_unchanged']}")
+    print(f"Posts saved: {results['posts_saved']}")
+    if args.dry_run:
+        print(f"[DRY RUN] Total network requests that would be made: {crawler.dry_run_request_count}")
+
+
+if __name__ == "__main__":
+    main()
