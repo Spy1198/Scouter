@@ -373,7 +373,7 @@ class MatchClassifier:
             else:
                 result = "TIE"
         else:
-            result = "TIE"
+            result = "UNKNOWN"
 
         # Teams
         p1_team = parsed.get("p1_team", []) if parsed else []
@@ -545,7 +545,8 @@ class MatchClassifier:
                     else:
                         self.confirmed_matches[rid] = record
                 else:
-                    self.unconfirmed_matches[rid] = record
+                    if rid not in self.confirmed_matches:
+                        self.unconfirmed_matches[rid] = record
 
     def process_search_replays(
         self,
@@ -587,7 +588,8 @@ class MatchClassifier:
                 else:
                     self.confirmed_matches[rid] = record
             else:
-                self.unconfirmed_matches[rid] = record
+                if rid not in self.confirmed_matches:
+                    self.unconfirmed_matches[rid] = record
 
     def get_confirmed_matches(self) -> List[Dict[str, Any]]:
         """Return list of confirmed match dictionaries."""
@@ -637,6 +639,7 @@ def resolve_player_matches(
     wins = sum(1 for m in confirmed if m["result"] == "WIN")
     losses = sum(1 for m in confirmed if m["result"] == "LOSS")
     ties = sum(1 for m in confirmed if m["result"] == "TIE")
+    unknown = sum(1 for m in confirmed if m["result"] == "UNKNOWN")
 
     return {
         "target_player": target_player,
@@ -651,5 +654,6 @@ def resolve_player_matches(
             "wins": wins,
             "losses": losses,
             "ties": ties,
+            "unknown": unknown,
         },
     }
