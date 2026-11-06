@@ -430,13 +430,32 @@ def extract_subforum_pagination_next(
 
 
 FORMAT_TITLE_PATTERNS: dict[str, list[str]] = {
+    "gen1ou": [
+        "RBY",
+    ],
+    "gen2ou": [
+        "GSC",
+    ],
+    "gen3ou": [
+        "ADV",
+    ],
+    "gen4ou": [
+        "DPP",
+    ],
+    "gen5ou": [
+        "BW",
+    ],
+    "gen6ou": [
+        "ORAS",
+        "XY",
+    ],
+    "gen7ou": [
+        "SM OU",
+    ],
     "gen8ou": [
         "SS OU",
         "SS OU Summer Seasonal",
         "Sword/Shield OU",
-    ],
-    "gen7ou": [
-        "SM OU",
     ],
     "gen9ou": [
         "SV OU",
@@ -454,6 +473,7 @@ def matches_format_filter(title: str, target_format: str | None) -> bool:
         return True
     patterns = FORMAT_TITLE_PATTERNS.get(target_format.lower().strip())
     if not patterns:
+        logger.warning(f"no title patterns for {target_format}, crawling all threads")
         return True
     title_lower = (title or "").lower()
     return any(p.lower() in title_lower for p in patterns)
