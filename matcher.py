@@ -936,16 +936,34 @@ class MatchClassifier:
                 # No pairing post found for this opponent
                 continue
 
-            # Check if the same pairing matches more than one thread
-            matched_thread_ids = sorted(list({occ["thread_id"] for occ in occurrences if occ.get("thread_id")}))
-            if len(matched_thread_ids) > 1:
+            # Check candidate threads for this pairing
+            candidate_thread_ids = sorted(list({occ["thread_id"] for occ in occurrences if occ.get("thread_id")}))
+            if not candidate_thread_ids:
+                continue
+
+            # Filter candidate threads by replay date window first (first post <= replay_ts <= last post + 3 days)
+            replay_ts = to_unix_timestamp(record.uploadtime) or to_unix_timestamp(record.date)
+            grace_period = 3 * 86400  # 3 days = 259,200 seconds
+
+            fitting_thread_ids = []
+            if replay_ts is not None:
+                for tid in candidate_thread_ids:
+                    t_first, t_last = get_thread_bounds(tid)
+                    if t_first is not None and t_last is not None:
+                        if t_first <= replay_ts <= t_last + grace_period:
+                            fitting_thread_ids.append(tid)
+
+            # If more than one thread still fits, keep unlabelled with ambiguity
+            if len(fitting_thread_ids) > 1:
                 record.why_not_labelled = "Pairing matches multiple threads"
                 continue
 
-            if not matched_thread_ids:
+            # If no thread fits the date window
+            if not fitting_thread_ids:
+                record.why_not_labelled = "Replay date outside thread date range"
                 continue
 
-            tid = matched_thread_ids[0]
+            tid = fitting_thread_ids[0]
             pairing_post = next((occ["post"] for occ in occurrences if occ["thread_id"] == tid), occurrences[0]["post"])
             thread_title, round_label = get_thread_metadata(tid, pairing_post)
 
@@ -957,19 +975,6 @@ class MatchClassifier:
             # Rule: Must have a smogtours- ID
             if not record.replay_id.startswith("smogtours-"):
                 record.why_not_labelled = "Replay is not a smogtours battle"
-                continue
-
-            # Rule: Upload date must fall between thread first post and last post + 3 days
-            t_first, t_last = get_thread_bounds(tid)
-            replay_ts = to_unix_timestamp(record.uploadtime) or to_unix_timestamp(record.date)
-
-            if replay_ts is None or t_first is None or t_last is None:
-                record.why_not_labelled = "Replay date outside thread date range"
-                continue
-
-            grace_period = 3 * 86400  # 3 days = 259,200 seconds
-            if not (t_first <= replay_ts <= t_last + grace_period):
-                record.why_not_labelled = "Replay date outside thread date range"
                 continue
 
             # All rules satisfied: label the game

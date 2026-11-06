@@ -1248,6 +1248,147 @@ class TestPairingBasedLabelling(unittest.TestCase):
         self.assertEqual(m["link_type"], "pairing")
         self.assertEqual(m["round_label"], "Round 3")
 
+    def test_same_pairing_two_threads_different_date_windows(self):
+        """The same pairing in two threads with different date windows labels each replay from its own thread."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        # Two replays between Alice and Bob:
+        # Replay 1 in June (uploadtime 1781910000)
+        # Replay 2 in August (uploadtime 1788130000)
+        search_replays = [
+            {"id": "smogtours-gen8ou-701", "players": ["Alice", "Bob"], "uploadtime": 1781910000},
+            {"id": "smogtours-gen8ou-702", "players": ["Alice", "Bob"], "uploadtime": 1788130000},
+        ]
+        logs = {
+            "smogtours-gen8ou-701": _make_parsed_replay(
+                "smogtours-gen8ou-701", "Alice", "Bob", "Alice", uploadtime=1781910000
+            ),
+            "smogtours-gen8ou-702": _make_parsed_replay(
+                "smogtours-gen8ou-702", "Alice", "Bob", "Bob", uploadtime=1788130000
+            ),
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Thread 1: Round 3 (first post 1781500000, last post 1782500000)
+        post_r3 = {
+            "post_id": "post-r3",
+            "thread_id": "thread-r3",
+            "thread_title": "SS OU Tournament - Round 3",
+            "author": "Host1",
+            "content": "Alice vs Bob",
+            "date": 1781500000,
+            "round_label": "Round 3",
+            "post_url": "https://www.smogon.com/forums/posts/r3/",
+        }
+        # Thread 2: Finals (first post 1787600000, last post 1788200000)
+        post_finals = {
+            "post_id": "post-finals",
+            "thread_id": "thread-finals",
+            "thread_title": "SS OU Tournament - Finals",
+            "author": "Host2",
+            "content": "Alice vs Bob",
+            "date": 1787600000,
+            "round_label": "Finals",
+            "post_url": "https://www.smogon.com/forums/posts/finals/",
+        }
+
+        threads_map = {
+            "thread-r3": {
+                "thread_id": "thread-r3",
+                "title": "SS OU Tournament - Round 3",
+                "first_post_date": 1781500000,
+                "last_post_date": 1782500000,
+            },
+            "thread-finals": {
+                "thread_id": "thread-finals",
+                "title": "SS OU Tournament - Finals",
+                "first_post_date": 1787600000,
+                "last_post_date": 1788200000,
+            },
+        }
+
+        classifier.label_pairing_matches([post_r3, post_finals], threads_map=threads_map)
+
+        confirmed = {m["replay_id"]: m for m in classifier.get_confirmed_matches()}
+        self.assertEqual(len(confirmed), 2)
+
+        m_r3 = confirmed["smogtours-gen8ou-701"]
+        self.assertEqual(m_r3["link_type"], "pairing")
+        self.assertEqual(m_r3["round_label"], "Round 3")
+        self.assertEqual(m_r3["thread_id"], "thread-r3")
+        self.assertEqual(m_r3["post_url"], "https://www.smogon.com/forums/posts/r3/")
+        self.assertIsNone(m_r3["why_not_labelled"])
+
+        m_finals = confirmed["smogtours-gen8ou-702"]
+        self.assertEqual(m_finals["link_type"], "pairing")
+        self.assertEqual(m_finals["round_label"], "Finals")
+        self.assertEqual(m_finals["thread_id"], "thread-finals")
+        self.assertEqual(m_finals["post_url"], "https://www.smogon.com/forums/posts/finals/")
+        self.assertIsNone(m_finals["why_not_labelled"])
+
+    def test_same_pairing_two_overlapping_threads_stays_unlabelled(self):
+        """The same pairing in two overlapping threads stays unlabelled due to ambiguity."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        # Replay at timestamp 1775050000
+        search_replays = [
+            {"id": "smogtours-gen9ou-801", "players": ["Alice", "Bob"], "uploadtime": 1775050000}
+        ]
+        logs = {
+            "smogtours-gen9ou-801": _make_parsed_replay(
+                "smogtours-gen9ou-801", "Alice", "Bob", "Alice", uploadtime=1775050000
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Thread 1: window [1775000000, 1775100000]
+        post_a = {
+            "post_id": "post-a",
+            "thread_id": "thread-tourney-a",
+            "thread_title": "Tourney A - Round 1",
+            "author": "HostA",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/a/",
+        }
+        # Thread 2: window [1775020000, 1775120000] (overlaps replay time 1775050000)
+        post_b = {
+            "post_id": "post-b",
+            "thread_id": "thread-tourney-b",
+            "thread_title": "Tourney B - Round 1",
+            "author": "HostB",
+            "content": "Alice vs Bob",
+            "date": 1775020000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/b/",
+        }
+
+        threads_map = {
+            "thread-tourney-a": {
+                "thread_id": "thread-tourney-a",
+                "title": "Tourney A - Round 1",
+                "first_post_date": 1775000000,
+                "last_post_date": 1775100000,
+            },
+            "thread-tourney-b": {
+                "thread_id": "thread-tourney-b",
+                "title": "Tourney B - Round 1",
+                "first_post_date": 1775020000,
+                "last_post_date": 1775120000,
+            },
+        }
+
+        classifier.label_pairing_matches([post_a, post_b], threads_map=threads_map)
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        self.assertNotEqual(m["link_type"], "pairing")
+        self.assertIsNone(m["round_label"])
+        self.assertEqual(m["why_not_labelled"], "Pairing matches multiple threads")
+
 
 if __name__ == "__main__":
     unittest.main()
