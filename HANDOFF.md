@@ -177,9 +177,14 @@ python scout.py --player Alice --format gen9ou --since 2026-01-01 --subforums 46
 
 ---
 
-## What Is Left to Build
-1. **Sprites & Excel Writer (`sprites.py`, `excel_writer.py`)**: Download and cache Pokémon sprites locally, generate `<player>_<format>_<timestamp>.xlsx` with 9 styled sheets and embedded sprites from the pipeline's JSON output.
-2. **Flask Web App (`app.py`)**: Narrow side-panel dark theme UI with queue and live progress log.
+## Next steps, in order
+1. **Finish the SS OU Last Chance crawl**: Rerun the capped crawl until thread 3789926 is stored.
+2. **Pairing-based linking**: Label a confirmed game only when the target is one of the two named players in a "target vs X" pairing, the replay is `smogtours-`, and the date is inside the thread's range. Never treat a post as evidence just because the target wrote it or hosted. Ambiguous matches stay unlabelled. Never use this to change which games count.
+3. **Matcher audit (needs a stronger model)**: Inferred alts must stay "candidate" until independently confirmed.
+4. **`sprites.py` and `excel_writer.py`**: From the pipeline JSON, matching the 9-sheet layout in `PLAN.md`.
+5. **Flask UI last**.
+
+*Note: Keep auto mode off for any live crawl, and never push the repo.*
 
 ---
 
