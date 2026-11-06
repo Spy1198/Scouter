@@ -9,6 +9,12 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Tuple, Any
 
+try:
+    from crawler import extract_round_label
+except ImportError:
+    extract_round_label = lambda text: None
+
+
 
 def to_id(text: Any) -> str:
     """Normalize a Showdown or Smogon username to its canonical ID.
@@ -114,6 +120,99 @@ def extract_matchup_players(text: str) -> List[Tuple[str, str]]:
     return results
 
 
+def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], str]]:
+    """Extract candidate player pairings from forum post text line by line.
+
+    Returns list of (p1_candidates, p2_candidates, raw_chunk).
+    Handles 'target vs X', 'X vs target', spaces and symbols in names,
+    Unicode whitespace around 'vs', and ignores 'Bye N' opponents.
+    """
+    if not text:
+        return []
+    results = []
+
+    def is_bye(name: str) -> bool:
+        cleaned = re.sub(r'[@\[\]\(\)]', '', name).strip()
+        return bool(re.match(r'^bye(?:\s*\d+)?$', cleaned, re.I))
+
+    def _get_name_candidates(raw_name: str) -> List[str]:
+        cands = []
+        cleaned = strip_clan_tag(raw_name).lstrip('@').strip()
+        if cleaned:
+            cands.append(cleaned)
+        pm = re.match(r'^(.*?)\s*\(([^)]+)\)', cleaned)
+        if pm:
+            main = pm.group(1).strip()
+            alt = pm.group(2).strip()
+            if main:
+                cands.append(main)
+            if alt:
+                cands.append(alt)
+        return [c for c in cands if c]
+
+    # Split text into lines/chunks
+    lines = re.split(r'[\r\n]+', text)
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        parts = re.split(r'\s+(?:vs\.?|v\.?)\s+', line, flags=re.I)
+        if len(parts) == 2:
+            p1_raw, p2_raw = parts[0].strip(), parts[1].strip()
+            p1 = re.sub(r'^(?:\[\d+\]|\(\d+\)|\d+[\.\)]|[\*\-•])\s*', '', p1_raw).strip()
+            p2 = re.split(r'\s+[-–—]\s+|\s+(?=\d+[\.\)]\s+)', p2_raw)[0].strip()
+            if not p1 or not p2:
+                continue
+            if is_bye(p1) or is_bye(p2):
+                continue
+            p1_cands = _get_name_candidates(p1)
+            p2_cands = _get_name_candidates(p2)
+            if p1_cands and p2_cands:
+                results.append((p1_cands, p2_cands, line))
+        elif len(parts) > 2:
+            # Fallback for multiple pairings on one line separated by semicolons or pipes
+            sub_chunks = re.split(r'[;\|]+', line)
+            if len(sub_chunks) > 1:
+                for sub in sub_chunks:
+                    sub = sub.strip()
+                    sub_parts = re.split(r'\s+(?:vs\.?|v\.?)\s+', sub, flags=re.I)
+                    if len(sub_parts) == 2:
+                        p1_raw, p2_raw = sub_parts[0].strip(), sub_parts[1].strip()
+                        p1 = re.sub(r'^(?:\[\d+\]|\(\d+\)|\d+[\.\)]|[\*\-•])\s*', '', p1_raw).strip()
+                        p2 = re.split(r'\s+[-–—]\s+|\s+(?=\d+[\.\)]\s+)', p2_raw)[0].strip()
+                        if p1 and p2 and not is_bye(p1) and not is_bye(p2):
+                            p1_cands = _get_name_candidates(p1)
+                            p2_cands = _get_name_candidates(p2)
+                            if p1_cands and p2_cands:
+                                results.append((p1_cands, p2_cands, sub))
+    return results
+
+
+def to_unix_timestamp(val: Any) -> Optional[int]:
+    """Parses a timestamp, YYYY-MM-DD string, or ISO string into a UTC unix timestamp."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, str):
+        if val.isdigit():
+            return int(val)
+        try:
+            dt = datetime.fromisoformat(val)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except Exception:
+            pass
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%z"):
+            try:
+                dt = datetime.strptime(val, fmt).replace(tzinfo=timezone.utc)
+                return int(dt.timestamp())
+            except ValueError:
+                continue
+    return None
+
+
 @dataclass
 class MatchRecord:
     replay_id: str
@@ -137,6 +236,8 @@ class MatchRecord:
     target_team: List[Dict[str, Any]] = field(default_factory=list)
     opponent_team: List[Dict[str, Any]] = field(default_factory=list)
     why_it_counts: str = ""
+    link_type: Optional[str] = None
+    why_not_labelled: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -450,6 +551,11 @@ class MatchClassifier:
         else:
             why_it_counts = f"Player '{player_name}' matches known alt/pairing for target player '{self.target_player}'"
 
+        # Determine link_type
+        link_type = forum_context.get("link_type")
+        if not link_type and source in ("forum", "both"):
+            link_type = "replay"
+
         match_record = MatchRecord(
             replay_id=rid,
             player=player_name,
@@ -472,6 +578,8 @@ class MatchClassifier:
             target_team=target_team,
             opponent_team=opponent_team,
             why_it_counts=why_it_counts,
+            link_type=link_type,
+            why_not_labelled=None,
         )
         return True, match_record
 
@@ -545,6 +653,7 @@ class MatchClassifier:
                 "post_content": post_content,
                 "declared_opponents": declared_opponents,
                 "source": "forum",
+                "link_type": "replay",
                 "date": post.get("date", ""),
             }
 
@@ -606,6 +715,7 @@ class MatchClassifier:
                     if rid in self.confirmed_matches:
                         existing = self.confirmed_matches[rid]
                         existing.source = "both"
+                        existing.link_type = "replay"
                         if not existing.round_label and record.round_label:
                             existing.round_label = record.round_label
                         if not existing.thread_title and record.thread_title:
@@ -665,6 +775,222 @@ class MatchClassifier:
                 if rid not in self.confirmed_matches:
                     self.unconfirmed_matches[rid] = record
 
+    def label_pairing_matches(
+        self,
+        posts: Optional[List[Dict[str, Any]]] = None,
+        threads_map: Optional[Dict[str, Any]] = None,
+    ):
+        """Labels already confirmed matches using tournament pairings from forum posts.
+
+        Rules:
+        - Only label games that are ALREADY confirmed. Never change which games count.
+        - A pairing counts only if the text explicitly features the target as one of the two named players:
+          "target vs X" or "X vs target" (names matched via to_id).
+          Never treat a post as evidence just because the target authored it or was named as host.
+        - The cached replay must have exactly those two players, a smogtours- ID, and an upload date
+          between the thread's first post date and its last post date plus 3 days (259,200 seconds).
+        - If the same pairing matches more than one thread, or the thread has no round label,
+          do not label it; add why_not_labelled with the reason.
+        - Labelled games get round_label, thread_title, thread_id, post_id, post_url (the pairing post)
+          and link_type="pairing" (replay-link matches stay "replay"). Reflected in why_it_counts.
+        """
+        threads_map = threads_map or {}
+
+        # Collect all candidate posts
+        all_posts: List[Dict[str, Any]] = []
+        if posts:
+            all_posts.extend(posts)
+        if self.db:
+            db_posts = self.db.get_all_posts()
+            seen_pids = {p.get("post_id") for p in all_posts if p.get("post_id")}
+            for p in db_posts:
+                pid = p.get("post_id")
+                if not pid or pid not in seen_pids:
+                    all_posts.append(p)
+                    if pid:
+                        seen_pids.add(pid)
+
+        if not all_posts:
+            return
+
+        # Map thread posts: thread_id -> list of posts
+        thread_posts_by_id: Dict[str, List[Dict[str, Any]]] = {}
+        for p in all_posts:
+            tid = str(p.get("thread_id") or p.get("thread_title") or "")
+            if tid:
+                thread_posts_by_id.setdefault(tid, []).append(p)
+
+        def get_thread_bounds(tid: str) -> Tuple[Optional[int], Optional[int]]:
+            t_posts = thread_posts_by_id.get(tid, [])
+            t_info = threads_map.get(tid)
+            if not t_info and self.db:
+                t_info = self.db.get_thread(tid)
+            t_info = t_info or {}
+
+            timestamps: List[int] = []
+            for p in t_posts:
+                ts = to_unix_timestamp(p.get("date"))
+                if ts is not None:
+                    timestamps.append(ts)
+
+            if self.db:
+                for db_p in self.db.get_posts_for_thread(tid):
+                    ts = to_unix_timestamp(db_p.get("date"))
+                    if ts is not None:
+                        timestamps.append(ts)
+
+            lpd = to_unix_timestamp(t_info.get("last_post_date"))
+            if lpd is not None:
+                timestamps.append(lpd)
+            fpd = to_unix_timestamp(t_info.get("first_post_date") or t_info.get("date"))
+            if fpd is not None:
+                timestamps.append(fpd)
+
+            if not timestamps:
+                return None, None
+            return min(timestamps), max(timestamps)
+
+        def get_thread_metadata(tid: str, pairing_post: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+            t_info = threads_map.get(tid)
+            if not t_info and self.db:
+                t_info = self.db.get_thread(tid)
+            t_info = t_info or {}
+
+            title = t_info.get("title") or pairing_post.get("thread_title") or ""
+
+            # 1. Use the thread-title label first
+            title_label = extract_round_label(title)
+            if title_label:
+                return title, title_label
+
+            # 2. Use a body label only if the title has none, and never from a bare word like "Playoffs" inside rules prose
+            body_text = pairing_post.get("text_raw") or pairing_post.get("content") or ""
+            body_label = pairing_post.get("round_label") or extract_round_label(body_text)
+
+            if body_label:
+                if body_label.lower() == "playoffs":
+                    is_header = any(
+                        re.match(r'^(?:[#*=-]+\s*)?playoffs(?:\s*[:\-]|\s*$)', line.strip(), re.I)
+                        for line in body_text.splitlines()
+                    )
+                    if not is_header:
+                        body_label = None
+
+            return title, body_label
+
+        # Extract all pairings involving the target player
+        # Map: opp_canonical_id -> list of occurrence dicts
+        pairings_by_opp: Dict[str, List[Dict[str, Any]]] = {}
+
+        for post in all_posts:
+            tid = str(post.get("thread_id") or post.get("thread_title") or "")
+            if not tid:
+                continue
+
+            content = post.get("text_raw") or post.get("content", "")
+            if not content:
+                continue
+
+            pairs = extract_pairings_from_text(content)
+            for p1_cands, p2_cands, raw_chunk in pairs:
+                p1_is_target = any(self.is_target_player(c) for c in p1_cands)
+                p2_is_target = any(self.is_target_player(c) for c in p2_cands)
+
+                # A pairing counts only if the text explicitly features the target as one of the two named players
+                if not (p1_is_target ^ p2_is_target):
+                    continue
+
+                if p1_is_target:
+                    opp_cands = p2_cands
+                else:
+                    opp_cands = p1_cands
+
+                for opp in opp_cands:
+                    oid = to_id(opp)
+                    stripped_oid = to_id(strip_clan_tag(opp))
+                    if not oid or oid in self.target_ids:
+                        continue
+                    occ = {
+                        "thread_id": tid,
+                        "post": post,
+                        "opp_display": opp,
+                        "raw_pairing": raw_chunk,
+                    }
+                    pairings_by_opp.setdefault(oid, []).append(occ)
+                    if stripped_oid and stripped_oid != oid:
+                        pairings_by_opp.setdefault(stripped_oid, []).append(occ)
+
+        # Iterate over ALREADY CONFIRMED matches only
+        for rid, record in self.confirmed_matches.items():
+            # Replay-link matches stay "replay" and keep existing labels
+            if record.link_type == "replay":
+                continue
+
+            opp_id = to_id(record.opponent)
+            stripped_opp_id = to_id(strip_clan_tag(record.opponent))
+            occurrences = pairings_by_opp.get(opp_id) or pairings_by_opp.get(stripped_opp_id)
+
+            if not occurrences:
+                # No pairing post found for this opponent
+                continue
+
+            # Check if the same pairing matches more than one thread
+            matched_thread_ids = sorted(list({occ["thread_id"] for occ in occurrences if occ.get("thread_id")}))
+            if len(matched_thread_ids) > 1:
+                record.why_not_labelled = "Pairing matches multiple threads"
+                continue
+
+            if not matched_thread_ids:
+                continue
+
+            tid = matched_thread_ids[0]
+            pairing_post = next((occ["post"] for occ in occurrences if occ["thread_id"] == tid), occurrences[0]["post"])
+            thread_title, round_label = get_thread_metadata(tid, pairing_post)
+
+            # Rule: If the thread has no round label, do not label it
+            if not round_label:
+                record.why_not_labelled = "Thread has no round label"
+                continue
+
+            # Rule: Must have a smogtours- ID
+            if not record.replay_id.startswith("smogtours-"):
+                record.why_not_labelled = "Replay is not a smogtours battle"
+                continue
+
+            # Rule: Upload date must fall between thread first post and last post + 3 days
+            t_first, t_last = get_thread_bounds(tid)
+            replay_ts = to_unix_timestamp(record.uploadtime) or to_unix_timestamp(record.date)
+
+            if replay_ts is None or t_first is None or t_last is None:
+                record.why_not_labelled = "Replay date outside thread date range"
+                continue
+
+            grace_period = 3 * 86400  # 3 days = 259,200 seconds
+            if not (t_first <= replay_ts <= t_last + grace_period):
+                record.why_not_labelled = "Replay date outside thread date range"
+                continue
+
+            # All rules satisfied: label the game
+            post_url = pairing_post.get("post_url")
+            if not post_url and pairing_post.get("post_id"):
+                pnum = re.sub(r"[^\d]", "", str(pairing_post.get("post_id")))
+                if pnum:
+                    post_url = f"https://www.smogon.com/forums/posts/{pnum}/"
+
+            record.round_label = round_label
+            record.thread_title = thread_title
+            record.thread_id = tid
+            record.post_id = pairing_post.get("post_id")
+            record.post_url = post_url
+            record.link_type = "pairing"
+            record.why_not_labelled = None
+
+            pairing_desc = f"linked via tournament pairing in '{thread_title}' ({round_label})" if thread_title else f"linked via tournament pairing ({round_label})"
+            if record.why_it_counts:
+                record.why_it_counts = f"{record.why_it_counts}; {pairing_desc}"
+            else:
+                record.why_it_counts = f"Linked via tournament pairing in '{thread_title}' ({round_label})"
+
     def get_confirmed_matches(self) -> List[Dict[str, Any]]:
         """Return list of confirmed match dictionaries."""
         return [m.to_dict() for m in self.confirmed_matches.values()]
@@ -705,6 +1031,9 @@ def resolve_player_matches(
 
     if search_replays:
         classifier.process_search_replays(search_replays, log_provider=log_provider)
+
+    if forum_posts or db:
+        classifier.label_pairing_matches(posts=forum_posts, threads_map=threads_map)
 
     confirmed = classifier.get_confirmed_matches()
     unconfirmed = classifier.get_unconfirmed_matches()

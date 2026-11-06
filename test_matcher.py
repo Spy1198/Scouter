@@ -18,6 +18,7 @@ from matcher import (
     strip_clan_tag,
     extract_declared_alts,
     extract_matchup_players,
+    extract_pairings_from_text,
     MatchClassifier,
     resolve_player_matches,
 )
@@ -692,6 +693,446 @@ class TestReplayLinkValidation(unittest.TestCase):
 
         self.assertEqual(len(classifier.get_confirmed_matches()), 0)
         self.assertEqual(len(classifier.get_unconfirmed_matches()), 0)
+
+
+class TestPairingBasedLabelling(unittest.TestCase):
+    """Tests for tournament pairing-based linking (matcher.py / pipeline.py).
+
+    Verifies the 5 required conditions:
+    1. Pairing match labels confirmed game.
+    2. Outside date range not labelled.
+    3. Two threads for the same pairing not labelled.
+    4. Non-smogtours game not labelled.
+    5. Host post by the target must not label anything.
+    Plus round label validation and replay link preservation.
+    """
+
+    def test_pairing_match(self):
+        """Confirmed smogtours game matching pairing within thread date range is labelled."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        search_replays = [
+            {"id": "smogtours-gen9ou-101", "players": ["Alice", "Bob"], "uploadtime": 1775000500}
+        ]
+        logs = {
+            "smogtours-gen9ou-101": _make_parsed_replay(
+                "smogtours-gen9ou-101", "Alice", "Bob", "Alice", uploadtime=1775000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Pairing post in tournament thread
+        post = {
+            "post_id": "post-101",
+            "thread_id": "thread-ost",
+            "thread_title": "OST XXII - Round 1",
+            "author": "TournamentDirector",
+            "content": "Round 1 Pairings:\nAlice vs Bob\nCharlie vs Dave",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/101/",
+        }
+
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        self.assertEqual(m["replay_id"], "smogtours-gen9ou-101")
+        self.assertEqual(m["player"], "Alice")
+        self.assertEqual(m["opponent"], "Bob")
+        self.assertEqual(m["result"], "WIN")
+        self.assertEqual(m["round_label"], "Round 1")
+        self.assertEqual(m["thread_title"], "OST XXII - Round 1")
+        self.assertEqual(m["thread_id"], "thread-ost")
+        self.assertEqual(m["post_id"], "post-101")
+        self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/101/")
+        self.assertEqual(m["link_type"], "pairing")
+        self.assertIsNone(m["why_not_labelled"])
+        self.assertIn("linked via tournament pairing", m["why_it_counts"])
+
+    def test_outside_date_range_not_labelled(self):
+        """Smogtours replay uploaded outside thread date range (+3 days) is not labelled."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        # Thread dates: first post = 1775000000, last post = 1775000000
+        # Valid window is [1775000000, 1775000000 + 259200]
+        # Replay 1: uploadtime before thread first post (1774900000)
+        # Replay 2: uploadtime > 3 days after thread last post (1775300000)
+        search_replays = [
+            {"id": "smogtours-gen9ou-201", "players": ["Alice", "Bob"], "uploadtime": 1774900000},
+            {"id": "smogtours-gen9ou-202", "players": ["Alice", "Bob"], "uploadtime": 1775300000},
+        ]
+        logs = {
+            "smogtours-gen9ou-201": _make_parsed_replay(
+                "smogtours-gen9ou-201", "Alice", "Bob", "Alice", uploadtime=1774900000
+            ),
+            "smogtours-gen9ou-202": _make_parsed_replay(
+                "smogtours-gen9ou-202", "Alice", "Bob", "Bob", uploadtime=1775300000
+            ),
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "post-201",
+            "thread_id": "thread-ost-r1",
+            "thread_title": "OST XXII - Round 1",
+            "author": "HostUser",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/201/",
+        }
+
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        # Games remain confirmed: pairing linking NEVER changes which games count
+        self.assertEqual(len(confirmed), 2)
+
+        for m in confirmed:
+            self.assertNotEqual(m["link_type"], "pairing")
+            self.assertIsNone(m["round_label"])
+            self.assertEqual(m["why_not_labelled"], "Replay date outside thread date range")
+
+    def test_two_threads_for_the_same_pairing_not_labelled(self):
+        """If the same pairing matches more than one thread, do not label it."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        search_replays = [
+            {"id": "smogtours-gen9ou-301", "players": ["Alice", "Bob"], "uploadtime": 1775000100}
+        ]
+        logs = {
+            "smogtours-gen9ou-301": _make_parsed_replay(
+                "smogtours-gen9ou-301", "Alice", "Bob", "Alice", uploadtime=1775000100
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post_thread1 = {
+            "post_id": "post-t1",
+            "thread_id": "thread-1",
+            "thread_title": "OST XXII - Round 1",
+            "author": "Host1",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/t1/",
+        }
+        post_thread2 = {
+            "post_id": "post-t2",
+            "thread_id": "thread-2",
+            "thread_title": "Smogon Premier League - Week 1",
+            "author": "Host2",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Week 1",
+            "post_url": "https://www.smogon.com/forums/posts/t2/",
+        }
+
+        classifier.label_pairing_matches([post_thread1, post_thread2])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        self.assertNotEqual(m["link_type"], "pairing")
+        self.assertIsNone(m["round_label"])
+        self.assertEqual(m["why_not_labelled"], "Pairing matches multiple threads")
+
+    def test_non_smogtours_game_not_labelled(self):
+        """Non-smogtours replay (e.g. standard ladder) is not labelled by pairing."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        search_replays = [
+            {"id": "gen9ou-ladder-999", "players": ["Alice", "Bob"], "uploadtime": 1775000100}
+        ]
+        logs = {
+            "gen9ou-ladder-999": _make_parsed_replay(
+                "gen9ou-ladder-999", "Alice", "Bob", "Alice", uploadtime=1775000100
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "post-ladder",
+            "thread_id": "thread-ost",
+            "thread_title": "OST XXII - Round 1",
+            "author": "HostUser",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/ladder/",
+        }
+
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        self.assertNotEqual(m["link_type"], "pairing")
+        self.assertIsNone(m["round_label"])
+        self.assertEqual(m["why_not_labelled"], "Replay is not a smogtours battle")
+
+    def test_host_post_by_target_must_not_label_anything(self):
+        """Post authored by the target or naming target as host must not label matches."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        # Alice has a confirmed smogtours replay against Dave
+        search_replays = [
+            {"id": "smogtours-gen9ou-501", "players": ["Alice", "Dave"], "uploadtime": 1775000100}
+        ]
+        logs = {
+            "smogtours-gen9ou-501": _make_parsed_replay(
+                "smogtours-gen9ou-501", "Alice", "Dave", "Alice", uploadtime=1775000100
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Alice hosts a tournament and posts pairings for other players
+        host_post = {
+            "post_id": "post-host-alice",
+            "thread_id": "thread-hosted",
+            "thread_title": "Alice's Tourney - Round 1",
+            "author": "Alice",
+            "content": "Host: Alice\nRound 1 Pairings:\nBob vs Charlie\nDave vs Frank",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/host-alice/",
+        }
+
+        classifier.label_pairing_matches([host_post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        # Must NOT be labelled as Alice vs Dave was not in the pairing
+        self.assertNotEqual(m["link_type"], "pairing")
+        self.assertIsNone(m["round_label"])
+
+    def test_thread_without_round_label_not_labelled(self):
+        """Thread without round label must not label confirmed games."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        search_replays = [
+            {"id": "smogtours-gen9ou-601", "players": ["Alice", "Bob"], "uploadtime": 1775000100}
+        ]
+        logs = {
+            "smogtours-gen9ou-601": _make_parsed_replay(
+                "smogtours-gen9ou-601", "Alice", "Bob", "Alice", uploadtime=1775000100
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "post-noround",
+            "thread_id": "thread-general",
+            "thread_title": "General Discussion Thread",
+            "author": "User",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": None,
+            "post_url": "https://www.smogon.com/forums/posts/noround/",
+        }
+
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        self.assertNotEqual(m["link_type"], "pairing")
+        self.assertIsNone(m["round_label"])
+        self.assertEqual(m["why_not_labelled"], "Thread has no round label")
+
+    def test_replay_link_match_preserves_replay_link_type(self):
+        """Existing replay-link matches stay link_type='replay' and are not overwritten."""
+        classifier = MatchClassifier(target_player="Alice")
+
+        # Forum post with direct replay link
+        direct_link_post = {
+            "post_id": "post-direct",
+            "thread_id": "thread-ost",
+            "thread_title": "OST XXII - Finals",
+            "author": "Alice",
+            "content": "Won finals gg: https://replay.pokemonshowdown.com/smogtours-gen9ou-direct-1",
+            "replay_links": ["https://replay.pokemonshowdown.com/smogtours-gen9ou-direct-1"],
+            "round_label": "Finals",
+            "date": 1775000000,
+            "post_url": "https://www.smogon.com/forums/posts/direct/",
+        }
+        logs = {
+            "smogtours-gen9ou-direct-1": _make_parsed_replay(
+                "smogtours-gen9ou-direct-1", "Alice", "Bob", "Alice", uploadtime=1775000100
+            )
+        }
+        classifier.process_forum_posts([direct_link_post], log_provider=logs)
+
+        # Another post with pairings in the same or another thread
+        pairing_post = {
+            "post_id": "post-pair",
+            "thread_id": "thread-ost",
+            "thread_title": "OST XXII - Finals",
+            "author": "Host",
+            "content": "Finals Pairing:\nAlice vs Bob",
+            "round_label": "Finals",
+            "date": 1775000000,
+            "post_url": "https://www.smogon.com/forums/posts/pair/",
+        }
+        classifier.label_pairing_matches([pairing_post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "replay")
+        self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/direct/")
+
+    def test_real_matchup_lines_pairing_extraction(self):
+        """Extract pairings from real tournament matchup lines with whitespace, symbols, and byes."""
+        text = (
+            "Vozojavap  vs  sapling\n"
+            "Savimun  vs  Nerwick\n"
+            "IZolaMekucuk  vs  MO Lamuj\n"
+            "Wun ne Vahibovav?  vs  kilivoz\n"
+            "Sikodulu Rih  vs  Bye 1\n"
+        )
+        pairings = extract_pairings_from_text(text)
+        # "Sikodulu Rih vs Bye 1" must be ignored due to Bye N opponent
+        self.assertEqual(len(pairings), 4)
+
+        # 1. Vozojavap  vs  sapling
+        p1, p2, raw = pairings[0]
+        self.assertEqual(to_id(p1[0]), "vozojavap")
+        self.assertEqual(to_id(p2[0]), "sapling")
+        self.assertIn("Vozojavap  vs  sapling", raw)
+
+        # 2. Savimun  vs  Nerwick
+        p1, p2, raw = pairings[1]
+        self.assertEqual(to_id(p1[0]), "savimun")
+        self.assertEqual(to_id(p2[0]), "nerwick")
+
+        # 3. IZolaMekucuk  vs  MO Lamuj (name with space)
+        p1, p2, raw = pairings[2]
+        self.assertEqual(to_id(p1[0]), "izolamekucuk")
+        self.assertEqual(to_id(p2[0]), "molamuj")
+        self.assertIn("MO Lamuj", p2)
+
+        # 4. Wun ne Vahibovav?  vs  kilivoz (name with space and question mark)
+        p1, p2, raw = pairings[3]
+        self.assertEqual(to_id(p1[0]), "wunnevahibovav")
+        self.assertEqual(to_id(p2[0]), "kilivoz")
+        self.assertIn("Wun ne Vahibovav?", p1)
+
+    def test_real_matchup_lines_labelling(self):
+        """Label confirmed games matching real lines with spaces, symbols, and bye opponents."""
+        # Target: MO Lamuj (space in name)
+        classifier_mt = MatchClassifier(target_player="MO Lamuj")
+        search_mt = [{"id": "smogtours-gen8ou-901", "players": ["MO Lamuj", "IZolaMekucuk"], "uploadtime": 1775000500}]
+        logs_mt = {"smogtours-gen8ou-901": _make_parsed_replay("smogtours-gen8ou-901", "MO Lamuj", "IZolaMekucuk", "MO Lamuj", uploadtime=1775000500)}
+        classifier_mt.process_search_replays(search_mt, log_provider=logs_mt)
+        post_mt = {
+            "post_id": "post-mt",
+            "thread_id": "thread-mt",
+            "thread_title": "Tournament - Round 1",
+            "author": "TD",
+            "text_raw": "IZolaMekucuk  vs  MO Lamuj",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/mt/",
+        }
+        classifier_mt.label_pairing_matches([post_mt])
+        confirmed_mt = classifier_mt.get_confirmed_matches()
+        self.assertEqual(confirmed_mt[0]["link_type"], "pairing")
+        self.assertEqual(confirmed_mt[0]["round_label"], "Round 1")
+
+        # Target: Wun ne Vahibovav? (question mark in name)
+        classifier_nw = MatchClassifier(target_player="Wun ne Vahibovav?")
+        search_nw = [{"id": "smogtours-gen8ou-902", "players": ["Wun ne Vahibovav?", "kilivoz"], "uploadtime": 1775000500}]
+        logs_nw = {"smogtours-gen8ou-902": _make_parsed_replay("smogtours-gen8ou-902", "Wun ne Vahibovav?", "kilivoz", "kilivoz", uploadtime=1775000500)}
+        classifier_nw.process_search_replays(search_nw, log_provider=logs_nw)
+        post_nw = {
+            "post_id": "post-nw",
+            "thread_id": "thread-nw",
+            "thread_title": "Tournament - Round 2",
+            "author": "TD",
+            "text_raw": "Wun ne Vahibovav?  vs  kilivoz",
+            "date": 1775000000,
+            "round_label": "Round 2",
+            "post_url": "https://www.smogon.com/forums/posts/nw/",
+        }
+        classifier_nw.label_pairing_matches([post_nw])
+        confirmed_nw = classifier_nw.get_confirmed_matches()
+        self.assertEqual(confirmed_nw[0]["link_type"], "pairing")
+        self.assertEqual(confirmed_nw[0]["round_label"], "Round 2")
+
+        # Target: Sikodulu Rih vs Bye 1 (opponent is Bye 1, must NOT label)
+        classifier_bye = MatchClassifier(target_player="Sikodulu Rih")
+        search_bye = [{"id": "smogtours-gen8ou-903", "players": ["Sikodulu Rih", "Bye 1"], "uploadtime": 1775000500}]
+        logs_bye = {"smogtours-gen8ou-903": _make_parsed_replay("smogtours-gen8ou-903", "Sikodulu Rih", "Bye 1", "Sikodulu Rih", uploadtime=1775000500)}
+        classifier_bye.process_search_replays(search_bye, log_provider=logs_bye)
+        post_bye = {
+            "post_id": "post-bye",
+            "thread_id": "thread-bye",
+            "thread_title": "Tournament - Round 1",
+            "author": "TD",
+            "text_raw": "Sikodulu Rih  vs  Bye 1",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/bye/",
+        }
+        classifier_bye.label_pairing_matches([post_bye])
+        confirmed_bye = classifier_bye.get_confirmed_matches()
+        self.assertNotEqual(confirmed_bye[0]["link_type"], "pairing")
+
+    def test_round_label_title_priority_over_body_playoffs(self):
+        """Thread title 'Round 1' takes precedence over 'Playoffs' in body rules text."""
+        classifier = MatchClassifier(target_player="sapling")
+        search_replays = [
+            {"id": "smogtours-gen8ou-983348", "players": ["Vozojavap", "sapling"], "uploadtime": 1792790000}
+        ]
+        logs = {
+            "smogtours-gen8ou-983348": _make_parsed_replay(
+                "smogtours-gen8ou-983348", "Vozojavap", "sapling", "sapling", uploadtime=1792790000
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Post has round_label="Playoffs" (extracted from body prose "circuit playoffs"),
+        # but thread title specifies "Round 1"
+        post = {
+            "post_id": "post-11168432",
+            "thread_id": "3789926",
+            "thread_title": "SS OU Last Chance #3: Round 1 [SUBS CLOSED]",
+            "author": "TD",
+            "text_raw": "Earn points to qualify for circuit playoffs.\n\nMatchups:\nVozojavap  vs  sapling\nSavimun  vs  Nerwick",
+            "date": 1792700000,
+            "round_label": "Playoffs",
+            "post_url": "https://www.smogon.com/forums/posts/11168432/",
+        }
+
+        threads_map = {
+            "3789926": {
+               "thread_id": "3789926",
+               "title": "SS OU Last Chance #3: Round 1 [SUBS CLOSED]",
+               "url": "https://www.smogon.com/forums/threads/3789926/",
+               "last_post_date": 1792800000,
+            }
+        }
+
+        classifier.label_pairing_matches([post], threads_map=threads_map)
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "pairing")
+        self.assertEqual(m["round_label"], "Round 1")
+        self.assertNotEqual(m["round_label"], "Playoffs")
+        self.assertEqual(m["thread_title"], "SS OU Last Chance #3: Round 1 [SUBS CLOSED]")
+        self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/11168432/")
 
 
 if __name__ == "__main__":

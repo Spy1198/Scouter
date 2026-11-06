@@ -330,6 +330,13 @@ def run_pipeline(
     if all_search_replays:
         final_classifier.process_search_replays(all_search_replays)
 
+    all_pairing_posts = []
+    if db:
+        all_pairing_posts = db.get_all_posts()
+    if not all_pairing_posts and forum_posts:
+        all_pairing_posts = forum_posts
+    final_classifier.label_pairing_matches(posts=all_pairing_posts, threads_map=threads_map)
+
     confirmed = final_classifier.get_confirmed_matches()
     unconfirmed = final_classifier.get_unconfirmed_matches()
     alts_map = final_classifier.get_scouted_alts()

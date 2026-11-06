@@ -272,10 +272,25 @@ def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) ->
     return threads
 
 
+def extract_text_raw(body_el) -> str:
+    """Extracts raw post text while preserving line breaks (br and block tags)."""
+    if not body_el:
+        return ""
+    if isinstance(body_el, str):
+        soup = BeautifulSoup(body_el, "html.parser")
+        body_el = soup
+    clone = BeautifulSoup(str(body_el), "html.parser")
+    for br in clone.find_all("br"):
+        br.replace_with("\n")
+    for block in clone.find_all(["p", "div", "li", "tr"]):
+        block.insert_after("\n")
+    return clone.get_text()
+
+
 def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "") -> list[dict]:
     """
     Parses a XenForo thread HTML page for posts.
-    Returns list of dicts with keys: post_id, thread_id, author, date, content, replay_links, round_label.
+    Returns list of dicts with keys: post_id, thread_id, author, date, content, replay_links, round_label, post_url, text_raw.
     """
     soup = BeautifulSoup(html, "html.parser")
     post_elements = soup.select("article.message--post, article.message")
@@ -306,6 +321,7 @@ def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "")
 
         body_el = el.select_one(".message-body")
         content_text = body_el.get_text(separator=" ", strip=True) if body_el else ""
+        text_raw = extract_text_raw(body_el) if body_el else ""
         replay_links = extract_replay_links(body_el or content_text)
 
         # Round label: post-specific if mentioned, otherwise inherits thread round label
@@ -331,6 +347,7 @@ def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "")
             "replay_links": replay_links,
             "round_label": post_round,
             "post_url": post_url,
+            "text_raw": text_raw,
         })
 
     return posts
@@ -578,6 +595,7 @@ class SmogonCrawler:
                 replay_links=post["replay_links"],
                 round_label=post.get("round_label"),
                 post_url=post.get("post_url"),
+                text_raw=post.get("text_raw"),
             )
 
         if last_post_date:

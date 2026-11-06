@@ -48,7 +48,8 @@ class ScoutingDB:
                     content TEXT,
                     replay_links TEXT,
                     round_label TEXT,
-                    post_url TEXT
+                    post_url TEXT,
+                    text_raw TEXT
                 )
             """)
             conn.execute("""
@@ -73,6 +74,8 @@ class ScoutingDB:
                 conn.execute("ALTER TABLE posts ADD COLUMN round_label TEXT")
             if "post_url" not in columns:
                 conn.execute("ALTER TABLE posts ADD COLUMN post_url TEXT")
+            if "text_raw" not in columns:
+                conn.execute("ALTER TABLE posts ADD COLUMN text_raw TEXT")
             conn.commit()
 
     def save_replay(self, replay_id: str, format_tier: str, uploadtime: int, players: list, winner: str, log_data: dict):
@@ -136,11 +139,12 @@ class ScoutingDB:
         replay_links: list,
         round_label: str = None,
         post_url: str = None,
+        text_raw: str = None,
     ):
         with self.get_connection() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO posts (post_id, thread_id, author, date, content, replay_links, round_label, post_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO posts (post_id, thread_id, author, date, content, replay_links, round_label, post_url, text_raw)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 post_id,
                 thread_id,
@@ -150,6 +154,7 @@ class ScoutingDB:
                 json.dumps(replay_links),
                 round_label,
                 post_url,
+                text_raw,
             ))
             conn.commit()
 
