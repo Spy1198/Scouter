@@ -206,6 +206,24 @@ class TestCrawlerApprovalAndPostUrl(unittest.TestCase):
         )
         mock_crawler.crawl.assert_called_once_with(["/forums/forums/smogon-tour.49/"], since_timestamp=0)
 
+    def test_run_pipeline_propagates_format_to_crawler(self):
+        mock_crawler = MagicMock()
+        mock_crawler.target_format = None
+        mock_crawler.crawl.return_value = {"threads": {}, "posts_found": 0}
+
+        run_pipeline(
+            player="Alice",
+            format_tier="gen8ou",
+            subforums=["/forums/forums/old-gen-metagames-circuits.475/"],
+            crawl_approved=True,
+            db=self.db,
+            crawler=mock_crawler,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        self.assertEqual(mock_crawler.target_format, "gen8ou")
+
     def test_forum_post_url_propagated_to_confirmed_and_unconfirmed(self):
         # Save a forum post with post_url and replay link
         expected_post_url = "https://www.smogon.com/forums/posts/10934000/"

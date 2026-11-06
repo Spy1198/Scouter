@@ -110,6 +110,7 @@ def estimate_pipeline_requests(
     est_forum_requests = 0
     if crawl_approved and subforums:
         crawler = SmogonCrawler(db=db, dry_run=True, max_requests=max_requests)
+        crawler.target_format = format_tier
         crawler.robots_checker.loaded = True
         crawler.crawl(subforums, since_timestamp=since_timestamp)
         est_forum_requests = crawler.dry_run_request_count
@@ -182,6 +183,8 @@ def run_pipeline(
         logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
         if crawler is None:
             crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run, max_requests=max_requests)
+        if getattr(crawler, "target_format", None) is None:
+            crawler.target_format = format_tier
 
         crawl_results = crawler.crawl(subforums, since_timestamp=since_timestamp)
         threads_map = crawl_results.get("threads", {})
