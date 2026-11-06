@@ -47,6 +47,12 @@ ROUND_REGEX = re.compile(
     r'Top\s+(?:Cut|\d+)|Playoffs?|Sign-?ups?|Bracket)\b'
 )
 
+# Regex for validating canonical Showdown / Smogtours replay IDs
+REPLAY_ID_REGEX = re.compile(
+    r'^(?:smogtours-)?([a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*)-(\d+)(?:-([a-zA-Z0-9]+))?$',
+    re.IGNORECASE,
+)
+
 # Regex for extracting Showdown / Smogtours replay URLs
 REPLAY_URL_REGEX = re.compile(
     r'https?://(?:replay\.pokemonshowdown\.com/[a-zA-Z0-9_-]+|smogtours\.psim\.us/[a-zA-Z0-9_-]+)'
@@ -132,10 +138,18 @@ def extract_round_label(text: str) -> str | None:
 def extract_replay_links(text_or_soup) -> list[str]:
     """
     Extracts all Showdown and Smogtours replay URLs from an HTML element or string.
-    Deduplicates links while preserving order.
+    Deduplicates links while preserving order. Only real replay IDs are counted.
     """
     links = []
     seen = set()
+
+    def _is_valid_replay_path(clean_url: str) -> bool:
+        path_part = clean_url.split("?")[0].split("#")[0].rstrip("/").split("/")[-1]
+        if path_part.endswith(".json"):
+            path_part = path_part[:-5]
+        elif path_part.endswith(".log"):
+            path_part = path_part[:-4]
+        return bool(REPLAY_ID_REGEX.match(path_part))
 
     # If it's a BeautifulSoup Tag or NavigableString
     if hasattr(text_or_soup, "find_all"):
@@ -143,8 +157,8 @@ def extract_replay_links(text_or_soup) -> list[str]:
             href = a["href"].strip()
             if "replay.pokemonshowdown.com" in href or "smogtours.psim.us" in href:
                 # Remove anchor fragments or trailing punctuation
-                clean_href = href.split("#")[0].rstrip(".,;!?)")
-                if clean_href and clean_href not in seen:
+                clean_href = href.split("#")[0].split("?")[0].rstrip(".,;!?)")
+                if clean_href and _is_valid_replay_path(clean_href) and clean_href not in seen:
                     seen.add(clean_href)
                     links.append(clean_href)
         text = text_or_soup.get_text()
@@ -154,7 +168,7 @@ def extract_replay_links(text_or_soup) -> list[str]:
     # Also search for raw text URLs
     for match in REPLAY_URL_REGEX.finditer(text):
         url = match.group(0).rstrip(".,;!?)")
-        if url not in seen:
+        if _is_valid_replay_path(url) and url not in seen:
             seen.add(url)
             links.append(url)
 

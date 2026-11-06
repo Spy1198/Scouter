@@ -418,7 +418,7 @@ class TestEdgeCase4ReplayInForumMissingFromSearch(unittest.TestCase):
 
     def test_full_resolution_with_combined_sources(self):
         """Top-level resolve_player_matches seamlessly combines search and forum-only replays."""
-        search_replays = [{"id": "gen9ou-s1", "players": ["Alice", "Bob"]}]
+        search_replays = [{"id": "gen9ou-s1-1", "players": ["Alice", "Bob"]}]
         forum_posts = [
             {
                 "post_id": "p1",
@@ -428,7 +428,7 @@ class TestEdgeCase4ReplayInForumMissingFromSearch(unittest.TestCase):
             }
         ]
         logs = {
-            "gen9ou-s1": _make_parsed_replay("gen9ou-s1", "Alice", "Bob", "Alice"),
+            "gen9ou-s1-1": _make_parsed_replay("gen9ou-s1-1", "Alice", "Bob", "Alice"),
             "smogtours-forum-only-999": _make_parsed_replay("smogtours-forum-only-999", "Alice", "Charlie", "Alice"),
         }
 
@@ -441,7 +441,7 @@ class TestEdgeCase4ReplayInForumMissingFromSearch(unittest.TestCase):
 
         self.assertEqual(result["stats"]["confirmed_count"], 2)
         confirmed_ids = [m["replay_id"] for m in result["confirmed"]]
-        self.assertIn("gen9ou-s1", confirmed_ids)
+        self.assertIn("gen9ou-s1-1", confirmed_ids)
         self.assertIn("smogtours-forum-only-999", confirmed_ids)
 
 
@@ -485,18 +485,18 @@ class TestEdgeCase5ReplayMatchingNeitherSide(unittest.TestCase):
 
     def test_spectator_replay_does_not_pollute_target_stats(self):
         """Unconfirmed replay does not count toward wins, losses, or confirmed total."""
-        search_replays = [{"id": "gen9ou-valid", "players": ["Alice", "Bob"]}]
+        search_replays = [{"id": "gen9ou-valid-1", "players": ["Alice", "Bob"]}]
         forum_posts = [
             {
                 "post_id": "p502",
                 "thread_id": "t502",
-                "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-unrelated"],
+                "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-unrelated-1"],
                 "round_label": "Round 3",
             }
         ]
         logs = {
-            "gen9ou-valid": _make_parsed_replay("gen9ou-valid", "Alice", "Bob", "Alice"),
-            "gen9ou-unrelated": _make_parsed_replay("gen9ou-unrelated", "Charlie", "Dave", "Charlie"),
+            "gen9ou-valid-1": _make_parsed_replay("gen9ou-valid-1", "Alice", "Bob", "Alice"),
+            "gen9ou-unrelated-1": _make_parsed_replay("gen9ou-unrelated-1", "Charlie", "Dave", "Charlie"),
         }
 
         result = resolve_player_matches(
@@ -521,18 +521,18 @@ class TestAdditionalEdgeCases(unittest.TestCase):
         """Replay present in BOTH search.json and forum crawl merges into one record."""
         classifier = MatchClassifier(target_player="Alice")
 
-        search_replays = [{"id": "gen9ou-both", "players": ["Alice", "Bob"], "uploadtime": 1000}]
+        search_replays = [{"id": "gen9ou-both-1", "players": ["Alice", "Bob"], "uploadtime": 1000}]
         forum_posts = [
             {
                 "post_id": "post-601",
                 "thread_id": "t-601",
                 "thread_title": "OST Finals",
-                "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-both"],
+                "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-both-1"],
                 "round_label": "Finals",
             }
         ]
         logs = {
-            "gen9ou-both": _make_parsed_replay("gen9ou-both", "Alice", "Bob", "Alice", uploadtime=1000)
+            "gen9ou-both-1": _make_parsed_replay("gen9ou-both-1", "Alice", "Bob", "Alice", uploadtime=1000)
         }
 
         classifier.process_search_replays(search_replays, log_provider=logs)
@@ -543,7 +543,7 @@ class TestAdditionalEdgeCases(unittest.TestCase):
         self.assertEqual(len(confirmed), 1)
 
         record = confirmed[0]
-        self.assertEqual(record["replay_id"], "gen9ou-both")
+        self.assertEqual(record["replay_id"], "gen9ou-both-1")
         self.assertEqual(record["source"], "both")
         self.assertEqual(record["round_label"], "Finals")
         self.assertEqual(record["thread_title"], "OST Finals")
@@ -555,11 +555,11 @@ class TestAdditionalEdgeCases(unittest.TestCase):
         post = {
             "post_id": "post-602",
             "thread_id": "t-602",
-            "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-broken"],
+            "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-broken-1"],
             "round_label": "Round 1",
         }
         # Log provider returns None (e.g. 404)
-        logs = {"gen9ou-broken": None}
+        logs = {"gen9ou-broken-1": None}
 
         classifier.process_forum_posts([post], log_provider=logs)
 
@@ -624,6 +624,74 @@ class TestAdditionalEdgeCases(unittest.TestCase):
         self.assertEqual(match.result, "WIN")
         self.assertEqual(match.target_team[0]["species"], "Great Tusk")
         self.assertEqual(match.opponent_team[0]["species"], "Gholdengo")
+
+
+class TestReplayLinkValidation(unittest.TestCase):
+    """Tests for replay link and ID validation."""
+
+    def setUp(self):
+        self.test_db_path = "test_val_scout.db"
+        if os.path.exists(self.test_db_path):
+            os.remove(self.test_db_path)
+        self.db = ScoutingDB(self.test_db_path)
+
+    def tearDown(self):
+        if os.path.exists(self.test_db_path):
+            os.remove(self.test_db_path)
+
+    def test_homepage_ignored(self):
+        """Homepages or domain roots without real replay IDs are ignored."""
+        from crawler import extract_replay_links
+        html = (
+            'Check out <a href="https://smogtours.psim.us/">Smogtours</a> and '
+            '<a href="https://play.pokemonshowdown.com/">Showdown</a> or visit '
+            'https://replay.pokemonshowdown.com/ directly.'
+        )
+        links = extract_replay_links(html)
+        self.assertEqual(links, [])
+
+        self.assertEqual(extract_replay_id("https://smogtours.psim.us/"), "")
+        self.assertEqual(extract_replay_id("https://play.pokemonshowdown.com/"), "")
+        self.assertEqual(extract_replay_id("https://replay.pokemonshowdown.com/"), "")
+
+    def test_hash_suffixed_replay_id_accepted(self):
+        """Replay IDs with hash suffixes or smogtours prefix are accepted."""
+        from crawler import extract_replay_links
+        hash_url = "https://replay.pokemonshowdown.com/gen8ou-2701876480-v6a8qyhrnj3ortbiklrm79fla3wh3t4pw"
+        smog_url = "https://replay.pokemonshowdown.com/smogtours-gen8ou-983368"
+        html = f'<a href="{hash_url}">Game 1</a> and {smog_url}'
+        links = extract_replay_links(html)
+        self.assertEqual(links, [hash_url, smog_url])
+
+        self.assertEqual(
+            extract_replay_id(hash_url),
+            "gen8ou-2701876480-v6a8qyhrnj3ortbiklrm79fla3wh3t4pw",
+        )
+        self.assertEqual(
+            extract_replay_id(smog_url),
+            "smogtours-gen8ou-983368",
+        )
+
+    def test_old_bad_db_row_filtered(self):
+        """Old DB rows with bad homepage links are filtered out when reading/processing posts."""
+        self.db.save_post(
+            post_id="post-bad-1",
+            thread_id="t-bad",
+            author="Alice",
+            date="2026-04-01T00:00:00Z",
+            content="Check our site https://smogtours.psim.us/",
+            replay_links=["https://smogtours.psim.us/", "https://play.pokemonshowdown.com/"],
+            round_label="Round 1",
+        )
+
+        posts = self.db.find_posts_for_player(["Alice"])
+        self.assertEqual(len(posts), 1)
+
+        classifier = MatchClassifier(target_player="Alice", db=self.db)
+        classifier.process_forum_posts(posts)
+
+        self.assertEqual(len(classifier.get_confirmed_matches()), 0)
+        self.assertEqual(len(classifier.get_unconfirmed_matches()), 0)
 
 
 if __name__ == "__main__":

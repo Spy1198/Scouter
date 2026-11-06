@@ -20,6 +20,13 @@ def to_id(text: Any) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "", str(text)).lower()
 
 
+# Regex for validating canonical Showdown / Smogtours replay IDs
+REPLAY_ID_REGEX = re.compile(
+    r'^(?:smogtours-)?([a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*)-(\d+)(?:-([a-zA-Z0-9]+))?$',
+    re.IGNORECASE,
+)
+
+
 def extract_replay_id(url_or_id: str) -> str:
     """Extract canonical replay ID from Showdown/Smogtours URLs or raw IDs."""
     if not url_or_id:
@@ -28,12 +35,15 @@ def extract_replay_id(url_or_id: str) -> str:
     if "/" in clean:
         path = clean.split("?")[0].split("#")[0].rstrip("/")
         replay_id = path.split("/")[-1]
-        if replay_id.endswith(".json"):
-            replay_id = replay_id[:-5]
-        elif replay_id.endswith(".log"):
-            replay_id = replay_id[:-4]
+    else:
+        replay_id = clean
+    if replay_id.endswith(".json"):
+        replay_id = replay_id[:-5]
+    elif replay_id.endswith(".log"):
+        replay_id = replay_id[:-4]
+    if REPLAY_ID_REGEX.match(replay_id):
         return replay_id
-    return clean
+    return ""
 
 
 def strip_clan_tag(name: str) -> str:
@@ -502,6 +512,9 @@ class MatchClassifier:
                     replay_links = json.loads(replay_links)
                 except Exception:
                     replay_links = [replay_links]
+
+            # Filter replay links to only valid replay IDs (ignores homepages from old DB rows)
+            replay_links = [link for link in replay_links if extract_replay_id(link)]
 
             if not replay_links:
                 continue
