@@ -370,6 +370,61 @@ def extract_thread_pagination(html: str, base_url: str = SMOGON_BASE_URL) -> lis
     return page_urls
 
 
+def extract_subforum_pagination_next(
+    html: str,
+    current_url: str = "",
+    base_url: str = SMOGON_BASE_URL,
+) -> str | None:
+    """Finds the next listing page URL from XenForo subforum pagination HTML."""
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "html.parser")
+
+    # 1. Look for explicit next jump button
+    next_link = soup.select_one("a.pageNav-jump--next, a[rel='next']")
+    if next_link and next_link.get("href"):
+        return urllib.parse.urljoin(base_url, next_link.get("href"))
+
+    # 2. Look for page immediately after current page in pageNav
+    current_item = soup.select_one(".pageNav-page--current")
+    if current_item:
+        if current_item.name == "li":
+            next_li = current_item.find_next_sibling(
+                lambda el: el.name == "li" and "pageNav-page" in el.get("class", [])
+            )
+            if next_li:
+                a = next_li.find("a", href=True)
+                if a and a.get("href"):
+                    return urllib.parse.urljoin(base_url, a.get("href"))
+        elif current_item.name == "a":
+            next_a = current_item.find_next_sibling("a", href=True)
+            if next_a and next_a.get("href"):
+                return urllib.parse.urljoin(base_url, next_a.get("href"))
+
+    # 3. Fallback: find numeric link matching current + 1
+    current_page_num = 1
+    m = re.search(r"page-(\d+)", current_url)
+    if m:
+        current_page_num = int(m.group(1))
+    elif current_item:
+        txt = current_item.get_text(strip=True)
+        if txt.isdigit():
+            current_page_num = int(txt)
+
+    target_page_num = current_page_num + 1
+    for a in soup.select(".pageNav a, .pageNav-pages a, .pageNav-main a"):
+        txt = a.get_text(strip=True)
+        href = a.get("href")
+        if txt == str(target_page_num) and href:
+            return urllib.parse.urljoin(base_url, href)
+        if href:
+            path = urllib.parse.urlparse(href).path.rstrip("/")
+            if path.endswith(f"/page-{target_page_num}"):
+                return urllib.parse.urljoin(base_url, href)
+
+    return None
+
+
 class SmogonRobotsChecker:
     """Manages fetching and checking robots.txt rules for smogon.com."""
 
@@ -612,8 +667,11 @@ class SmogonCrawler:
         """
         Crawls a tournament subforum:
         - Fetches forum listing page (or reads from cache).
+        - Follows XenForo listing pagination (page-2, page-3, ...).
         - Filters threads by since_timestamp.
         - Re-checks only threads whose latest-post date changed.
+        - Stops when --max-requests is reached, when there is no next page,
+          or when every thread on a listing page has a last-post date older than --since.
         """
         full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
         stats = {
@@ -626,47 +684,87 @@ class SmogonCrawler:
             "posts_saved": 0,
         }
 
-        content, _ = self.fetch_url(full_subforum_url)
-        if not content:
-            return stats
+        current_page_url = full_subforum_url
+        visited_pages = set()
 
-        threads = extract_threads_from_subforum(content, base_url=self.base_url)
-        stats["threads_found"] = len(threads)
-
-        for th in threads:
-            thread_id = th["thread_id"]
-            title = th["title"]
-            url = th["url"]
-            last_post_date = th["last_post_date"]
-
-            # Filter by "since" date
-            if since_timestamp and last_post_date and last_post_date < since_timestamp:
-                stats["threads_skipped_since"] += 1
-                logger.debug(f"Skipping thread {thread_id} ('{title}'): post date {last_post_date} < since {since_timestamp}")
-                continue
-
-            stats["threads_eligible"] += 1
-
-            # Check if thread needs recheck
-            if not self.db.thread_needs_recheck(thread_id, last_post_date):
-                stats["threads_skipped_unchanged"] += 1
-                logger.debug(f"Skipping thread {thread_id} ('{title}'): unchanged latest-post date {last_post_date}")
-                continue
-
-            # Crawl thread
-            posts = self.crawl_thread(
-                thread_url=url,
-                thread_title=title,
-                thread_id=thread_id,
-                last_post_date=last_post_date,
-            )
-            stats["threads_crawled"] += 1
-            stats["posts_saved"] += len(posts)
-
-            # Check if max requests reached
-            if self.max_requests is not None and self.request_count >= self.max_requests:
-                logger.info(f"Max requests reached during subforum crawl.")
+        while current_page_url:
+            if current_page_url in visited_pages:
+                logger.debug(f"Already visited listing page {current_page_url}; stopping pagination.")
                 break
+            visited_pages.add(current_page_url)
+
+            # Check max requests before fetching listing page
+            if self.max_requests is not None and self.request_count >= self.max_requests:
+                logger.info("Reached --max-requests limit. Stopping subforum crawl.")
+                break
+
+            content, _ = self.fetch_url(current_page_url)
+            if not content:
+                break
+
+            threads = extract_threads_from_subforum(content, base_url=self.base_url)
+            stats["threads_found"] += len(threads)
+
+            for th in threads:
+                thread_id = th["thread_id"]
+                title = th["title"]
+                url = th["url"]
+                last_post_date = th["last_post_date"]
+
+                # Filter by "since" date
+                if since_timestamp and last_post_date and last_post_date < since_timestamp:
+                    stats["threads_skipped_since"] += 1
+                    logger.debug(f"Skipping thread {thread_id} ('{title}'): post date {last_post_date} < since {since_timestamp}")
+                    continue
+
+                stats["threads_eligible"] += 1
+
+                # Check if thread needs recheck
+                if not self.db.thread_needs_recheck(thread_id, last_post_date):
+                    stats["threads_skipped_unchanged"] += 1
+                    logger.debug(f"Skipping thread {thread_id} ('{title}'): unchanged latest-post date {last_post_date}")
+                    continue
+
+                # Crawl thread
+                posts = self.crawl_thread(
+                    thread_url=url,
+                    thread_title=title,
+                    thread_id=thread_id,
+                    last_post_date=last_post_date,
+                )
+                stats["threads_crawled"] += 1
+                stats["posts_saved"] += len(posts)
+
+                # Check if max requests reached
+                if self.max_requests is not None and self.request_count >= self.max_requests:
+                    logger.info("Max requests reached during subforum crawl.")
+                    break
+
+            # If max requests reached, stop pagination
+            if self.max_requests is not None and self.request_count >= self.max_requests:
+                break
+
+            # Stop when every thread on a listing page has a last-post date older than --since
+            if (
+                since_timestamp
+                and threads
+                and all(
+                    th.get("last_post_date") and th["last_post_date"] < since_timestamp
+                    for th in threads
+                )
+            ):
+                logger.info(
+                    "All threads on listing page are older than since cutoff; stopping subforum pagination."
+                )
+                break
+
+            # Follow pagination links found in the page HTML, not guessed URLs
+            next_page_url = extract_subforum_pagination_next(
+                content, current_url=current_page_url, base_url=self.base_url
+            )
+            if not next_page_url or next_page_url in visited_pages:
+                break
+            current_page_url = next_page_url
 
         return stats
 

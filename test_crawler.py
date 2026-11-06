@@ -17,6 +17,7 @@ from crawler import (
     extract_threads_from_subforum,
     extract_posts_from_thread,
     extract_thread_pagination,
+    extract_subforum_pagination_next,
     parse_since_timestamp,
     SmogonRobotsChecker,
     SmogonCrawler,
@@ -33,6 +34,33 @@ def load_fixture(filename: str) -> str:
     path = os.path.join(FIXTURES_DIR, filename)
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
+
+
+def make_subforum_page_html(threads_data: list[tuple[str, str, int]], next_url: str = None) -> str:
+    items_html = ""
+    for tid, title, ts in threads_data:
+        items_html += f"""
+        <div class="structItem structItem--thread js-inlineModContainer js-threadListItem-{tid}">
+          <div class="structItem-cell structItem-cell--main">
+            <div class="structItem-title">
+              <a href="/forums/threads/{tid}/">{title}</a>
+            </div>
+          </div>
+          <div class="structItem-cell structItem-cell--latest">
+            <a href="/forums/threads/{tid}/latest">
+              <time class="structItem-latestDate u-dt" data-timestamp="{ts}">{ts}</time>
+            </a>
+          </div>
+        </div>
+        """
+    pagination_html = ""
+    if next_url:
+        pagination_html = f"""
+        <div class="pageNav">
+          <a class="pageNav-jump pageNav-jump--next" href="{next_url}">Next</a>
+        </div>
+        """
+    return f'<!DOCTYPE html><html><body><div class="structItemContainer">{items_html}</div>{pagination_html}</body></html>'
 
 
 class TestPoWGate(unittest.TestCase):
@@ -132,6 +160,56 @@ class TestHTMLParsing(unittest.TestCase):
         pages = extract_thread_pagination(html)
         self.assertEqual(len(pages), 2)
         self.assertTrue(any("page-2" in p for p in pages))
+
+    def test_extract_subforum_pagination_next(self):
+        # 1. XenForo jump button
+        html_jump = '<div class="pageNav"><a class="pageNav-jump pageNav-jump--next" href="/forums/475/page-2">Next</a></div>'
+        self.assertEqual(
+            extract_subforum_pagination_next(html_jump),
+            "https://www.smogon.com/forums/475/page-2",
+        )
+
+        # 2. PageNav-page current sibling
+        html_sibling = (
+            '<ul class="pageNav-pages">'
+            '<li class="pageNav-page pageNav-page--current"><a href="/forums/475/">1</a></li>'
+            '<li class="pageNav-page"><a href="/forums/475/page-2">2</a></li>'
+            '</ul>'
+        )
+        self.assertEqual(
+            extract_subforum_pagination_next(html_sibling),
+            "https://www.smogon.com/forums/475/page-2",
+        )
+
+        # 3. Last page without next link
+        html_last = '<div class="pageNav"><a class="pageNav-jump pageNav-jump--prev" href="/forums/475/page-5">Prev</a></div>'
+        self.assertIsNone(extract_subforum_pagination_next(html_last))
+
+        # 4. No pagination markup
+        self.assertIsNone(extract_subforum_pagination_next("<html><body>No nav</body></html>"))
+
+    def test_extract_subforum_pagination_next_page2_does_not_match_page20(self):
+        # Fallback step 3: page-2 should not match page-20
+        html_page20_only = '<div class="pageNav"><a href="/forums/475/page-20">20</a></div>'
+        self.assertIsNone(
+            extract_subforum_pagination_next(
+                html_page20_only, current_url="https://www.smogon.com/forums/475/"
+            )
+        )
+
+        # page-2 matches correctly with optional trailing slash even if page-20 appears first
+        html_page20_and_page2 = (
+            '<div class="pageNav">'
+            '<a href="/forums/475/page-20">Last</a>'
+            '<a href="/forums/475/page-2/">Next</a>'
+            '</div>'
+        )
+        self.assertEqual(
+            extract_subforum_pagination_next(
+                html_page20_and_page2, current_url="https://www.smogon.com/forums/475/"
+            ),
+            "https://www.smogon.com/forums/475/page-2/",
+        )
 
     def test_extract_round_labels(self):
         self.assertEqual(extract_round_label("Round 1-B"), "Round 1-B")
@@ -317,6 +395,142 @@ class TestCrawlerWorkflows(unittest.TestCase):
         self.assertTrue(crawler.pow_solved)
         self.assertIn("xf_smogon_gate", crawler.session.cookies)
         self.assertEqual(crawler.session.cookies.get("xf_smogon_gate"), "7100")
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_subforum_pagination_6_pages_stops_at_since_cutoff(self, mock_get, mock_sleep):
+        # 6-page listing:
+        # Pages 1 and 2 have threads >= since (1500)
+        # Page 3 has all threads < since (1500)
+        # Pages 4, 5, 6 also have older threads
+        pages = {
+            "https://www.smogon.com/forums/forums/tournament.475/": make_subforum_page_html(
+                [("101", "Tournament R1", 2000)], next_url="/forums/forums/tournament.475/page-2"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-2": make_subforum_page_html(
+                [("102", "Tournament R2", 1600)], next_url="/forums/forums/tournament.475/page-3"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-3": make_subforum_page_html(
+                [("103", "Tournament R3", 1400)], next_url="/forums/forums/tournament.475/page-4"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-4": make_subforum_page_html(
+                [("104", "Tournament R4", 1200)], next_url="/forums/forums/tournament.475/page-5"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-5": make_subforum_page_html(
+                [("105", "Tournament R5", 1000)], next_url="/forums/forums/tournament.475/page-6"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-6": make_subforum_page_html(
+                [("106", "Tournament R6", 800)], next_url=None
+            ),
+        }
+        thread_html = load_fixture("thread_page.html")
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url in pages:
+                resp.text = pages[url]
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/", since_timestamp=1500)
+
+        # Pages 1, 2, 3 were requested
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/page-2", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/page-3", requested_urls)
+
+        # Pages 4, 5, 6 were NEVER requested because page 3 all threads < since
+        self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-4", requested_urls)
+        self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-5", requested_urls)
+        self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-6", requested_urls)
+
+        self.assertEqual(stats["threads_crawled"], 2)  # Threads 101 and 102
+        self.assertEqual(stats["threads_skipped_since"], 1)  # Thread 103 on page 3
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_subforum_pagination_cached_listing_pages_cost_zero_requests(self, mock_get, mock_sleep):
+        p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        p2_url = "https://www.smogon.com/forums/forums/tournament.475/page-2"
+
+        page1_html = make_subforum_page_html([("201", "Cached R1", 2000)], next_url="/forums/forums/tournament.475/page-2")
+        page2_html = make_subforum_page_html([("202", "Cached R2", 1900)], next_url=None)
+
+        # Cache both listing pages in SQLite
+        self.db.save_cached_page(p1_url, page1_html)
+        self.db.save_cached_page(p2_url, page2_html)
+
+        # Pre-save threads in DB so threads are considered unchanged
+        self.db.save_thread("201", "Cached R1", "https://www.smogon.com/forums/threads/201/", 2000)
+        self.db.save_thread("202", "Cached R2", "https://www.smogon.com/forums/threads/202/", 1900)
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/")
+
+        # Zero network requests made!
+        self.assertEqual(crawler.request_count, 0)
+        mock_get.assert_not_called()
+        self.assertEqual(stats["threads_found"], 2)
+        self.assertEqual(stats["threads_skipped_unchanged"], 2)
+        self.assertEqual(stats["threads_crawled"], 0)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_subforum_pagination_max_requests_stops_mid_pagination(self, mock_get, mock_sleep):
+        pages = {
+            "https://www.smogon.com/forums/forums/tournament.475/": make_subforum_page_html(
+                [("301", "T1", 2000)], next_url="/forums/forums/tournament.475/page-2"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-2": make_subforum_page_html(
+                [("302", "T2", 1900)], next_url="/forums/forums/tournament.475/page-3"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-3": make_subforum_page_html(
+                [("303", "T3", 1800)], next_url="/forums/forums/tournament.475/page-4"
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-4": make_subforum_page_html(
+                [("304", "T4", 1700)], next_url=None
+            ),
+        }
+        # Mark threads as unchanged so each request is a listing page request
+        for tid, title, ts in [("301", "T1", 2000), ("302", "T2", 1900), ("303", "T3", 1800), ("304", "T4", 1700)]:
+            self.db.save_thread(tid, title, f"https://www.smogon.com/forums/threads/{tid}/", ts)
+
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.text = pages.get(url, "<html></html>")
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        # Cap at 2 requests: page 1 (req 1) + page 2 (req 2)
+        crawler = SmogonCrawler(db=self.db, max_requests=2, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/")
+
+        self.assertEqual(crawler.request_count, 2)
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/page-2", requested_urls)
+        # Page 3 and 4 were never requested
+        self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-3", requested_urls)
+        self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-4", requested_urls)
 
 
 if __name__ == "__main__":
