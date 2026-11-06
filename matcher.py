@@ -148,7 +148,7 @@ class UnconfirmedMatchRecord:
     replay_url: str = ""
     players: List[str] = field(default_factory=list)
     winner: Optional[str] = None
-    result: str = "UNKNOWN"
+    result: str = ""
     round_label: Optional[str] = None
     thread_title: Optional[str] = None
     thread_id: Optional[str] = None
@@ -285,18 +285,18 @@ class MatchClassifier:
             else:
                 # Replay has no log data
                 players = replay_data.get("players", [])
-                if not players:
-                    unconf = UnconfirmedMatchRecord(
-                        replay_id=rid,
-                        replay_url=replay_url,
-                        round_label=forum_context.get("round_label"),
-                        thread_title=forum_context.get("thread_title"),
-                        thread_id=forum_context.get("thread_id"),
-                        post_id=forum_context.get("post_id"),
-                        source=source,
-                        why_not_counted="Replay log missing or empty",
-                    )
-                    return False, unconf
+                unconf = UnconfirmedMatchRecord(
+                    replay_id=rid,
+                    replay_url=replay_url,
+                    players=players,
+                    round_label=forum_context.get("round_label"),
+                    thread_title=forum_context.get("thread_title"),
+                    thread_id=forum_context.get("thread_id"),
+                    post_id=forum_context.get("post_id"),
+                    source=source,
+                    why_not_counted="Replay log missing or empty",
+                )
+                return False, unconf
 
         players = parsed.get("players") if parsed else replay_data.get("players", [])
         if len(players) < 2:
@@ -371,7 +371,7 @@ class MatchClassifier:
                 replay_url=replay_url,
                 players=players,
                 winner=parsed.get("winner") if parsed else replay_data.get("winner"),
-                result="UNKNOWN",
+                result="",
                 round_label=forum_context.get("round_label"),
                 thread_title=forum_context.get("thread_title"),
                 thread_id=forum_context.get("thread_id"),
@@ -714,6 +714,7 @@ def resolve_player_matches(
     losses = sum(1 for m in confirmed if m["result"] == "LOSS")
     ties = sum(1 for m in confirmed if m["result"] == "TIE")
     unknown = sum(1 for m in unconfirmed if m.get("result") == "UNKNOWN")
+    missing_log = sum(1 for m in unconfirmed if m.get("why_not_counted") in ("Replay log missing or empty", "replay log missing"))
     showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
 
     return {
@@ -732,6 +733,7 @@ def resolve_player_matches(
             "losses": losses,
             "ties": ties,
             "unknown": unknown,
+            "missing_log": missing_log,
             "alts": len(alts),
         },
     }

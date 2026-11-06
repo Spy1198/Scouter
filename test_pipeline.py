@@ -481,6 +481,44 @@ class TestResultRulesAndMatchValidation(unittest.TestCase):
         unconf = res["unconfirmed"][0]
         self.assertIn("Neither player matches target player", unconf["why_not_counted"])
 
+    def test_replay_log_404_routes_to_unconfirmed_and_missing_log(self):
+        """Replay whose log returns 404 is routed to Unconfirmed with missing_log incremented."""
+        rid = "gen9ou-404-1"
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+            log_fetcher=lambda *args, **kwargs: {},
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 0)
+        self.assertEqual(len(res["unconfirmed"]), 1)
+        unconf = res["unconfirmed"][0]
+        self.assertEqual(unconf["replay_id"], rid)
+        self.assertEqual(unconf["why_not_counted"], "Replay log missing or empty")
+        self.assertEqual(res["stats"]["missing_log"], 1)
+
+    def test_replay_log_404_does_not_increment_unknown(self):
+        """Replay whose log returns 404 does not count as UNKNOWN in result or stats."""
+        rid = "gen9ou-404-2"
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [{"id": rid, "uploadtime": 1775000000}],
+            log_fetcher=lambda *args, **kwargs: {},
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["unconfirmed"]), 1)
+        unconf = res["unconfirmed"][0]
+        self.assertNotEqual(unconf.get("result"), "UNKNOWN")
+        self.assertEqual(res["stats"]["unknown"], 0)
+
 
 class TestOutputSchema(unittest.TestCase):
     def setUp(self):

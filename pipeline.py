@@ -340,6 +340,7 @@ def run_pipeline(
     losses = sum(1 for m in confirmed if m.get("result") == "LOSS")
     ties = sum(1 for m in confirmed if m.get("result") == "TIE")
     unknown = sum(1 for m in unconfirmed if m.get("result") == "UNKNOWN")
+    missing_log = sum(1 for m in unconfirmed if m.get("why_not_counted") in ("Replay log missing or empty", "replay log missing"))
 
     return {
         "target_player": player,
@@ -360,6 +361,7 @@ def run_pipeline(
             "losses": losses,
             "ties": ties,
             "unknown": unknown,
+            "missing_log": missing_log,
             "alts": len(alts_list),
         },
     }
