@@ -19,6 +19,8 @@ from crawler import (
     extract_thread_pagination,
     extract_subforum_pagination_next,
     parse_since_timestamp,
+    matches_format_filter,
+    FORMAT_TITLE_PATTERNS,
     SmogonRobotsChecker,
     SmogonCrawler,
     RateLimitError,
@@ -223,6 +225,47 @@ class TestHTMLParsing(unittest.TestCase):
         self.assertEqual(parse_since_timestamp(12345), 12345)
         self.assertEqual(parse_since_timestamp("12345"), 12345)
         self.assertEqual(parse_since_timestamp(None), 0)
+
+
+class TestFormatTitlePatterns(unittest.TestCase):
+    def test_matches_format_filter_gen8ou(self):
+        self.assertTrue(matches_format_filter("[SS OU] Tournament Round 1", "gen8ou"))
+        self.assertTrue(matches_format_filter("SS OU Summer Seasonal - Round 2", "gen8ou"))
+        self.assertTrue(matches_format_filter("Sword/Shield OU Championship", "gen8ou"))
+        self.assertTrue(matches_format_filter("random ss ou tour", "gen8ou"))
+        self.assertTrue(matches_format_filter("SWORD/SHIELD OU PLAYOFFS", "gen8ou"))
+
+        self.assertFalse(matches_format_filter("[SV OU] Tournament Round 1", "gen8ou"))
+        self.assertFalse(matches_format_filter("[SM OU] Seasonal", "gen8ou"))
+        self.assertFalse(matches_format_filter("ADV OU Tournament", "gen8ou"))
+        self.assertFalse(matches_format_filter("VGC 2022 Invitational", "gen8ou"))
+
+    def test_matches_format_filter_case_insensitive_and_whitespace(self):
+        self.assertTrue(matches_format_filter("ss ou round 1", "GEN8OU"))
+        self.assertTrue(matches_format_filter("Ss Ou Round 1", " gen8ou "))
+        self.assertTrue(matches_format_filter("sword/shield ou circuit", "Gen8OU"))
+
+    def test_matches_format_filter_other_mapped_formats(self):
+        self.assertTrue(matches_format_filter("[SM OU] Seasonal - Round 1", "gen7ou"))
+        self.assertFalse(matches_format_filter("[SS OU] Seasonal - Round 1", "gen7ou"))
+
+        self.assertTrue(matches_format_filter("[SV OU] Seasonal - Round 1", "gen9ou"))
+        self.assertFalse(matches_format_filter("[SS OU] Seasonal - Round 1", "gen9ou"))
+
+    def test_matches_format_filter_unmapped_format_does_not_filter(self):
+        # Unmapped formats should always return True (no filter)
+        self.assertTrue(matches_format_filter("Random Tournament Title", "gen6ou"))
+        self.assertTrue(matches_format_filter("[SV OU] Tournament", "gen6ou"))
+        self.assertTrue(matches_format_filter("Any Title", "unknown_tier"))
+
+    def test_matches_format_filter_none_or_empty_format_does_not_filter(self):
+        self.assertTrue(matches_format_filter("Random Tournament Title", None))
+        self.assertTrue(matches_format_filter("Random Tournament Title", ""))
+
+    def test_matches_format_filter_empty_title(self):
+        self.assertFalse(matches_format_filter("", "gen8ou"))
+        self.assertFalse(matches_format_filter(None, "gen8ou"))
+        self.assertTrue(matches_format_filter("", None))
 
 
 class TestCrawlerWorkflows(unittest.TestCase):
@@ -531,6 +574,131 @@ class TestCrawlerWorkflows(unittest.TestCase):
         # Page 3 and 4 were never requested
         self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-3", requested_urls)
         self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-4", requested_urls)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_crawl_subforum_skips_non_matching_format_threads_with_zero_requests(self, mock_get, mock_sleep):
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page_html = make_subforum_page_html(
+            [
+                ("401", "[SS OU] Summer Seasonal Round 1", 2000),
+                ("402", "[SV OU] Tournament Round 1", 2000),
+                ("403", "Sword/Shield OU Playoffs", 2000),
+            ],
+            next_url=None,
+        )
+        thread_html = (
+            "<html><body><div class='message-inner'>"
+            "<div class='message-cell message-cell--user'><a class='username'>Player1</a></div>"
+            "<time data-timestamp='2000'>Date</time>"
+            "<div class='bbWrapper'>Post text</div>"
+            "</div></body></html>"
+        )
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url == subforum_url:
+                resp.text = page_html
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/", target_format="gen8ou")
+
+        # Thread 402 ([SV OU]) should have been skipped with ZERO network requests
+        self.assertNotIn("https://www.smogon.com/forums/threads/402/", requested_urls)
+        # Threads 401 and 403 ([SS OU] and Sword/Shield OU) should be requested
+        self.assertIn("https://www.smogon.com/forums/threads/401/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/threads/403/", requested_urls)
+
+        self.assertEqual(stats["threads_found"], 3)
+        self.assertEqual(stats["threads_skipped_format"], 1)
+        self.assertEqual(stats["threads_crawled"], 2)
+        # 1 subforum page + 2 matching thread pages = 3 requests
+        self.assertEqual(crawler.request_count, 3)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_crawl_subforum_unmapped_format_crawls_all_threads(self, mock_get, mock_sleep):
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page_html = make_subforum_page_html(
+            [
+                ("401", "[SS OU] Summer Seasonal Round 1", 2000),
+                ("402", "[SV OU] Tournament Round 1", 2000),
+            ],
+            next_url=None,
+        )
+        thread_html = load_fixture("thread_page.html")
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url == subforum_url:
+                resp.text = page_html
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        # Unmapped format string like "gen6ou"
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/", target_format="gen6ou")
+
+        self.assertEqual(stats["threads_found"], 2)
+        self.assertEqual(stats["threads_skipped_format"], 0)
+        self.assertEqual(stats["threads_crawled"], 2)
+        self.assertIn("https://www.smogon.com/forums/threads/401/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/threads/402/", requested_urls)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_crawler_overall_crawl_uses_target_format(self, mock_get, mock_sleep):
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page_html = make_subforum_page_html(
+            [
+                ("401", "[SS OU] Summer Seasonal Round 1", 2000),
+                ("402", "[SV OU] Tournament Round 1", 2000),
+            ],
+            next_url=None,
+        )
+        thread_html = load_fixture("thread_page.html")
+        robots_txt = load_fixture("robots.txt")
+
+        def mock_fetch(url, *args, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if "robots.txt" in url:
+                resp.text = robots_txt
+            elif url == subforum_url:
+                resp.text = page_html
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0, target_format="gen8ou")
+        results = crawler.crawl(["/forums/forums/tournament.475/"])
+
+        self.assertEqual(results["threads_found"], 2)
+        self.assertEqual(results["threads_skipped_format"], 1)
+        self.assertEqual(results["threads_crawled"], 1)
 
 
 if __name__ == "__main__":

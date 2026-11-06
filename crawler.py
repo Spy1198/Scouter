@@ -425,6 +425,36 @@ def extract_subforum_pagination_next(
     return None
 
 
+FORMAT_TITLE_PATTERNS: dict[str, list[str]] = {
+    "gen8ou": [
+        "SS OU",
+        "SS OU Summer Seasonal",
+        "Sword/Shield OU",
+    ],
+    "gen7ou": [
+        "SM OU",
+    ],
+    "gen9ou": [
+        "SV OU",
+    ],
+}
+
+
+def matches_format_filter(title: str, target_format: str | None) -> bool:
+    """
+    Checks if a thread title matches the target format patterns.
+    If target_format is None or not in FORMAT_TITLE_PATTERNS, returns True (no filter).
+    Matching is case-insensitive.
+    """
+    if not target_format:
+        return True
+    patterns = FORMAT_TITLE_PATTERNS.get(target_format.lower().strip())
+    if not patterns:
+        return True
+    title_lower = (title or "").lower()
+    return any(p.lower() in title_lower for p in patterns)
+
+
 class SmogonRobotsChecker:
     """Manages fetching and checking robots.txt rules for smogon.com."""
 
@@ -462,6 +492,7 @@ class SmogonCrawler:
         dry_run: bool = False,
         consecutive_limit_stop: int = MAX_CONSECUTIVE_RATE_LIMITS,
         session: requests.Session | None = None,
+        target_format: str | None = None,
     ):
         self.db = db or ScoutingDB(db_path)
         self.user_agent = user_agent
@@ -470,6 +501,7 @@ class SmogonCrawler:
         self.max_requests = max_requests
         self.dry_run = dry_run
         self.consecutive_limit_stop = consecutive_limit_stop
+        self.target_format = target_format
 
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": self.user_agent})
@@ -663,16 +695,20 @@ class SmogonCrawler:
         self,
         subforum_url: str,
         since_timestamp: int = 0,
+        target_format: str | None = None,
+        format_tier: str | None = None,
     ) -> dict:
         """
         Crawls a tournament subforum:
         - Fetches forum listing page (or reads from cache).
         - Follows XenForo listing pagination (page-2, page-3, ...).
+        - Filters threads by target format (optional).
         - Filters threads by since_timestamp.
         - Re-checks only threads whose latest-post date changed.
         - Stops when --max-requests is reached, when there is no next page,
           or when every thread on a listing page has a last-post date older than --since.
         """
+        effective_format = target_format or format_tier or self.target_format
         full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
         stats = {
             "subforum": full_subforum_url,
@@ -681,6 +717,7 @@ class SmogonCrawler:
             "threads_crawled": 0,
             "threads_skipped_unchanged": 0,
             "threads_skipped_since": 0,
+            "threads_skipped_format": 0,
             "posts_saved": 0,
         }
 
@@ -710,6 +747,12 @@ class SmogonCrawler:
                 title = th["title"]
                 url = th["url"]
                 last_post_date = th["last_post_date"]
+
+                # Optional format filter by thread title
+                if not matches_format_filter(title, effective_format):
+                    stats["threads_skipped_format"] += 1
+                    logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match format '{effective_format}'")
+                    continue
 
                 # Filter by "since" date
                 if since_timestamp and last_post_date and last_post_date < since_timestamp:
@@ -772,6 +815,8 @@ class SmogonCrawler:
         self,
         subforums: list[str],
         since_timestamp: int = 0,
+        target_format: str | None = None,
+        format_tier: str | None = None,
     ) -> dict:
         """
         Main entry point for crawling a list of tournament subforums.
@@ -780,21 +825,29 @@ class SmogonCrawler:
         # 1. Fetch and respect robots.txt first
         self.load_robots_txt()
 
+        effective_format = target_format or format_tier or self.target_format
+
         overall_stats = {
             "requests_made": 0,
             "subforums_crawled": len(subforums),
             "threads_found": 0,
             "threads_crawled": 0,
             "threads_skipped_unchanged": 0,
+            "threads_skipped_format": 0,
             "posts_saved": 0,
             "subforum_details": [],
         }
 
         for subforum in subforums:
-            subforum_stats = self.crawl_subforum(subforum, since_timestamp=since_timestamp)
+            subforum_stats = self.crawl_subforum(
+                subforum,
+                since_timestamp=since_timestamp,
+                target_format=effective_format,
+            )
             overall_stats["threads_found"] += subforum_stats["threads_found"]
             overall_stats["threads_crawled"] += subforum_stats["threads_crawled"]
             overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
+            overall_stats["threads_skipped_format"] += subforum_stats.get("threads_skipped_format", 0)
             overall_stats["posts_saved"] += subforum_stats["posts_saved"]
             overall_stats["subforum_details"].append(subforum_stats)
 
@@ -827,6 +880,7 @@ def main():
     parser.add_argument("--config", default=SUBFORUMS_CONFIG_FILE, help="Path to JSON config with subforum list")
     parser.add_argument("--thread", help="Direct thread URL to crawl (single thread)")
     parser.add_argument("--since", default=None, help="Crawl threads active since date (YYYY-MM-DD or timestamp)")
+    parser.add_argument("--format", default=None, help="Optional format filter for thread titles (e.g. gen8ou)")
     parser.add_argument("--dry-run", action="store_true", help="Fetches nothing, prints how many requests a run would make")
     parser.add_argument("--max-requests", type=int, default=None, help="Maximum number of HTTP requests to make")
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Delay between requests in seconds (min 1.0)")
@@ -848,6 +902,7 @@ def main():
         delay=args.delay,
         max_requests=args.max_requests,
         dry_run=args.dry_run,
+        target_format=args.format,
     )
 
     if args.dry_run:
@@ -867,13 +922,14 @@ def main():
         subforums = load_subforums_from_config(args.config)
 
     print(f"Starting crawl for {len(subforums)} subforum(s) (since: {args.since or 'all time'})...")
-    results = crawler.crawl(subforums, since_timestamp=since_ts)
+    results = crawler.crawl(subforums, since_timestamp=since_ts, target_format=args.format)
 
     print("\n--- Crawl Results ---")
     print(f"Requests made: {results['requests_made']}")
     print(f"Threads found: {results['threads_found']}")
     print(f"Threads crawled: {results['threads_crawled']}")
     print(f"Threads skipped (unchanged): {results['threads_skipped_unchanged']}")
+    print(f"Threads skipped (format): {results['threads_skipped_format']}")
     print(f"Posts saved: {results['posts_saved']}")
     if args.dry_run:
         print(f"[DRY RUN] Total network requests that would be made: {crawler.dry_run_request_count}")
