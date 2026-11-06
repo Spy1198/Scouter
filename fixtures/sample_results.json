@@ -1,0 +1,1608 @@
+{
+  "target_player": "sapling",
+  "format": "gen8ou",
+  "since": "2026-05-01",
+  "since_timestamp": 1777593600,
+  "scouted_alts": [
+    "sapling"
+  ],
+  "scouted_alts_map": {
+    "sapling": "sapling"
+  },
+  "showdown_names_used": [
+    "sapling"
+  ],
+  "confirmed": [
+    {
+      "replay_id": "smogtours-gen8ou-963600",
+      "player": "sapling",
+      "opponent": "morec84",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 7",
+      "thread_title": "SS OU Global Championships 2026: Round 7",
+      "thread_id": "3786592",
+      "post_id": "post-11096122",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-7.3786592/post-11096122",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen8ou-963600",
+      "uploadtime": 1786745909,
+      "date": "2026-08-14",
+      "formatid": "gen8ou",
+      "turn_count": 23,
+      "p1_team": [
+        {
+          "species": "Tyranitar"
+        },
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Focus Blast"
+          ]
+        },
+        {
+          "species": "Urshifu"
+        },
+        {
+          "species": "Excadrill",
+          "moves": [
+            "Earthquake",
+            "Iron Head"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Power Whip",
+            "Spikes",
+            "Stealth Rock"
+          ],
+          "item": "Eject Button"
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Hurricane",
+            "Volt Switch"
+          ]
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Volcanion",
+          "moves": [
+            "Steam Eruption"
+          ]
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Ice Shard",
+            "Triple Axel"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Heatran",
+          "moves": [
+            "Will-O-Wisp"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Earthquake",
+            "Toxic"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Dragapult",
+          "moves": [
+            "Draco Meteor",
+            "U-turn"
+          ]
+        },
+        {
+          "species": "Kartana"
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Volcanion",
+          "moves": [
+            "Steam Eruption"
+          ]
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Ice Shard",
+            "Triple Axel"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Heatran",
+          "moves": [
+            "Will-O-Wisp"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Earthquake",
+            "Toxic"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Dragapult",
+          "moves": [
+            "Draco Meteor",
+            "U-turn"
+          ]
+        },
+        {
+          "species": "Kartana"
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Tyranitar"
+        },
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Focus Blast"
+          ]
+        },
+        {
+          "species": "Urshifu"
+        },
+        {
+          "species": "Excadrill",
+          "moves": [
+            "Earthquake",
+            "Iron Head"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Power Whip",
+            "Spikes",
+            "Stealth Rock"
+          ],
+          "item": "Eject Button"
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Hurricane",
+            "Volt Switch"
+          ]
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "smogtours-gen8ou-963592",
+      "player": "sapling",
+      "opponent": "morec84",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 7",
+      "thread_title": "SS OU Global Championships 2026: Round 7",
+      "thread_id": "3786592",
+      "post_id": "post-11096122",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-7.3786592/post-11096122",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen8ou-963592",
+      "uploadtime": 1786745404,
+      "date": "2026-08-14",
+      "formatid": "gen8ou",
+      "turn_count": 33,
+      "p1_team": [
+        {
+          "species": "Mew",
+          "moves": [
+            "Spikes",
+            "Stealth Rock",
+            "Taunt",
+            "Thunder Wave"
+          ],
+          "item": "Kasib Berry"
+        },
+        {
+          "species": "Tapu Koko",
+          "moves": [
+            "Grass Knot",
+            "Thunderbolt"
+          ]
+        },
+        {
+          "species": "Blacephalon",
+          "moves": [
+            "Shadow Ball"
+          ],
+          "ability": "Beast Boost"
+        },
+        {
+          "species": "Celesteela",
+          "moves": [
+            "Flash Cannon",
+            "Meteor Beam"
+          ],
+          "item": "Power Herb"
+        },
+        {
+          "species": "Dragonite",
+          "moves": [
+            "Dragon Dance",
+            "Earthquake"
+          ],
+          "item": "Normal Gem"
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Knock Off",
+            "Swords Dance"
+          ],
+          "ability": "Pressure"
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Moonblast"
+          ]
+        },
+        {
+          "species": "Blacephalon",
+          "moves": [
+            "Shadow Ball"
+          ],
+          "item": "Choice Specs"
+        },
+        {
+          "species": "Tyranitar",
+          "moves": [
+            "Stone Edge"
+          ]
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Earthquake",
+            "U-turn"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Corviknight",
+          "moves": [
+            "Defog"
+          ],
+          "ability": "Pressure",
+          "item": "Rocky Helmet"
+        },
+        {
+          "species": "Toxapex",
+          "moves": [
+            "Haze",
+            "Knock Off",
+            "Recover",
+            "Scald"
+          ],
+          "item": "Eject Button"
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Moonblast"
+          ]
+        },
+        {
+          "species": "Blacephalon",
+          "moves": [
+            "Shadow Ball"
+          ],
+          "item": "Choice Specs"
+        },
+        {
+          "species": "Tyranitar",
+          "moves": [
+            "Stone Edge"
+          ]
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Earthquake",
+            "U-turn"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Corviknight",
+          "moves": [
+            "Defog"
+          ],
+          "ability": "Pressure",
+          "item": "Rocky Helmet"
+        },
+        {
+          "species": "Toxapex",
+          "moves": [
+            "Haze",
+            "Knock Off",
+            "Recover",
+            "Scald"
+          ],
+          "item": "Eject Button"
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Mew",
+          "moves": [
+            "Spikes",
+            "Stealth Rock",
+            "Taunt",
+            "Thunder Wave"
+          ],
+          "item": "Kasib Berry"
+        },
+        {
+          "species": "Tapu Koko",
+          "moves": [
+            "Grass Knot",
+            "Thunderbolt"
+          ]
+        },
+        {
+          "species": "Blacephalon",
+          "moves": [
+            "Shadow Ball"
+          ],
+          "ability": "Beast Boost"
+        },
+        {
+          "species": "Celesteela",
+          "moves": [
+            "Flash Cannon",
+            "Meteor Beam"
+          ],
+          "item": "Power Herb"
+        },
+        {
+          "species": "Dragonite",
+          "moves": [
+            "Dragon Dance",
+            "Earthquake"
+          ],
+          "item": "Normal Gem"
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Knock Off",
+            "Swords Dance"
+          ],
+          "ability": "Pressure"
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "gen8ou-2665875245-qjkdqkoggfclsfje9ca8gcx4xdaerdepw",
+      "player": "sapling",
+      "opponent": "Lasts",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 7",
+      "thread_title": "SS OU Global Championships 2026: Round 7",
+      "thread_id": "3786592",
+      "post_id": "post-11099027",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-7.3786592/post-11099027",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/gen8ou-2665875245-qjkdqkoggfclsfje9ca8gcx4xdaerdepw",
+      "uploadtime": 1786912447,
+      "date": "2026-08-16",
+      "formatid": "gen8ou",
+      "turn_count": 45,
+      "p1_team": [
+        {
+          "species": "Garchomp",
+          "moves": [
+            "Earthquake",
+            "Scale Shot",
+            "Stealth Rock",
+            "Swords Dance"
+          ]
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Body Press",
+            "Knock Off"
+          ]
+        },
+        {
+          "species": "Clefable",
+          "moves": [
+            "Moonblast",
+            "Thunder"
+          ]
+        },
+        {
+          "species": "Rotom-Wash",
+          "moves": [
+            "Thunder Wave",
+            "Volt Switch"
+          ],
+          "item": "Leftovers"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Taunt",
+            "U-turn"
+          ]
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Icicle Crash",
+            "Knock Off"
+          ],
+          "ability": "Pressure"
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Tyranitar"
+        },
+        {
+          "species": "Excadrill",
+          "moves": [
+            "Swords Dance"
+          ]
+        },
+        {
+          "species": "Nidoking",
+          "moves": [
+            "Ice Beam",
+            "Sludge Wave"
+          ]
+        },
+        {
+          "species": "Buzzwole",
+          "moves": [
+            "Close Combat",
+            "Roost"
+          ],
+          "item": "Rocky Helmet"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off",
+            "U-turn"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Slowking",
+          "moves": [
+            "Future Sight",
+            "Scald",
+            "Teleport"
+          ],
+          "item": "Heavy-Duty Boots"
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Garchomp",
+          "moves": [
+            "Earthquake",
+            "Scale Shot",
+            "Stealth Rock",
+            "Swords Dance"
+          ]
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Body Press",
+            "Knock Off"
+          ]
+        },
+        {
+          "species": "Clefable",
+          "moves": [
+            "Moonblast",
+            "Thunder"
+          ]
+        },
+        {
+          "species": "Rotom-Wash",
+          "moves": [
+            "Thunder Wave",
+            "Volt Switch"
+          ],
+          "item": "Leftovers"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Taunt",
+            "U-turn"
+          ]
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Icicle Crash",
+            "Knock Off"
+          ],
+          "ability": "Pressure"
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Tyranitar"
+        },
+        {
+          "species": "Excadrill",
+          "moves": [
+            "Swords Dance"
+          ]
+        },
+        {
+          "species": "Nidoking",
+          "moves": [
+            "Ice Beam",
+            "Sludge Wave"
+          ]
+        },
+        {
+          "species": "Buzzwole",
+          "moves": [
+            "Close Combat",
+            "Roost"
+          ],
+          "item": "Rocky Helmet"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off",
+            "U-turn"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Slowking",
+          "moves": [
+            "Future Sight",
+            "Scald",
+            "Teleport"
+          ],
+          "item": "Heavy-Duty Boots"
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "gen8ou-2665870840-l84sjbef2a5m2bfahil0178tv6pr7hypw",
+      "player": "sapling",
+      "opponent": "Lasts",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 7",
+      "thread_title": "SS OU Global Championships 2026: Round 7",
+      "thread_id": "3786592",
+      "post_id": "post-11099027",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-7.3786592/post-11099027",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/gen8ou-2665870840-l84sjbef2a5m2bfahil0178tv6pr7hypw",
+      "uploadtime": 1786911616,
+      "date": "2026-08-16",
+      "formatid": "gen8ou",
+      "turn_count": 22,
+      "p1_team": [
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Knock Off",
+            "Stone Edge"
+          ],
+          "ability": "Intimidate",
+          "item": "Soft Sand"
+        },
+        {
+          "species": "Rillaboom",
+          "moves": [
+            "Grassy Glide",
+            "Knock Off"
+          ]
+        },
+        {
+          "species": "Tapu Lele"
+        },
+        {
+          "species": "Urshifu"
+        },
+        {
+          "species": "Blaziken",
+          "moves": [
+            "Flare Blitz",
+            "Thunder Punch"
+          ],
+          "ability": "Speed Boost"
+        },
+        {
+          "species": "Melmetal",
+          "moves": [
+            "Superpower",
+            "Thunder Punch"
+          ]
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Heatran",
+          "moves": [
+            "Magma Storm"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Knock Off",
+            "Triple Axel"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Moonblast",
+            "Surf"
+          ],
+          "item": "Leftovers"
+        },
+        {
+          "species": "Rillaboom",
+          "moves": [
+            "Knock Off",
+            "Swords Dance"
+          ],
+          "item": "Leftovers"
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Hurricane"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Nidoking",
+          "moves": [
+            "Earth Power"
+          ]
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Knock Off",
+            "Stone Edge"
+          ],
+          "ability": "Intimidate",
+          "item": "Soft Sand"
+        },
+        {
+          "species": "Rillaboom",
+          "moves": [
+            "Grassy Glide",
+            "Knock Off"
+          ]
+        },
+        {
+          "species": "Tapu Lele"
+        },
+        {
+          "species": "Urshifu"
+        },
+        {
+          "species": "Blaziken",
+          "moves": [
+            "Flare Blitz",
+            "Thunder Punch"
+          ],
+          "ability": "Speed Boost"
+        },
+        {
+          "species": "Melmetal",
+          "moves": [
+            "Superpower",
+            "Thunder Punch"
+          ]
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Heatran",
+          "moves": [
+            "Magma Storm"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Knock Off",
+            "Triple Axel"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Moonblast",
+            "Surf"
+          ],
+          "item": "Leftovers"
+        },
+        {
+          "species": "Rillaboom",
+          "moves": [
+            "Knock Off",
+            "Swords Dance"
+          ],
+          "item": "Leftovers"
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Hurricane"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Nidoking",
+          "moves": [
+            "Earth Power"
+          ]
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "smogtours-gen8ou-960915",
+      "player": "sapling",
+      "opponent": "casabogavac308",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 6",
+      "thread_title": "SS OU Global Championships 2026: Round 6",
+      "thread_id": "3785916",
+      "post_id": "post-11080255",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-6.3785916/post-11080255",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen8ou-960915",
+      "uploadtime": 1785615275,
+      "date": "2026-08-01",
+      "formatid": "gen8ou",
+      "turn_count": 36,
+      "p1_team": [
+        {
+          "species": "Blissey"
+        },
+        {
+          "species": "Corviknight",
+          "moves": [
+            "Bulk Up",
+            "Power Trip",
+            "Roost"
+          ],
+          "ability": "Pressure",
+          "item": "Leftovers"
+        },
+        {
+          "species": "Clefable",
+          "moves": [
+            "Calm Mind",
+            "Flamethrower",
+            "Moonblast",
+            "Soft-Boiled"
+          ]
+        },
+        {
+          "species": "Slowbro",
+          "moves": [
+            "Flamethrower",
+            "Surf"
+          ]
+        },
+        {
+          "species": "Tangrowth"
+        },
+        {
+          "species": "Ditto",
+          "moves": [
+            "Roost",
+            "Stealth Rock",
+            "Superpower"
+          ]
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Tyranitar",
+          "moves": [
+            "Crunch",
+            "Heavy Slam",
+            "Stone Edge"
+          ]
+        },
+        {
+          "species": "Excadrill"
+        },
+        {
+          "species": "Urshifu"
+        },
+        {
+          "species": "Tapu Lele"
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Knock Off",
+            "Leech Seed",
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Heat Wave",
+            "Roost",
+            "Toxic",
+            "Volt Switch"
+          ]
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Tyranitar",
+          "moves": [
+            "Crunch",
+            "Heavy Slam",
+            "Stone Edge"
+          ]
+        },
+        {
+          "species": "Excadrill"
+        },
+        {
+          "species": "Urshifu"
+        },
+        {
+          "species": "Tapu Lele"
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Knock Off",
+            "Leech Seed",
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Heat Wave",
+            "Roost",
+            "Toxic",
+            "Volt Switch"
+          ]
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Blissey"
+        },
+        {
+          "species": "Corviknight",
+          "moves": [
+            "Bulk Up",
+            "Power Trip",
+            "Roost"
+          ],
+          "ability": "Pressure",
+          "item": "Leftovers"
+        },
+        {
+          "species": "Clefable",
+          "moves": [
+            "Calm Mind",
+            "Flamethrower",
+            "Moonblast",
+            "Soft-Boiled"
+          ]
+        },
+        {
+          "species": "Slowbro",
+          "moves": [
+            "Flamethrower",
+            "Surf"
+          ]
+        },
+        {
+          "species": "Tangrowth"
+        },
+        {
+          "species": "Ditto",
+          "moves": [
+            "Roost",
+            "Stealth Rock",
+            "Superpower"
+          ]
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "smogtours-gen8ou-960929",
+      "player": "sapling",
+      "opponent": "casabogavac308",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 6",
+      "thread_title": "SS OU Global Championships 2026: Round 6",
+      "thread_id": "3785916",
+      "post_id": "post-11080255",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-6.3785916/post-11080255",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen8ou-960929",
+      "uploadtime": 1785615748,
+      "date": "2026-08-01",
+      "formatid": "gen8ou",
+      "turn_count": 39,
+      "p1_team": [
+        {
+          "species": "Tyrantrum",
+          "moves": [
+            "Close Combat",
+            "Head Smash"
+          ]
+        },
+        {
+          "species": "Clefable",
+          "moves": [
+            "Thunder Wave"
+          ]
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Spikes",
+            "Thunder Wave"
+          ]
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Triple Axel"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Defog",
+            "Hurricane",
+            "Roost",
+            "Volt Switch"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Garchomp"
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Suicune"
+        },
+        {
+          "species": "Corviknight",
+          "moves": [
+            "Brave Bird",
+            "Bulk Up",
+            "Roost",
+            "Substitute"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Clefable"
+        },
+        {
+          "species": "Toxapex",
+          "moves": [
+            "Toxic Spikes"
+          ]
+        },
+        {
+          "species": "Hippowdon",
+          "moves": [
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Heat Wave",
+            "Knock Off",
+            "U-turn"
+          ]
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Suicune"
+        },
+        {
+          "species": "Corviknight",
+          "moves": [
+            "Brave Bird",
+            "Bulk Up",
+            "Roost",
+            "Substitute"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Clefable"
+        },
+        {
+          "species": "Toxapex",
+          "moves": [
+            "Toxic Spikes"
+          ]
+        },
+        {
+          "species": "Hippowdon",
+          "moves": [
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Heat Wave",
+            "Knock Off",
+            "U-turn"
+          ]
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Tyrantrum",
+          "moves": [
+            "Close Combat",
+            "Head Smash"
+          ]
+        },
+        {
+          "species": "Clefable",
+          "moves": [
+            "Thunder Wave"
+          ]
+        },
+        {
+          "species": "Ferrothorn",
+          "moves": [
+            "Spikes",
+            "Thunder Wave"
+          ]
+        },
+        {
+          "species": "Weavile",
+          "moves": [
+            "Triple Axel"
+          ],
+          "ability": "Pressure"
+        },
+        {
+          "species": "Zapdos",
+          "moves": [
+            "Defog",
+            "Hurricane",
+            "Roost",
+            "Volt Switch"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Garchomp"
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "smogtours-gen8ou-961623",
+      "player": "sapling",
+      "opponent": "Lasts",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 6",
+      "thread_title": "SS OU Global Championships 2026: Round 6",
+      "thread_id": "3785916",
+      "post_id": "post-11084146",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-6.3785916/post-11084146",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen8ou-961623",
+      "uploadtime": 1785806351,
+      "date": "2026-08-04",
+      "formatid": "gen8ou",
+      "turn_count": 41,
+      "p1_team": [
+        {
+          "species": "Zeraora",
+          "moves": [
+            "Bulk Up",
+            "Plasma Fists"
+          ]
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Defog",
+            "Earthquake",
+            "Toxic"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Heatran",
+          "moves": [
+            "Earth Power",
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Blacephalon",
+          "moves": [
+            "Overheat",
+            "Shadow Ball"
+          ],
+          "ability": "Beast Boost"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off"
+          ]
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Moonblast",
+            "Nature's Madness",
+            "Whirlpool"
+          ],
+          "item": "Rocky Helmet"
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Buzzwole",
+          "moves": [
+            "Close Combat",
+            "Ice Punch"
+          ],
+          "ability": "Beast Boost"
+        },
+        {
+          "species": "Hydreigon",
+          "moves": [
+            "Dark Pulse",
+            "Draco Meteor"
+          ]
+        },
+        {
+          "species": "Slowbro",
+          "moves": [
+            "Scald",
+            "Teleport"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Knock Off",
+            "U-turn"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Heatran",
+          "moves": [
+            "Magma Storm",
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Tapu Koko",
+          "moves": [
+            "Dazzling Gleam",
+            "Nature's Madness",
+            "Roost",
+            "Volt Switch"
+          ]
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Zeraora",
+          "moves": [
+            "Bulk Up",
+            "Plasma Fists"
+          ]
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Defog",
+            "Earthquake",
+            "Toxic"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Heatran",
+          "moves": [
+            "Earth Power",
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Blacephalon",
+          "moves": [
+            "Overheat",
+            "Shadow Ball"
+          ],
+          "ability": "Beast Boost"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off"
+          ]
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Moonblast",
+            "Nature's Madness",
+            "Whirlpool"
+          ],
+          "item": "Rocky Helmet"
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Buzzwole",
+          "moves": [
+            "Close Combat",
+            "Ice Punch"
+          ],
+          "ability": "Beast Boost"
+        },
+        {
+          "species": "Hydreigon",
+          "moves": [
+            "Dark Pulse",
+            "Draco Meteor"
+          ]
+        },
+        {
+          "species": "Slowbro",
+          "moves": [
+            "Scald",
+            "Teleport"
+          ],
+          "item": "Heavy-Duty Boots"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Knock Off",
+            "U-turn"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Heatran",
+          "moves": [
+            "Magma Storm",
+            "Stealth Rock"
+          ]
+        },
+        {
+          "species": "Tapu Koko",
+          "moves": [
+            "Dazzling Gleam",
+            "Nature's Madness",
+            "Roost",
+            "Volt Switch"
+          ]
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    },
+    {
+      "replay_id": "smogtours-gen8ou-961626",
+      "player": "sapling",
+      "opponent": "Lasts",
+      "result": "WIN",
+      "winner": "sapling",
+      "round_label": "Round 6",
+      "thread_title": "SS OU Global Championships 2026: Round 6",
+      "thread_id": "3785916",
+      "post_id": "post-11084146",
+      "post_url": "https://www.smogon.com/forums/threads/ss-ou-global-championships-2026-round-6.3785916/post-11084146",
+      "source": "forum",
+      "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen8ou-961626",
+      "uploadtime": 1785806833,
+      "date": "2026-08-04",
+      "formatid": "gen8ou",
+      "turn_count": 31,
+      "p1_team": [
+        {
+          "species": "Heatran",
+          "moves": [
+            "Earth Power",
+            "Eruption",
+            "Magma Storm"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Psychic",
+            "Psyshock"
+          ]
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Surf"
+          ],
+          "item": "Choice Scarf"
+        },
+        {
+          "species": "Corviknight",
+          "ability": "Pressure"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Earthquake"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off",
+            "Toxic",
+            "U-turn"
+          ],
+          "item": "Heavy-Duty Boots"
+        }
+      ],
+      "p2_team": [
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Moonblast",
+            "Psyshock"
+          ]
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Scald",
+            "Substitute"
+          ]
+        },
+        {
+          "species": "Garchomp",
+          "moves": [
+            "Aqua Tail",
+            "Swords Dance"
+          ]
+        },
+        {
+          "species": "Magnezone",
+          "moves": [
+            "Flash Cannon",
+            "Thunderbolt"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Toxic",
+            "U-turn"
+          ],
+          "ability": "Intimidate",
+          "item": "Leftovers"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off",
+            "U-turn"
+          ],
+          "item": "Eject Button"
+        }
+      ],
+      "target_team": [
+        {
+          "species": "Heatran",
+          "moves": [
+            "Earth Power",
+            "Eruption",
+            "Magma Storm"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Psychic",
+            "Psyshock"
+          ]
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Surf"
+          ],
+          "item": "Choice Scarf"
+        },
+        {
+          "species": "Corviknight",
+          "ability": "Pressure"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Earthquake"
+          ],
+          "ability": "Intimidate"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off",
+            "Toxic",
+            "U-turn"
+          ],
+          "item": "Heavy-Duty Boots"
+        }
+      ],
+      "opponent_team": [
+        {
+          "species": "Tapu Lele",
+          "moves": [
+            "Moonblast",
+            "Psyshock"
+          ]
+        },
+        {
+          "species": "Tapu Fini",
+          "moves": [
+            "Scald",
+            "Substitute"
+          ]
+        },
+        {
+          "species": "Garchomp",
+          "moves": [
+            "Aqua Tail",
+            "Swords Dance"
+          ]
+        },
+        {
+          "species": "Magnezone",
+          "moves": [
+            "Flash Cannon",
+            "Thunderbolt"
+          ],
+          "item": "Air Balloon"
+        },
+        {
+          "species": "Landorus-Therian",
+          "moves": [
+            "Toxic",
+            "U-turn"
+          ],
+          "ability": "Intimidate",
+          "item": "Leftovers"
+        },
+        {
+          "species": "Tornadus-Therian",
+          "moves": [
+            "Hurricane",
+            "Knock Off",
+            "U-turn"
+          ],
+          "item": "Eject Button"
+        }
+      ],
+      "why_it_counts": "Player 'sapling' matches target player 'sapling'",
+      "link_type": "replay",
+      "why_not_labelled": null
+    }
+  ],
+  "unconfirmed": [],
+  "stats": {
+    "total_games": 8,
+    "total_replays": 8,
+    "confirmed_count": 8,
+    "unconfirmed_count": 0,
+    "wins": 8,
+    "losses": 0,
+    "ties": 0,
+    "unknown": 0,
+    "missing_log": 0,
+    "alts": 1
+  }
+}
