@@ -42,9 +42,9 @@ logger = logging.getLogger("scout.crawler")
 
 # Regex for detecting round/week labels
 ROUND_REGEX = re.compile(
-    r'(?i)\b(Round\s+of\s+\d+|Round\s+\d+(?:-[A-Za-z0-9]+)?|Week\s+\d+|'
+    r'(?i)\b(Round\s+of\s+\d+|Round\s+\d+(?:-[A-Za-z0-9]+)?(?:\s*\([^)]*losers[^)]*\))?|Week\s+\d+|'
     r'Semi(?:-|\s+)?finals?|Quarter(?:-|\s+)?finals?|Finals?|Tiebreak(?:er)?|'
-    r'Top\s+(?:Cut|\d+)|Playoffs?|Sign-?ups?|Bracket)\b'
+    r'Top\s+(?:Cut|\d+)|Playoffs?|Sign-?ups?|Bracket)(?:\b|(?<=\)))'
 )
 
 # Regex for validating canonical Showdown / Smogtours replay IDs
@@ -102,6 +102,9 @@ def extract_round_label(text: str) -> str | None:
     raw_label = match.group(1).strip()
 
     # Normalization rules for standard tournament formats
+    m = re.match(r'(?i)round\s+(\d+)\s*\([^)]*losers[^)]*\)', raw_label)
+    if m:
+        return f"Round {m.group(1)} (Losers Only)"
     m = re.match(r'(?i)round\s+(\d+)-([a-z0-9]+)', raw_label)
     if m:
         return f"Round {m.group(1)}-{m.group(2).upper()}"
@@ -284,7 +287,8 @@ def extract_text_raw(body_el) -> str:
         br.replace_with("\n")
     for block in clone.find_all(["p", "div", "li", "tr"]):
         block.insert_after("\n")
-    return clone.get_text()
+    text = clone.get_text()
+    return text.replace(" ", " ").replace(" ", " ")
 
 
 def extract_posts_from_thread(html: str, thread_id: str, thread_title: str = "") -> list[dict]:

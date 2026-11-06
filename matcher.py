@@ -105,6 +105,7 @@ def extract_matchup_players(text: str) -> List[Tuple[str, str]]:
     results = []
     if not text:
         return results
+    text = text.replace(" ", " ").replace(" ", " ")
     pattern = re.compile(
         r"([A-Za-z0-9_ -]{2,25})\s+(?:vs\.?|v\.?)\s+([A-Za-z0-9_ -]{2,25})",
         re.IGNORECASE,
@@ -129,6 +130,7 @@ def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], st
     """
     if not text:
         return []
+    text = text.replace(" ", " ").replace(" ", " ")
     results = []
 
     def is_bye(name: str) -> bool:
@@ -630,9 +632,9 @@ class MatchClassifier:
             thread_id = post.get("thread_id", "")
             thread_info = threads_map.get(thread_id, {})
             thread_title = thread_info.get("title", "") or post.get("thread_title", "")
-            post_round = post.get("round_label") or thread_info.get("round_label")
+            post_round = post.get("round_label") or thread_info.get("round_label") or extract_round_label(thread_title)
             post_author = post.get("author", "")
-            post_content = post.get("content", "")
+            post_content = post.get("text_raw") or post.get("content", "")
 
             # Matchup pairings
             pairings = extract_matchup_players(post_content) + extract_matchup_players(thread_title)

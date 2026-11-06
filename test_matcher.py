@@ -1134,6 +1134,120 @@ class TestPairingBasedLabelling(unittest.TestCase):
         self.assertEqual(m["thread_title"], "SS OU Last Chance #3: Round 1 [SUBS CLOSED]")
         self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/11168432/")
 
+    def test_pairing_labelling_with_narrow_no_break_space(self):
+        """Pairing lines with narrow no-break space (\\u202f) around 'vs' are matched and labelled."""
+        classifier = MatchClassifier(target_player="PlayerA")
+        search_replays = [
+            {"id": "smogtours-gen8ou-999001", "players": ["PlayerA", "PlayerB"], "uploadtime": 1780000500}
+        ]
+        logs = {
+            "smogtours-gen8ou-999001": _make_parsed_replay(
+                "smogtours-gen8ou-999001", "PlayerA", "PlayerB", "PlayerA", uploadtime=1780000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Post text using   around vs
+        post = {
+            "post_id": "post-u202f",
+            "thread_id": "thread-u202f",
+            "thread_title": "Summer Seasonal - Round 1",
+            "author": "TD",
+            "text_raw": "Pairings:\nPlayerA vs PlayerB\nPlayerC vs PlayerD",
+            "date": 1780000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/u202f/",
+        }
+
+        classifier.label_pairing_matches([post])
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "pairing")
+        self.assertEqual(m["round_label"], "Round 1")
+        self.assertEqual(m["opponent"], "PlayerB")
+
+    def test_round_label_thread_title_priority_over_post_prose(self):
+        """Thread title round label ('Round 2 (Losers Only)') takes precedence over post prose ('Round 1')."""
+        classifier = MatchClassifier(target_player="PlayerA")
+        search_replays = [
+            {"id": "smogtours-gen8ou-999002", "players": ["PlayerA", "PlayerB"], "uploadtime": 1780000500}
+        ]
+        logs = {
+            "smogtours-gen8ou-999002": _make_parsed_replay(
+                "smogtours-gen8ou-999002", "PlayerA", "PlayerB", "PlayerA", uploadtime=1780000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Thread title specifies Round 2 (Losers Only), but post prose mentions Round 1
+        post = {
+            "post_id": "post-losers",
+            "thread_id": "thread-losers",
+            "thread_title": "SS OU Summer Seasonal #4: Round 2 (Losers Only) (REPLAYS REQUIRED)",
+            "author": "TD",
+            "text_raw": "Welcome to the losers bracket! Round 1 was full of upsets.\n\nPairings:\nPlayerA vs PlayerB",
+            "date": 1780000000,
+            "round_label": "Round 1",  # previously extracted from prose
+            "post_url": "https://www.smogon.com/forums/posts/losers/",
+        }
+        threads_map = {
+            "thread-losers": {
+                "thread_id": "thread-losers",
+                "title": "SS OU Summer Seasonal #4: Round 2 (Losers Only) (REPLAYS REQUIRED)",
+                "url": "https://www.smogon.com/forums/threads/thread-losers/",
+                "last_post_date": 1780001000,
+            }
+        }
+
+        classifier.label_pairing_matches([post], threads_map=threads_map)
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "pairing")
+        self.assertEqual(m["round_label"], "Round 2 (Losers Only)")
+        self.assertNotEqual(m["round_label"], "Round 1")
+
+    def test_round_label_fallback_to_post_prose_when_title_has_none(self):
+        """Falls back to post prose round label when thread title does not specify a round."""
+        classifier = MatchClassifier(target_player="PlayerA")
+        search_replays = [
+            {"id": "smogtours-gen8ou-999003", "players": ["PlayerA", "PlayerB"], "uploadtime": 1780000500}
+        ]
+        logs = {
+            "smogtours-gen8ou-999003": _make_parsed_replay(
+                "smogtours-gen8ou-999003", "PlayerA", "PlayerB", "PlayerA", uploadtime=1780000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Thread title has no round info, but post prose has Round 3
+        post = {
+            "post_id": "post-fallback",
+            "thread_id": "thread-general",
+            "thread_title": "SS OU Invitational Tournament Main Thread",
+            "author": "TD",
+            "text_raw": "Round 3 pairings are now live:\nPlayerA vs PlayerB",
+            "date": 1780000000,
+            "round_label": None,
+            "post_url": "https://www.smogon.com/forums/posts/fallback/",
+        }
+        threads_map = {
+            "thread-general": {
+                "thread_id": "thread-general",
+                "title": "SS OU Invitational Tournament Main Thread",
+                "url": "https://www.smogon.com/forums/threads/thread-general/",
+                "last_post_date": 1780001000,
+            }
+        }
+
+        classifier.label_pairing_matches([post], threads_map=threads_map)
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "pairing")
+        self.assertEqual(m["round_label"], "Round 3")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ from crawler import (
     is_pow_challenge,
     extract_pow_challenge,
     extract_round_label,
+    extract_text_raw,
     extract_replay_links,
     extract_threads_from_subforum,
     extract_posts_from_thread,
@@ -218,6 +219,36 @@ class TestHTMLParsing(unittest.TestCase):
         self.assertEqual(extract_round_label("Official Smogon Tournament - Quarterfinals"), "Quarterfinals")
         self.assertEqual(extract_round_label("SPL XIII - Week 4 (replays)"), "Week 4")
         self.assertEqual(extract_round_label("Random chatter"), None)
+
+    def test_extract_round_labels_losers_only(self):
+        self.assertEqual(
+            extract_round_label("SS OU Summer Seasonal #4: Round 2 (Losers Only) (REPLAYS REQUIRED)"),
+            "Round 2 (Losers Only)",
+        )
+        self.assertEqual(
+            extract_round_label("ORAS OU Summer Seasonal #7: Round 11 (Losers Only)"),
+            "Round 11 (Losers Only)",
+        )
+        self.assertEqual(
+            extract_round_label("RBY Summer Seasonal #8: Round 9 (losers)"),
+            "Round 9 (Losers Only)",
+        )
+        self.assertEqual(
+            extract_round_label("Round 1 (Losers Only)"),
+            "Round 1 (Losers Only)",
+        )
+        self.assertEqual(
+            extract_round_label("Round 5"),
+            "Round 5",
+        )
+
+    def test_extract_text_raw_normalizes_whitespace(self):
+        html = "<div><p>PlayerA&nbsp;vs&nbsp;PlayerB</p><br><span>PlayerC vs PlayerD</span></div>"
+        raw = extract_text_raw(html)
+        self.assertIn("PlayerA vs PlayerB", raw)
+        self.assertIn("PlayerC vs PlayerD", raw)
+        self.assertNotIn(" ", raw)
+        self.assertNotIn(" ", raw)
 
     def test_parse_since_timestamp(self):
         ts = parse_since_timestamp("2026-01-01")
