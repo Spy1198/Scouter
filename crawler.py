@@ -812,13 +812,11 @@ class SmogonCrawler:
                 break
 
             # Stop when every thread on a listing page has a last-post date older than --since
+            dated_threads = [th for th in threads if th.get("last_post_date")]
             if (
                 since_timestamp
-                and threads
-                and all(
-                    th.get("last_post_date") and th["last_post_date"] < since_timestamp
-                    for th in threads
-                )
+                and dated_threads
+                and all(th["last_post_date"] < since_timestamp for th in dated_threads)
             ):
                 logger.info(
                     "All threads on listing page are older than since cutoff; stopping subforum pagination."

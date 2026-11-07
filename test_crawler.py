@@ -548,6 +548,64 @@ class TestCrawlerWorkflows(unittest.TestCase):
 
     @patch("crawler.time.sleep")
     @patch("crawler.requests.Session.get")
+    def test_subforum_pagination_pinned_threads_with_zero_date_do_not_stop_pagination(
+        self, mock_get, mock_sleep
+    ):
+        pages = {
+            "https://www.smogon.com/forums/forums/tournament.475/": make_subforum_page_html(
+                [
+                    ("pin1", "Ruins of Alph 2026 Tournament Schedule", 0),
+                    ("pin2", "Old Gens Tournaments Records and Hall of Fame", 0),
+                    ("101", "ORAS OU Last Chance #2: Round 3", 2000),
+                ],
+                next_url="/forums/forums/tournament.475/page-2",
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-2": make_subforum_page_html(
+                [
+                    ("pin3", "Pinned Resource Thread", 0),
+                    ("102", "Tournament R2 (Old)", 1000),
+                ],
+                next_url="/forums/forums/tournament.475/page-3",
+            ),
+            "https://www.smogon.com/forums/forums/tournament.475/page-3": make_subforum_page_html(
+                [("103", "Tournament R3 (Old)", 800)],
+                next_url=None,
+            ),
+        }
+        thread_html = load_fixture("thread_page.html")
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url in pages:
+                resp.text = pages[url]
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/", since_timestamp=1500)
+
+        # Page 1 has 2 pinned threads with date 0 and a newer dated thread (2000 >= 1500)
+        # It must NOT stop pagination; page 2 must be requested
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/forums/tournament.475/page-2", requested_urls)
+        # Page 2 has all dated threads older than since (1000 < 1500); it stops pagination
+        self.assertNotIn("https://www.smogon.com/forums/forums/tournament.475/page-3", requested_urls)
+
+        # Pinned threads with date 0 are not skipped by since filter
+        self.assertEqual(stats["threads_skipped_since"], 1)  # Thread 102
+        self.assertEqual(stats["threads_crawled"], 4)  # pin1, pin2, 101, pin3
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
     def test_subforum_pagination_cached_listing_pages_cost_zero_requests(self, mock_get, mock_sleep):
         p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
         p2_url = "https://www.smogon.com/forums/forums/tournament.475/page-2"
