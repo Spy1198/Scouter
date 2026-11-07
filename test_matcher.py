@@ -16,6 +16,7 @@ from matcher import (
     to_id,
     extract_replay_id,
     strip_clan_tag,
+    strip_tier_prefix,
     extract_declared_alts,
     extract_matchup_players,
     extract_pairings_from_text,
@@ -1554,6 +1555,182 @@ class TestPairingBasedLabelling(unittest.TestCase):
         self.assertEqual(len(confirmed), 2)
         self.assertEqual(confirmed["gen9ou-111"]["why_not_labelled"], "ladder game (not a tournament replay)")
         self.assertEqual(confirmed["smogtours-gen9ou-222"]["why_not_labelled"], "no thread covers this replay date")
+
+    def test_round_label_fallback_from_fitting_round_bearing_thread(self):
+        """When chosen pairing post's thread has no round label, take round from a fitting round-bearing thread while preserving post_url."""
+        search_replays = [
+            {"id": "smogtours-gen8ou-969521", "players": ["sapling", "hiharuduc"], "uploadtime": 1775000000}
+        ]
+        logs = {
+            "smogtours-gen8ou-969521": _make_parsed_replay(
+                "smogtours-gen8ou-969521", "sapling", "hiharuduc", "sapling", uploadtime=1775000000, formatid="gen8ou"
+            )
+        }
+        replays_post = {
+            "post_id": "11115000",
+            "post_url": "https://www.smogon.com/forums/posts/11115000/",
+            "thread_id": "t-replays",
+            "thread_title": "NPL 2026 - Replays",
+            "date": 1775000000,
+            "content": "sapling vs hiharuduc\nhttps://replay.pokemonshowdown.com/smogtours-gen8ou-969521",
+            "replay_links": ["https://replay.pokemonshowdown.com/smogtours-gen8ou-969521"],
+        }
+        woche_post = {
+            "post_id": "11115058",
+            "post_url": "https://www.smogon.com/forums/posts/11115058/",
+            "thread_id": "t-woche2",
+            "thread_title": "NPL 2026 - Woche 2",
+            "date": 1775000000,
+            "content": "sapling vs hiharuduc",
+        }
+        result = resolve_player_matches(
+            target_player="sapling",
+            search_replays=search_replays,
+            forum_posts=[replays_post, woche_post],
+            log_provider=logs,
+        )
+        confirmed = result["confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["round_label"], "Woche 2")
+        self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/11115000/")
+        self.assertEqual(m["thread_title"], "NPL 2026 - Replays")
+        self.assertIsNone(m["why_not_labelled"])
+
+    def test_two_fitting_round_bearing_threads_stays_unlabelled(self):
+        """When multiple round-bearing threads cover the replay date, leave unlabelled as ambiguous."""
+        search_replays = [
+            {"id": "smogtours-gen8ou-969522", "players": ["sapling", "hiharuduc"], "uploadtime": 1775000000}
+        ]
+        logs = {
+            "smogtours-gen8ou-969522": _make_parsed_replay(
+                "smogtours-gen8ou-969522", "sapling", "hiharuduc", "sapling", uploadtime=1775000000, formatid="gen8ou"
+            )
+        }
+        replays_post = {
+            "post_id": "11115001",
+            "post_url": "https://www.smogon.com/forums/posts/11115001/",
+            "thread_id": "t-replays",
+            "thread_title": "NPL 2026 - Replays",
+            "date": 1775000000,
+            "content": "sapling vs hiharuduc\nhttps://replay.pokemonshowdown.com/smogtours-gen8ou-969522",
+            "replay_links": ["https://replay.pokemonshowdown.com/smogtours-gen8ou-969522"],
+        }
+        woche1_post = {
+            "post_id": "11115010",
+            "post_url": "https://www.smogon.com/forums/posts/11115010/",
+            "thread_id": "t-woche1",
+            "thread_title": "NPL 2026 - Woche 1",
+            "date": 1775000000,
+            "content": "sapling vs hiharuduc",
+        }
+        woche2_post = {
+            "post_id": "11115058",
+            "post_url": "https://www.smogon.com/forums/posts/11115058/",
+            "thread_id": "t-woche2",
+            "thread_title": "NPL 2026 - Woche 2",
+            "date": 1775000000,
+            "content": "sapling vs hiharuduc",
+        }
+        result = resolve_player_matches(
+            target_player="sapling",
+            search_replays=search_replays,
+            forum_posts=[replays_post, woche1_post, woche2_post],
+            log_provider=logs,
+        )
+        confirmed = result["confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertIsNone(m["round_label"])
+        self.assertEqual(m["why_not_labelled"], "pairing matches more than one thread")
+
+    def test_round_bearing_thread_outside_date_window_ignored(self):
+        """A round-bearing thread whose date window does not cover the replay date is ignored."""
+        search_replays = [
+            {"id": "smogtours-gen8ou-969523", "players": ["sapling", "hiharuduc"], "uploadtime": 1775000000}
+        ]
+        logs = {
+            "smogtours-gen8ou-969523": _make_parsed_replay(
+                "smogtours-gen8ou-969523", "sapling", "hiharuduc", "sapling", uploadtime=1775000000, formatid="gen8ou"
+            )
+        }
+        replays_post = {
+            "post_id": "11115002",
+            "post_url": "https://www.smogon.com/forums/posts/11115002/",
+            "thread_id": "t-replays",
+            "thread_title": "NPL 2026 - Replays",
+            "date": 1775000000,
+            "content": "sapling vs hiharuduc\nhttps://replay.pokemonshowdown.com/smogtours-gen8ou-969523",
+            "replay_links": ["https://replay.pokemonshowdown.com/smogtours-gen8ou-969523"],
+        }
+        woche_old_post = {
+            "post_id": "11115020",
+            "post_url": "https://www.smogon.com/forums/posts/11115020/",
+            "thread_id": "t-woche-old",
+            "thread_title": "NPL 2026 - Woche 1",
+            "date": 1770000000,
+            "content": "sapling vs hiharuduc",
+        }
+        result = resolve_player_matches(
+            target_player="sapling",
+            search_replays=search_replays,
+            forum_posts=[replays_post, woche_old_post],
+            log_provider=logs,
+        )
+        confirmed = result["confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertIsNone(m["round_label"])
+        self.assertEqual(m["why_not_labelled"], "thread has no round label")
+
+    def test_round_label_fallback_with_tier_prefix_pairing_line(self):
+        """When pairing line contains a tier prefix like 'SS OU: sapling  vs Hiharuduc', fallback round is assigned."""
+        search_replays = [
+            {"id": "smogtours-gen8ou-969521", "players": ["sapling", "Hiharuduc"], "uploadtime": 1775000000}
+        ]
+        logs = {
+            "smogtours-gen8ou-969521": _make_parsed_replay(
+                "smogtours-gen8ou-969521", "sapling", "Hiharuduc", "sapling", uploadtime=1775000000, formatid="gen8ou"
+            )
+        }
+        replays_post = {
+            "post_id": "11115000",
+            "post_url": "https://www.smogon.com/forums/posts/11115000/",
+            "thread_id": "t-replays",
+            "thread_title": "NPL 2026 - Replays",
+            "date": 1775000000,
+            "content": "sapling vs Hiharuduc\nhttps://replay.pokemonshowdown.com/smogtours-gen8ou-969521",
+            "replay_links": ["https://replay.pokemonshowdown.com/smogtours-gen8ou-969521"],
+        }
+        woche_post = {
+            "post_id": "11115058",
+            "post_url": "https://www.smogon.com/forums/posts/11115058/",
+            "thread_id": "t-woche2",
+            "thread_title": "NPL 2026 - Woche 2",
+            "date": 1775000000,
+            "content": "SS OU: sapling  vs Hiharuduc",
+        }
+        result = resolve_player_matches(
+            target_player="sapling",
+            search_replays=search_replays,
+            forum_posts=[replays_post, woche_post],
+            log_provider=logs,
+        )
+        confirmed = result["confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["round_label"], "Woche 2")
+        self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/11115000/")
+        self.assertIsNone(m["why_not_labelled"])
+
+    def test_strip_tier_prefix_preserves_player_name(self):
+        """Prefix like 'Squirtle: mormor' returns 'mormor' without mangling into an unintended name."""
+        self.assertEqual(strip_tier_prefix("Squirtle: mormor"), "mormor")
+        self.assertEqual(strip_clan_tag("Squirtle: mormor"), "mormor")
+        self.assertEqual(strip_tier_prefix("SS OU: sapling"), "sapling")
+        self.assertEqual(strip_clan_tag("SS OU: sapling"), "sapling")
+        self.assertEqual(strip_tier_prefix("Subahuga vupafi"), "Subahuga vupafi")
+        self.assertEqual(strip_clan_tag("Subahuga vupafi"), "Subahuga vupafi")
 
 
 class TestFormatFiltering(unittest.TestCase):

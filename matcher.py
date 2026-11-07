@@ -74,13 +74,21 @@ def extract_format_from_replay_id(replay_id: str) -> Optional[str]:
     return None
 
 
-def strip_clan_tag(name: str) -> str:
-    """Strips bracketed clan/team tags like '[AF] Name', '(Clan) Name', or 'Name [TAG]'."""
+def strip_tier_prefix(name: str) -> str:
+    """Strips a leading tier/format prefix of 1-3 words ending in a colon, e.g. 'SS OU:'."""
     if not name:
         return ""
-    cleaned = re.sub(r"^[\[\(][^\]\)]+[\]\)]\s*", "", name.strip())
+    return re.sub(r"^[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+){0,2}\s*:\s*", "", name.strip()).strip()
+
+
+def strip_clan_tag(name: str) -> str:
+    """Strips bracketed clan/team tags like '[AF] Name', '(Clan) Name', or 'Name [TAG]', as well as tier prefixes."""
+    if not name:
+        return ""
+    cleaned = strip_tier_prefix(name)
+    cleaned = re.sub(r"^[\[\(][^\]\)]+[\]\)]\s*", "", cleaned)
     cleaned = re.sub(r"\s*(?:\[[^\]]{2,6}\]|\([^)]{2,6}\))$", "", cleaned)
-    return cleaned.strip()
+    return strip_tier_prefix(cleaned)
 
 
 def extract_declared_alts(text: str) -> List[Tuple[str, str]]:
@@ -976,8 +984,8 @@ class MatchClassifier:
 
         # Iterate over ALREADY CONFIRMED matches only
         for rid, record in self.confirmed_matches.items():
-            # Replay-link matches stay "replay" and keep existing labels
-            if record.link_type == "replay":
+            # Matches with an existing round label keep it; replay-link matches with round label stay "replay"
+            if record.round_label:
                 continue
 
             # Non-smogtours replays are ladder games
@@ -1004,13 +1012,11 @@ class MatchClassifier:
                         if t_first <= replay_ts <= t_last + grace_period:
                             fitting_thread_ids.append(tid)
 
-            # If more than one thread still fits, keep unlabelled with ambiguity
-            if len(fitting_thread_ids) > 1:
-                record.why_not_labelled = "pairing matches more than one thread"
-                continue
-
             # If no thread fits the date window
             if not fitting_thread_ids:
+                if record.link_type == "replay":
+                    record.why_not_labelled = "thread has no round label"
+                    continue
                 has_covering_thread = False
                 if replay_ts is not None:
                     stored_thread_ids = set(thread_posts_by_id.keys()) | set(threads_map.keys())
@@ -1026,35 +1032,67 @@ class MatchClassifier:
                     record.why_not_labelled = "no pairing post found for these two players"
                 continue
 
-            tid = fitting_thread_ids[0]
-            pairing_post = next((occ["post"] for occ in occurrences if occ["thread_id"] == tid), occurrences[0]["post"])
-            thread_title, round_label = get_thread_metadata(tid, pairing_post)
+            # Separate fitting threads into round-bearing vs no-round threads
+            round_bearing_threads = []
+            noround_threads = []
+            for tid in fitting_thread_ids:
+                posts_for_tid = [occ["post"] for occ in occurrences if occ.get("thread_id") == tid]
+                post = next((p for p in posts_for_tid if p.get("round_label")), posts_for_tid[0] if posts_for_tid else occurrences[0]["post"])
+                title, r_label = get_thread_metadata(tid, post)
+                if r_label:
+                    round_bearing_threads.append((tid, post, title, r_label))
+                else:
+                    noround_threads.append((tid, post, title))
 
-            # Rule: If the thread has no round label, do not label it
-            if not round_label:
+            # If more than one round-bearing thread fits, keep unlabelled with ambiguity
+            if len(round_bearing_threads) > 1:
+                record.why_not_labelled = "pairing matches more than one thread"
+                continue
+
+            # If no round-bearing thread fits
+            if len(round_bearing_threads) == 0:
                 record.why_not_labelled = "thread has no round label"
                 continue
 
-            # All rules satisfied: label the game
-            post_url = pairing_post.get("post_url")
-            if not post_url and pairing_post.get("post_id"):
-                pnum = re.sub(r"[^\d]", "", str(pairing_post.get("post_id")))
-                if pnum:
-                    post_url = f"https://www.smogon.com/forums/posts/{pnum}/"
+            # Exactly one round-bearing thread fits
+            r_tid, r_post, r_title, r_label = round_bearing_threads[0]
 
-            record.round_label = round_label
-            record.thread_title = thread_title
-            record.thread_id = tid
-            record.post_id = pairing_post.get("post_id")
+            # Keep the linked post for post_url unless changing it is justified
+            if record.post_url:
+                post_url = record.post_url
+                chosen_post = None
+                chosen_tid = record.thread_id
+                chosen_title = record.thread_title
+            elif noround_threads:
+                chosen_tid, chosen_post, chosen_title = noround_threads[0]
+                post_url = chosen_post.get("post_url")
+                if not post_url and chosen_post.get("post_id"):
+                    pnum = re.sub(r"[^\d]", "", str(chosen_post.get("post_id")))
+                    if pnum:
+                        post_url = f"https://www.smogon.com/forums/posts/{pnum}/"
+            else:
+                chosen_tid, chosen_post, chosen_title = r_tid, r_post, r_title
+                post_url = chosen_post.get("post_url")
+                if not post_url and chosen_post.get("post_id"):
+                    pnum = re.sub(r"[^\d]", "", str(chosen_post.get("post_id")))
+                    if pnum:
+                        post_url = f"https://www.smogon.com/forums/posts/{pnum}/"
+
+            record.round_label = r_label
+            record.thread_title = chosen_title or r_title
+            record.thread_id = chosen_tid or r_tid
+            if chosen_post and chosen_post.get("post_id"):
+                record.post_id = chosen_post.get("post_id")
             record.post_url = post_url
-            record.link_type = "pairing"
+            if record.link_type != "replay":
+                record.link_type = "pairing"
             record.why_not_labelled = None
 
-            pairing_desc = f"linked via tournament pairing in '{thread_title}' ({round_label})" if thread_title else f"linked via tournament pairing ({round_label})"
+            pairing_desc = f"linked via tournament pairing in '{r_title}' ({r_label})" if r_title else f"linked via tournament pairing ({r_label})"
             if record.why_it_counts:
                 record.why_it_counts = f"{record.why_it_counts}; {pairing_desc}"
             else:
-                record.why_it_counts = f"Linked via tournament pairing in '{thread_title}' ({round_label})"
+                record.why_it_counts = f"Linked via tournament pairing in '{r_title}' ({r_label})"
 
     def get_confirmed_matches(self) -> List[Dict[str, Any]]:
         """Return list of confirmed match dictionaries."""
