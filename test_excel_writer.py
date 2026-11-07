@@ -400,6 +400,69 @@ class TestExcelWriter(unittest.TestCase):
         self.assertTrue(base.startswith("Red_gen1ou_"))
         self.assertTrue(base.endswith(".xlsx"))
 
+    @patch("excel_writer.get_sprite_path")
+    def test_different_formatids_in_replay_summary_and_unconfirmed(self, mock_sprite_path):
+        """Verifies Format column in Replay Summary and Unconfirmed uses each game's own formatid."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "replay_id": "gen7ou-game1",
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-05-01",
+                    "uploadtime": 1000,
+                    "formatid": "gen7ou",
+                },
+                {
+                    "replay_id": "gen8ou-game2",
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "LOSS",
+                    "date": "2026-05-02",
+                    "uploadtime": 2000,
+                    "formatid": "gen8ou",
+                },
+            ],
+            "unconfirmed": [
+                {
+                    "replay_id": "gen7ou-unconf1",
+                    "date": "2026-05-01",
+                    "formatid": "gen7ou",
+                    "players": ["Dave", "Eve"],
+                    "why_not_counted": "Neither player matches target player or known alts",
+                },
+                {
+                    "replay_id": "gen8ou-unconf2",
+                    "date": "2026-05-02",
+                    "formatid": "gen8ou",
+                    "players": ["Frank", "Grace"],
+                    "why_not_counted": "Neither player matches target player or known alts",
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+
+        # 1. Replay Summary sheet: sorted newest first (gen8ou at uploadtime 2000, gen7ou at 1000)
+        ws_summary = wb["Replay Summary"]
+        self.assertEqual(ws_summary.cell(row=2, column=3).value, "gen8ou")
+        self.assertEqual(ws_summary.cell(row=3, column=3).value, "gen7ou")
+
+        # 2. Unconfirmed sheet: in order (gen7ou, then gen8ou)
+        ws_unconf = wb["Unconfirmed"]
+        self.assertEqual(ws_unconf.cell(row=2, column=3).value, "gen7ou")
+        self.assertEqual(ws_unconf.cell(row=3, column=3).value, "gen8ou")
+
+        # File name still uses results["format"]
+        base = os.path.basename(out_path)
+        self.assertTrue(base.startswith("Alice_gen9ou_"))
+
 
 if __name__ == "__main__":
     unittest.main()

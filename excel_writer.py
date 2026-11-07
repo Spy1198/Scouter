@@ -349,7 +349,7 @@ def build_unconfirmed(ws, results: dict) -> None:
         c2.alignment = CENTER_ALIGN
 
         # Col 3: Format
-        fmt_val = u.get("formatid") or u.get("format") or results.get("format", "")
+        fmt_val = u.get("formatid") or results.get("format", "")
         c3 = ws.cell(row=idx, column=3, value=fmt_val)
         c3.font = REGULAR_FONT
         c3.alignment = CENTER_ALIGN
