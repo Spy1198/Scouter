@@ -517,6 +517,7 @@ class SmogonCrawler:
         consecutive_limit_stop: int = MAX_CONSECUTIVE_RATE_LIMITS,
         session: requests.Session | None = None,
         target_format: str | None = None,
+        no_format_filter: bool = False,
     ):
         self.db = db or ScoutingDB(db_path)
         self.user_agent = user_agent
@@ -526,6 +527,8 @@ class SmogonCrawler:
         self.dry_run = dry_run
         self.consecutive_limit_stop = consecutive_limit_stop
         self.target_format = target_format
+        self.no_format_filter = no_format_filter
+        self._in_crawl = False
 
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": self.user_agent})
@@ -721,6 +724,7 @@ class SmogonCrawler:
         since_timestamp: int = 0,
         target_format: str | None = None,
         format_tier: str | None = None,
+        no_format_filter: bool = False,
     ) -> dict:
         """
         Crawls a tournament subforum:
@@ -733,6 +737,9 @@ class SmogonCrawler:
           or when every thread on a listing page has a last-post date older than --since.
         """
         effective_format = target_format or format_tier or self.target_format
+        effective_no_format = no_format_filter or getattr(self, "no_format_filter", False)
+        if effective_no_format and not getattr(self, "_in_crawl", False):
+            logger.info("format filter disabled for forum crawl")
         full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
         stats = {
             "subforum": full_subforum_url,
@@ -773,10 +780,11 @@ class SmogonCrawler:
                 last_post_date = th["last_post_date"]
 
                 # Optional format filter by thread title
-                if not matches_format_filter(title, effective_format):
-                    stats["threads_skipped_format"] += 1
-                    logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match format '{effective_format}'")
-                    continue
+                if not effective_no_format:
+                    if not matches_format_filter(title, effective_format):
+                        stats["threads_skipped_format"] += 1
+                        logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match format '{effective_format}'")
+                        continue
 
                 # Filter by "since" date
                 if since_timestamp and last_post_date and last_post_date < since_timestamp:
@@ -839,6 +847,7 @@ class SmogonCrawler:
         since_timestamp: int = 0,
         target_format: str | None = None,
         format_tier: str | None = None,
+        no_format_filter: bool = False,
     ) -> dict:
         """
         Main entry point for crawling a list of tournament subforums.
@@ -848,6 +857,10 @@ class SmogonCrawler:
         self.load_robots_txt()
 
         effective_format = target_format or format_tier or self.target_format
+        effective_no_format = no_format_filter or getattr(self, "no_format_filter", False)
+        if effective_no_format:
+            logger.info("format filter disabled for forum crawl")
+            self._in_crawl = True
 
         overall_stats = {
             "requests_made": 0,
@@ -860,22 +873,26 @@ class SmogonCrawler:
             "subforum_details": [],
         }
 
-        for subforum in subforums:
-            subforum_stats = self.crawl_subforum(
-                subforum,
-                since_timestamp=since_timestamp,
-                target_format=effective_format,
-            )
-            overall_stats["threads_found"] += subforum_stats["threads_found"]
-            overall_stats["threads_crawled"] += subforum_stats["threads_crawled"]
-            overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
-            overall_stats["threads_skipped_format"] += subforum_stats.get("threads_skipped_format", 0)
-            overall_stats["posts_saved"] += subforum_stats["posts_saved"]
-            overall_stats["subforum_details"].append(subforum_stats)
+        try:
+            for subforum in subforums:
+                subforum_stats = self.crawl_subforum(
+                    subforum,
+                    since_timestamp=since_timestamp,
+                    target_format=effective_format,
+                    no_format_filter=effective_no_format,
+                )
+                overall_stats["threads_found"] += subforum_stats["threads_found"]
+                overall_stats["threads_crawled"] += subforum_stats["threads_crawled"]
+                overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
+                overall_stats["threads_skipped_format"] += subforum_stats.get("threads_skipped_format", 0)
+                overall_stats["posts_saved"] += subforum_stats["posts_saved"]
+                overall_stats["subforum_details"].append(subforum_stats)
 
-            if self.max_requests is not None and self.request_count >= self.max_requests:
-                logger.info("Reached --max-requests limit. Stopping subforum crawl.")
-                break
+                if self.max_requests is not None and self.request_count >= self.max_requests:
+                    logger.info("Reached --max-requests limit. Stopping subforum crawl.")
+                    break
+        finally:
+            self._in_crawl = False
 
         overall_stats["requests_made"] = self.request_count
         return overall_stats

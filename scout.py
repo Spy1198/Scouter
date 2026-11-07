@@ -10,6 +10,9 @@ Usage:
 
     # Full pipeline run with approved tournament crawl
     python scout.py --player Alice --format gen9ou --since 2026-01-01 --subforums 463 --crawl-approved --output alice.json
+
+    # Crawl tournament subforums without filtering thread titles by format
+    python scout.py --player Alice --format gen9ou --subforums 463 --crawl-approved --no-format-filter
 """
 
 import sys
@@ -65,6 +68,11 @@ def parse_args():
         "--crawl-approved",
         action="store_true",
         help="Explicitly approve crawling the specified Smogon tournament subforums",
+    )
+    parser.add_argument(
+        "--no-format-filter",
+        action="store_true",
+        help="Disable format title filter during forum crawl so all threads are eligible",
     )
     parser.add_argument(
         "--dry-run",
@@ -250,6 +258,7 @@ def main():
         crawl_approved=crawl_approved,
         db=db,
         max_requests=args.max_requests,
+        no_format_filter=args.no_format_filter,
     )
     print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
 
@@ -265,6 +274,7 @@ def main():
         delay=args.delay,
         max_requests=args.max_requests,
         auto_confirm=args.yes,
+        no_format_filter=args.no_format_filter,
     )
 
     # Print summary at the end

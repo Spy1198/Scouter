@@ -93,6 +93,7 @@ def estimate_pipeline_requests(
     crawl_approved: bool = False,
     db: Optional[ScoutingDB] = None,
     max_requests: Optional[int] = None,
+    no_format_filter: bool = False,
 ) -> Dict[str, Any]:
     """Estimates the number of HTTP requests the pipeline would make.
 
@@ -109,10 +110,16 @@ def estimate_pipeline_requests(
     # Forum requests: only if approved and subforums specified
     est_forum_requests = 0
     if crawl_approved and subforums:
-        crawler = SmogonCrawler(db=db, dry_run=True, max_requests=max_requests)
+        if no_format_filter:
+            crawler = SmogonCrawler(db=db, dry_run=True, max_requests=max_requests, no_format_filter=no_format_filter)
+        else:
+            crawler = SmogonCrawler(db=db, dry_run=True, max_requests=max_requests)
         crawler.target_format = format_tier
         crawler.robots_checker.loaded = True
-        crawler.crawl(subforums, since_timestamp=since_timestamp)
+        if no_format_filter:
+            crawler.crawl(subforums, since_timestamp=since_timestamp, no_format_filter=no_format_filter)
+        else:
+            crawler.crawl(subforums, since_timestamp=since_timestamp)
         est_forum_requests = crawler.dry_run_request_count
 
     # Replay log requests: estimate replay logs missing from cache
@@ -147,6 +154,7 @@ def run_pipeline(
     crawler: Optional[SmogonCrawler] = None,
     max_requests: Optional[int] = None,
     auto_confirm: bool = False,
+    no_format_filter: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -182,11 +190,17 @@ def run_pipeline(
     if subforums and crawl_approved:
         logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
         if crawler is None:
-            crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run, max_requests=max_requests)
+            if no_format_filter:
+                crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run, max_requests=max_requests, no_format_filter=no_format_filter)
+            else:
+                crawler = SmogonCrawler(db=db, delay=delay, dry_run=dry_run, max_requests=max_requests)
         if getattr(crawler, "target_format", None) is None:
             crawler.target_format = format_tier
 
-        crawl_results = crawler.crawl(subforums, since_timestamp=since_timestamp)
+        if no_format_filter:
+            crawl_results = crawler.crawl(subforums, since_timestamp=since_timestamp, no_format_filter=no_format_filter)
+        else:
+            crawl_results = crawler.crawl(subforums, since_timestamp=since_timestamp)
         threads_map = crawl_results.get("threads", {})
 
         # Load posts matching player or known alts from DB or crawl

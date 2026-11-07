@@ -28,6 +28,7 @@ from crawler import (
 )
 from db import ScoutingDB
 from config import USER_AGENT
+from pipeline import run_pipeline
 
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures")
 TEST_DB_PATH = "test_crawler_scout.db"
@@ -882,6 +883,83 @@ class TestCrawlerWorkflows(unittest.TestCase):
         self.assertEqual(stats["threads_crawled"], 1)
         self.assertEqual(stats["threads_skipped_format"], 0)
         self.assertTrue(any("no title patterns for unknown_format, crawling all threads" in msg for msg in cm.output))
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_no_format_filter_crawls_skipped_thread(self, mock_get, mock_sleep):
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page_html = make_subforum_page_html(
+            [
+                ("701", "OU Stour Tour - Round 2", 2000),
+            ],
+            next_url=None,
+        )
+        thread_html = load_fixture("thread_page.html")
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url == subforum_url:
+                resp.text = page_html
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        # 1. By default: thread titled "OU Stour Tour - Round 2" is skipped
+        crawler_default = SmogonCrawler(db=self.db, delay=0.0)
+        crawler_default.robots_checker.loaded = True
+        stats_default = crawler_default.crawl_subforum(
+            "/forums/forums/tournament.475/", target_format="gen9ou"
+        )
+        self.assertEqual(stats_default["threads_skipped_format"], 1)
+        self.assertEqual(stats_default["threads_crawled"], 0)
+        self.assertNotIn("https://www.smogon.com/forums/threads/701/", requested_urls)
+
+        # 2. When flag is on (no_format_filter=True): thread is crawled and INFO line is logged
+        requested_urls.clear()
+        crawler_flag = SmogonCrawler(db=self.db, delay=0.0)
+        crawler_flag.robots_checker.loaded = True
+        with self.assertLogs("scout.crawler", level="INFO") as cm:
+            stats_flag = crawler_flag.crawl_subforum(
+                "/forums/forums/tournament.475/", target_format="gen9ou", no_format_filter=True
+            )
+        self.assertEqual(stats_flag["threads_skipped_format"], 0)
+        self.assertEqual(stats_flag["threads_crawled"], 1)
+        self.assertIn("https://www.smogon.com/forums/threads/701/", requested_urls)
+        self.assertTrue(any("format filter disabled for forum crawl" in msg for msg in cm.output))
+
+    @patch("pipeline.fetch_replay_search", return_value=[])
+    def test_pipeline_no_format_filter_reaches_crawl_subforum(self, mock_search):
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.load_robots_txt = MagicMock(return_value=True)
+        with patch.object(
+            crawler,
+            "crawl_subforum",
+            return_value={
+                "threads_found": 0,
+                "threads_crawled": 0,
+                "threads_skipped_unchanged": 0,
+                "threads_skipped_format": 0,
+                "posts_saved": 0,
+            },
+        ) as mock_crawl_subforum:
+            run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                subforums=["/forums/forums/tournament.475/"],
+                crawl_approved=True,
+                crawler=crawler,
+                no_format_filter=True,
+                db=self.db,
+            )
+            mock_crawl_subforum.assert_called_once()
+            _, kwargs = mock_crawl_subforum.call_args
+            self.assertTrue(kwargs.get("no_format_filter"))
 
 
 if __name__ == "__main__":
