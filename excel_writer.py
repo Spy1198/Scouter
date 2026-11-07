@@ -3,6 +3,7 @@ Excel workbook generator for Pokémon Showdown / Smogon tournament scouting repo
 Generates styled .xlsx workbooks with embedded Pokémon sprites.
 """
 
+import itertools
 import logging
 import os
 import re
@@ -738,6 +739,355 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
         start_row += 11
 
 
+def build_usage_stats(ws, results: dict, side: str = "target_team") -> None:
+    """Sheet 7 & 8: Player Usage Stats and Opponent Usage Stats (Brought Against <player>)."""
+    player = str(results.get("target_player") or "").strip()
+    col2_header = "Pokemon"
+    if side == "opponent_team":
+        col2_header = f"Brought Against {player}" if player else "Brought Against <player>"
+
+    # Table 1: Left Table headers (Cols 1..9)
+    ws.cell(row=1, column=1, value="Sprite")
+    ws.cell(row=1, column=2, value=col2_header)
+    ws.cell(row=1, column=3, value="Games On Team")
+    ws.cell(row=1, column=4, value="Usage %")
+    ws.cell(row=1, column=5, value="Times Brought")
+    ws.cell(row=1, column=6, value="Brought %")
+    ws.cell(row=1, column=7, value="Wins")
+    ws.cell(row=1, column=8, value="Losses")
+    ws.cell(row=1, column=9, value="Win %")
+    style_header_row(ws, 1, 1, 9)
+
+    # Table 2: Common Pairings headers (Cols 11..18)
+    ws.cell(row=1, column=11, value="Sprite")
+    ws.cell(row=1, column=12, value="Sprite")
+    ws.cell(row=1, column=13, value="Common Pairings")
+    ws.cell(row=1, column=14, value="Games Together")
+    ws.cell(row=1, column=15, value="Usage %")
+    ws.cell(row=1, column=16, value="Wins")
+    ws.cell(row=1, column=17, value="Losses")
+    ws.cell(row=1, column=18, value="Win %")
+    style_header_row(ws, 1, 11, 18)
+
+    # Table 3: Common Trios headers (Cols 20..28)
+    ws.cell(row=1, column=20, value="Sprite")
+    ws.cell(row=1, column=21, value="Sprite")
+    ws.cell(row=1, column=22, value="Sprite")
+    ws.cell(row=1, column=23, value="Common Trios")
+    ws.cell(row=1, column=24, value="Games Together")
+    ws.cell(row=1, column=25, value="Usage %")
+    ws.cell(row=1, column=26, value="Wins")
+    ws.cell(row=1, column=27, value="Losses")
+    ws.cell(row=1, column=28, value="Win %")
+    style_header_row(ws, 1, 20, 28)
+
+    # Set column widths
+    col_widths = {
+        1: 7.0,
+        2: 18.0,
+        3: 15.0,
+        4: 10.0,
+        5: 14.0,
+        6: 12.0,
+        7: 8.0,
+        8: 8.0,
+        9: 10.0,
+        10: 4.0,
+        11: 7.0,
+        12: 7.0,
+        13: 30.0,
+        14: 15.0,
+        15: 10.0,
+        16: 8.0,
+        17: 8.0,
+        18: 10.0,
+        19: 4.0,
+        20: 7.0,
+        21: 7.0,
+        22: 7.0,
+        23: 42.0,
+        24: 15.0,
+        25: 10.0,
+        26: 8.0,
+        27: 8.0,
+        28: 10.0,
+    }
+    for col_idx, width in col_widths.items():
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    confirmed = results.get("confirmed") or []
+    total_games = len(confirmed)
+
+    mon_stats: dict[str, dict[str, Any]] = {}
+    pair_stats: dict[tuple[str, str], dict[str, int]] = {}
+    trio_stats: dict[tuple[str, str, str], dict[str, int]] = {}
+
+    for m in confirmed:
+        if side == "opponent_team":
+            team = m.get("opponent_team") or m.get("p2_team") or []
+        else:
+            team = m.get("target_team") or m.get("p1_team") or []
+
+        res_raw = (m.get("result") or "").upper()
+        if side == "opponent_team":
+            is_win = (res_raw == "LOSS")
+            is_loss = (res_raw == "WIN")
+        else:
+            is_win = (res_raw == "WIN")
+            is_loss = (res_raw == "LOSS")
+
+        species_entries: dict[str, list[Any]] = {}
+        for entry in team:
+            sp = extract_species(entry)
+            if not sp:
+                continue
+            if sp not in species_entries:
+                species_entries[sp] = []
+            species_entries[sp].append(entry)
+
+        for sp, entries in species_entries.items():
+            if sp not in mon_stats:
+                mon_stats[sp] = {
+                    "games_on_team": 0,
+                    "times_brought": 0,
+                    "has_known_brought": False,
+                    "wins": 0,
+                    "losses": 0,
+                }
+            st = mon_stats[sp]
+            st["games_on_team"] += 1
+            if is_win:
+                st["wins"] += 1
+            elif is_loss:
+                st["losses"] += 1
+
+            brought_flags = [e.get("brought") for e in entries if isinstance(e, dict) and "brought" in e]
+            if any(b is True for b in brought_flags):
+                st["times_brought"] += 1
+                st["has_known_brought"] = True
+            elif any(b is False for b in brought_flags):
+                st["has_known_brought"] = True
+
+        unique_species = sorted(species_entries.keys())
+
+        for p in itertools.combinations(unique_species, 2):
+            if p not in pair_stats:
+                pair_stats[p] = {"games": 0, "wins": 0, "losses": 0}
+            pair_stats[p]["games"] += 1
+            if is_win:
+                pair_stats[p]["wins"] += 1
+            elif is_loss:
+                pair_stats[p]["losses"] += 1
+
+        for t in itertools.combinations(unique_species, 3):
+            if t not in trio_stats:
+                trio_stats[t] = {"games": 0, "wins": 0, "losses": 0}
+            trio_stats[t]["games"] += 1
+            if is_win:
+                trio_stats[t]["wins"] += 1
+            elif is_loss:
+                trio_stats[t]["losses"] += 1
+
+    left_rows = []
+    for sp, st in mon_stats.items():
+        got = st["games_on_team"]
+        usage_pct_str = f"{(got / total_games * 100):.1f}%" if total_games > 0 else "0.0%"
+        if st["has_known_brought"]:
+            tb_val = st["times_brought"]
+            bp_val = f"{(tb_val / got * 100):.1f}%" if got > 0 else "0.0%"
+        else:
+            tb_val = None
+            bp_val = None
+
+        w = st["wins"]
+        l = st["losses"]
+        decided = w + l
+        win_pct_str = f"{(w / decided * 100):.1f}%" if decided > 0 else "0.0%"
+
+        left_rows.append({
+            "species": sp,
+            "games_on_team": got,
+            "usage_pct_str": usage_pct_str,
+            "times_brought": tb_val,
+            "brought_pct_str": bp_val,
+            "wins": w,
+            "losses": l,
+            "win_pct_str": win_pct_str,
+        })
+    left_rows.sort(key=lambda x: (-x["games_on_team"], x["species"].lower()))
+
+    pair_rows = []
+    for p, st in pair_stats.items():
+        if st["games"] < 2:
+            continue
+        g = st["games"]
+        usage_pct_str = f"{(g / total_games * 100):.1f}%" if total_games > 0 else "0.0%"
+        w = st["wins"]
+        l = st["losses"]
+        decided = w + l
+        win_pct_str = f"{(w / decided * 100):.1f}%" if decided > 0 else "0.0%"
+        pair_rows.append({
+            "pair": p,
+            "name": f"{p[0]} / {p[1]}",
+            "games": g,
+            "usage_pct_str": usage_pct_str,
+            "wins": w,
+            "losses": l,
+            "win_pct_str": win_pct_str,
+        })
+    pair_rows.sort(key=lambda x: (-x["games"], x["name"].lower()))
+    pair_rows = pair_rows[:30]
+
+    trio_rows = []
+    for t, st in trio_stats.items():
+        if st["games"] < 2:
+            continue
+        g = st["games"]
+        usage_pct_str = f"{(g / total_games * 100):.1f}%" if total_games > 0 else "0.0%"
+        w = st["wins"]
+        l = st["losses"]
+        decided = w + l
+        win_pct_str = f"{(w / decided * 100):.1f}%" if decided > 0 else "0.0%"
+        trio_rows.append({
+            "trio": t,
+            "name": f"{t[0]} / {t[1]} / {t[2]}",
+            "games": g,
+            "usage_pct_str": usage_pct_str,
+            "wins": w,
+            "losses": l,
+            "win_pct_str": win_pct_str,
+        })
+    trio_rows.sort(key=lambda x: (-x["games"], x["name"].lower()))
+    trio_rows = trio_rows[:30]
+
+    num_data_rows = max(len(left_rows), len(pair_rows), len(trio_rows))
+    for i in range(num_data_rows):
+        r = i + 2
+        ws.row_dimensions[r].height = 28.0
+
+        if i < len(left_rows):
+            item = left_rows[i]
+            sp = item["species"]
+            embed_sprite(ws, sp, f"A{r}")
+
+            c1 = ws.cell(row=r, column=1)
+            c1.font = REGULAR_FONT
+            c1.alignment = CENTER_ALIGN
+
+            c2 = ws.cell(row=r, column=2, value=sp)
+            c2.font = REGULAR_FONT
+            c2.alignment = LEFT_ALIGN
+
+            c3 = ws.cell(row=r, column=3, value=item["games_on_team"])
+            c3.font = REGULAR_FONT
+            c3.alignment = CENTER_ALIGN
+
+            c4 = ws.cell(row=r, column=4, value=item["usage_pct_str"])
+            c4.font = REGULAR_FONT
+            c4.alignment = CENTER_ALIGN
+
+            c5 = ws.cell(row=r, column=5, value=item["times_brought"])
+            c5.font = REGULAR_FONT
+            c5.alignment = CENTER_ALIGN
+
+            c6 = ws.cell(row=r, column=6, value=item["brought_pct_str"])
+            c6.font = REGULAR_FONT
+            c6.alignment = CENTER_ALIGN
+
+            c7 = ws.cell(row=r, column=7, value=item["wins"])
+            c7.font = REGULAR_FONT
+            c7.alignment = CENTER_ALIGN
+
+            c8 = ws.cell(row=r, column=8, value=item["losses"])
+            c8.font = REGULAR_FONT
+            c8.alignment = CENTER_ALIGN
+
+            c9 = ws.cell(row=r, column=9, value=item["win_pct_str"])
+            c9.font = REGULAR_FONT
+            c9.alignment = CENTER_ALIGN
+
+        if i < len(pair_rows):
+            p_item = pair_rows[i]
+            p = p_item["pair"]
+            embed_sprite(ws, p[0], f"K{r}")
+            embed_sprite(ws, p[1], f"L{r}")
+
+            c11 = ws.cell(row=r, column=11)
+            c11.font = REGULAR_FONT
+            c11.alignment = CENTER_ALIGN
+
+            c12 = ws.cell(row=r, column=12)
+            c12.font = REGULAR_FONT
+            c12.alignment = CENTER_ALIGN
+
+            c13 = ws.cell(row=r, column=13, value=p_item["name"])
+            c13.font = REGULAR_FONT
+            c13.alignment = LEFT_ALIGN
+
+            c14 = ws.cell(row=r, column=14, value=p_item["games"])
+            c14.font = REGULAR_FONT
+            c14.alignment = CENTER_ALIGN
+
+            c15 = ws.cell(row=r, column=15, value=p_item["usage_pct_str"])
+            c15.font = REGULAR_FONT
+            c15.alignment = CENTER_ALIGN
+
+            c16 = ws.cell(row=r, column=16, value=p_item["wins"])
+            c16.font = REGULAR_FONT
+            c16.alignment = CENTER_ALIGN
+
+            c17 = ws.cell(row=r, column=17, value=p_item["losses"])
+            c17.font = REGULAR_FONT
+            c17.alignment = CENTER_ALIGN
+
+            c18 = ws.cell(row=r, column=18, value=p_item["win_pct_str"])
+            c18.font = REGULAR_FONT
+            c18.alignment = CENTER_ALIGN
+
+        if i < len(trio_rows):
+            t_item = trio_rows[i]
+            t = t_item["trio"]
+            embed_sprite(ws, t[0], f"T{r}")
+            embed_sprite(ws, t[1], f"U{r}")
+            embed_sprite(ws, t[2], f"V{r}")
+
+            c20 = ws.cell(row=r, column=20)
+            c20.font = REGULAR_FONT
+            c20.alignment = CENTER_ALIGN
+
+            c21 = ws.cell(row=r, column=21)
+            c21.font = REGULAR_FONT
+            c21.alignment = CENTER_ALIGN
+
+            c22 = ws.cell(row=r, column=22)
+            c22.font = REGULAR_FONT
+            c22.alignment = CENTER_ALIGN
+
+            c23 = ws.cell(row=r, column=23, value=t_item["name"])
+            c23.font = REGULAR_FONT
+            c23.alignment = LEFT_ALIGN
+
+            c24 = ws.cell(row=r, column=24, value=t_item["games"])
+            c24.font = REGULAR_FONT
+            c24.alignment = CENTER_ALIGN
+
+            c25 = ws.cell(row=r, column=25, value=t_item["usage_pct_str"])
+            c25.font = REGULAR_FONT
+            c25.alignment = CENTER_ALIGN
+
+            c26 = ws.cell(row=r, column=26, value=t_item["wins"])
+            c26.font = REGULAR_FONT
+            c26.alignment = CENTER_ALIGN
+
+            c27 = ws.cell(row=r, column=27, value=t_item["losses"])
+            c27.font = REGULAR_FONT
+            c27.alignment = CENTER_ALIGN
+
+            c28 = ws.cell(row=r, column=28, value=t_item["win_pct_str"])
+            c28.font = REGULAR_FONT
+            c28.alignment = CENTER_ALIGN
+
+
 # Fixed ordered list of sheet builders so sheets 4-8 can be inserted later.
 # Final sheet order:
 # 1. Player Resume
@@ -756,6 +1106,8 @@ SHEET_BUILDERS = [
     ("Teams Used", build_teams_used),
     ("Teams Details", lambda ws, res: build_teams_details(ws, res, side="target_team")),
     ("Opponent Teams Details", lambda ws, res: build_teams_details(ws, res, side="opponent_team")),
+    ("Player Usage Stats", lambda ws, res: build_usage_stats(ws, res, side="target_team")),
+    ("Opponent Usage Stats", lambda ws, res: build_usage_stats(ws, res, side="opponent_team")),
     ("Unconfirmed", build_unconfirmed),
 ]
 

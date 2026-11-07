@@ -151,6 +151,8 @@ class TestExcelWriter(unittest.TestCase):
             "Teams Used",
             "Teams Details",
             "Opponent Teams Details",
+            "Player Usage Stats",
+            "Opponent Usage Stats",
             "Unconfirmed",
         ]
         self.assertEqual(wb.sheetnames, expected_sheets)
@@ -387,6 +389,8 @@ class TestExcelWriter(unittest.TestCase):
                 "Teams Used",
                 "Teams Details",
                 "Opponent Teams Details",
+                "Player Usage Stats",
+                "Opponent Usage Stats",
                 "Unconfirmed",
             ],
         )
@@ -1420,6 +1424,582 @@ class TestExcelWriter(unittest.TestCase):
         ws_opp = wb["Opponent Teams Details"]
         self.assertEqual(ws_opp.cell(row=3, column=2).value, "Ghost")
         self.assertIsNone(ws_opp.cell(row=2, column=2).value)
+
+    # =========================================================================
+    # Task D2: Usage Stats Tests
+    # =========================================================================
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_headers_and_sheet_titles(self, mock_sprite_path):
+        """Verifies sheet titles, 3-table headers, dark fill, and spacer columns for usage stats."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results_named = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [],
+        }
+        out_path1 = build_workbook(results_named, out_dir=self.temp_dir)
+        wb1 = openpyxl.load_workbook(out_path1)
+
+        # Check sheet existence and titles
+        self.assertIn("Player Usage Stats", wb1.sheetnames)
+        self.assertIn("Opponent Usage Stats", wb1.sheetnames)
+
+        # When target_player is missing/empty, opponent sheet tab is still "Opponent Usage Stats"
+        results_unnamed = {
+            "format": "gen9ou",
+            "confirmed": [],
+        }
+        out_path2 = build_workbook(results_unnamed, out_dir=self.temp_dir)
+        wb2 = openpyxl.load_workbook(out_path2)
+        self.assertIn("Opponent Usage Stats", wb2.sheetnames)
+
+        # In-sheet title text for opponent sheet: "Brought Against <player>" in Column 2
+        # When target_player is "Alice":
+        self.assertEqual(wb1["Opponent Usage Stats"].cell(row=1, column=2).value, "Brought Against Alice")
+        # When target_player is missing/empty:
+        self.assertEqual(wb2["Opponent Usage Stats"].cell(row=1, column=2).value, "Brought Against <player>")
+
+        # Verify headers on both sheets
+        for sheet_name, col2_expected in [
+            ("Player Usage Stats", "Pokemon"),
+            ("Opponent Usage Stats", "Brought Against Alice"),
+        ]:
+            ws = wb1[sheet_name]
+
+            # Table 1: Left Table (Cols 1..9)
+            left_headers = [
+                "Sprite", col2_expected, "Games On Team", "Usage %",
+                "Times Brought", "Brought %", "Wins", "Losses", "Win %",
+            ]
+            for c_idx, h in enumerate(left_headers, start=1):
+                cell = ws.cell(row=1, column=c_idx)
+                self.assertEqual(cell.value, h)
+                self.assertTrue(cell.fill.start_color.rgb.endswith("1F2937"))
+                self.assertTrue(cell.font.bold)
+                self.assertTrue(cell.font.color.rgb.endswith("FFFFFF"))
+
+            # Col 10: Spacer
+            self.assertIsNone(ws.cell(row=1, column=10).value)
+
+            # Table 2: Common Pairings (Cols 11..18)
+            pair_headers = [
+                "Sprite", "Sprite", "Common Pairings", "Games Together",
+                "Usage %", "Wins", "Losses", "Win %",
+            ]
+            for c_idx, h in enumerate(pair_headers, start=11):
+                cell = ws.cell(row=1, column=c_idx)
+                self.assertEqual(cell.value, h)
+                self.assertTrue(cell.fill.start_color.rgb.endswith("1F2937"))
+                self.assertTrue(cell.font.bold)
+                self.assertTrue(cell.font.color.rgb.endswith("FFFFFF"))
+
+            # Col 19: Spacer
+            self.assertIsNone(ws.cell(row=1, column=19).value)
+
+            # Table 3: Common Trios (Cols 20..28)
+            trio_headers = [
+                "Sprite", "Sprite", "Sprite", "Common Trios",
+                "Games Together", "Usage %", "Wins", "Losses", "Win %",
+            ]
+            for c_idx, h in enumerate(trio_headers, start=20):
+                cell = ws.cell(row=1, column=c_idx)
+                self.assertEqual(cell.value, h)
+                self.assertTrue(cell.fill.start_color.rgb.endswith("1F2937"))
+                self.assertTrue(cell.font.bold)
+                self.assertTrue(cell.font.color.rgb.endswith("FFFFFF"))
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_exact_numbers_and_formulas(self, mock_sprite_path):
+        """Verifies exact usage %, brought %, and win % math on hand-made data."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        # 4 confirmed games:
+        # Game 1: WIN, Garchomp (brought: True), Heatran (brought: True), Tyranitar (brought: True)
+        # Game 2: LOSS, Garchomp (brought: False), Tyranitar (brought: False), Rotom-Wash (brought: False)
+        # Game 3: WIN, Garchomp (brought: True), Heatran (brought: True), Tyranitar (brought: False)
+        # Game 4: LOSS, Heatran (brought: True), Rotom-Wash (brought: False)
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "Garchomp", "brought": True},
+                        {"species": "Heatran", "brought": True},
+                        {"species": "Tyranitar", "brought": True},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "target_team": [
+                        {"species": "Garchomp", "brought": False},
+                        {"species": "Tyranitar", "brought": False},
+                        {"species": "Rotom-Wash", "brought": False},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "Garchomp", "brought": True},
+                        {"species": "Heatran", "brought": True},
+                        {"species": "Tyranitar", "brought": False},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "target_team": [
+                        {"species": "Heatran", "brought": True},
+                        {"species": "Rotom-Wash", "brought": False},
+                    ],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Usage Stats"]
+
+        # Left Table verification:
+        # Garchomp, Heatran, Tyranitar have 3 games each -> sorted alphabetically: Garchomp, Heatran, Tyranitar
+        # Row 2: Garchomp
+        # 3 games on team, total games = 4 -> usage % = 3/4 = 75.0%
+        # Brought in G1 and G3 (2 times) -> brought % = 2/3 = 66.7%
+        # Wins = 2 (G1, G3), Losses = 1 (G2) -> win % = 2/3 = 66.7%
+        self.assertEqual(ws.cell(row=2, column=2).value, "Garchomp")
+        self.assertEqual(ws.cell(row=2, column=3).value, 3)
+        self.assertEqual(ws.cell(row=2, column=4).value, "75.0%")
+        self.assertEqual(ws.cell(row=2, column=5).value, 2)
+        self.assertEqual(ws.cell(row=2, column=6).value, "66.7%")
+        self.assertEqual(ws.cell(row=2, column=7).value, 2)
+        self.assertEqual(ws.cell(row=2, column=8).value, 1)
+        self.assertEqual(ws.cell(row=2, column=9).value, "66.7%")
+
+        # Row 3: Heatran
+        # 3 games on team (G1, G3, G4) -> usage % = 3/4 = 75.0%
+        # Brought in G1, G3, G4 (3 times) -> brought % = 3/3 = 100.0%
+        # Wins = 2 (G1, G3), Losses = 1 (G4) -> win % = 2/3 = 66.7%
+        self.assertEqual(ws.cell(row=3, column=2).value, "Heatran")
+        self.assertEqual(ws.cell(row=3, column=3).value, 3)
+        self.assertEqual(ws.cell(row=3, column=4).value, "75.0%")
+        self.assertEqual(ws.cell(row=3, column=5).value, 3)
+        self.assertEqual(ws.cell(row=3, column=6).value, "100.0%")
+        self.assertEqual(ws.cell(row=3, column=7).value, 2)
+        self.assertEqual(ws.cell(row=3, column=8).value, 1)
+        self.assertEqual(ws.cell(row=3, column=9).value, "66.7%")
+
+        # Row 4: Tyranitar
+        # 3 games on team (G1, G2, G3) -> usage % = 3/4 = 75.0%
+        # Brought in G1 (1 time) -> brought % = 1/3 = 33.3%
+        # Wins = 2 (G1, G3), Losses = 1 (G2) -> win % = 2/3 = 66.7%
+        self.assertEqual(ws.cell(row=4, column=2).value, "Tyranitar")
+        self.assertEqual(ws.cell(row=4, column=3).value, 3)
+        self.assertEqual(ws.cell(row=4, column=4).value, "75.0%")
+        self.assertEqual(ws.cell(row=4, column=5).value, 1)
+        self.assertEqual(ws.cell(row=4, column=6).value, "33.3%")
+        self.assertEqual(ws.cell(row=4, column=7).value, 2)
+        self.assertEqual(ws.cell(row=4, column=8).value, 1)
+        self.assertEqual(ws.cell(row=4, column=9).value, "66.7%")
+
+        # Row 5: Rotom-Wash
+        # 2 games on team (G2, G4) -> usage % = 2/4 = 50.0%
+        # Brought 0 times (brought: False in both) -> brought % = 0/2 = 0.0%
+        # Wins = 0, Losses = 2 (G2, G4) -> win % = 0.0%
+        self.assertEqual(ws.cell(row=5, column=2).value, "Rotom-Wash")
+        self.assertEqual(ws.cell(row=5, column=3).value, 2)
+        self.assertEqual(ws.cell(row=5, column=4).value, "50.0%")
+        self.assertEqual(ws.cell(row=5, column=5).value, 0)
+        self.assertEqual(ws.cell(row=5, column=6).value, "0.0%")
+        self.assertEqual(ws.cell(row=5, column=7).value, 0)
+        self.assertEqual(ws.cell(row=5, column=8).value, 2)
+        self.assertEqual(ws.cell(row=5, column=9).value, "0.0%")
+
+        # Common Pairings verification:
+        # Garchomp / Tyranitar: G1, G2, G3 (3 games together) -> usage % = 3/4 = 75.0%, 2 Wins, 1 Loss, 66.7%
+        self.assertEqual(ws.cell(row=2, column=13).value, "Garchomp / Tyranitar")
+        self.assertEqual(ws.cell(row=2, column=14).value, 3)
+        self.assertEqual(ws.cell(row=2, column=15).value, "75.0%")
+        self.assertEqual(ws.cell(row=2, column=16).value, 2)
+        self.assertEqual(ws.cell(row=2, column=17).value, 1)
+        self.assertEqual(ws.cell(row=2, column=18).value, "66.7%")
+
+        # 2 games together pairs: Garchomp / Heatran, Heatran / Tyranitar, Rotom-Wash / Tyranitar (only G2 -> 1 game, excluded), Heatran / Rotom-Wash (only G4 -> 1 game, excluded)
+        # Garchomp / Heatran: G1, G3 (2 games together) -> usage % = 2/4 = 50.0%, 2 Wins, 0 Losses, 100.0%
+        self.assertEqual(ws.cell(row=3, column=13).value, "Garchomp / Heatran")
+        self.assertEqual(ws.cell(row=3, column=14).value, 2)
+        self.assertEqual(ws.cell(row=3, column=15).value, "50.0%")
+        self.assertEqual(ws.cell(row=3, column=16).value, 2)
+        self.assertEqual(ws.cell(row=3, column=17).value, 0)
+        self.assertEqual(ws.cell(row=3, column=18).value, "100.0%")
+
+        # Heatran / Tyranitar: G1, G3 (2 games together) -> usage % = 2/4 = 50.0%, 2 Wins, 0 Losses, 100.0%
+        self.assertEqual(ws.cell(row=4, column=13).value, "Heatran / Tyranitar")
+        self.assertEqual(ws.cell(row=4, column=14).value, 2)
+        self.assertEqual(ws.cell(row=4, column=15).value, "50.0%")
+        self.assertEqual(ws.cell(row=4, column=16).value, 2)
+        self.assertEqual(ws.cell(row=4, column=17).value, 0)
+        self.assertEqual(ws.cell(row=4, column=18).value, "100.0%")
+
+        # Row 5 pairings must be empty (only 3 pairs had >= 2 games together)
+        self.assertIsNone(ws.cell(row=5, column=13).value)
+
+        # Common Trios verification:
+        # Garchomp / Heatran / Tyranitar: G1, G3 (2 games together) -> usage % = 2/4 = 50.0%, 2 Wins, 0 Losses, 100.0%
+        self.assertEqual(ws.cell(row=2, column=23).value, "Garchomp / Heatran / Tyranitar")
+        self.assertEqual(ws.cell(row=2, column=24).value, 2)
+        self.assertEqual(ws.cell(row=2, column=25).value, "50.0%")
+        self.assertEqual(ws.cell(row=2, column=26).value, 2)
+        self.assertEqual(ws.cell(row=2, column=27).value, 0)
+        self.assertEqual(ws.cell(row=2, column=28).value, "100.0%")
+
+        # Row 3 trios must be empty (no other trio has >= 2 games together)
+        self.assertIsNone(ws.cell(row=3, column=23).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_missing_brought_key(self, mock_sprite_path):
+        """Verifies that missing 'brought' key leaves Times Brought and Brought % blank (None), not 0."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        # Unknown brought (key omitted entirely)
+                        {"species": "Zapdos"},
+                        # Known brought: False
+                        {"species": "Moltres", "brought": False},
+                        # Mixed: 1 unknown, 1 brought: True
+                        {"species": "Articuno"},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "target_team": [
+                        # Unknown brought again
+                        {"species": "Zapdos"},
+                        # Known brought: False again
+                        {"species": "Moltres", "brought": False},
+                        # Known brought: True
+                        {"species": "Articuno", "brought": True},
+                    ],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Usage Stats"]
+
+        # All 3 have 2 games on team -> alphabetical order: Articuno, Moltres, Zapdos
+        # Row 2: Articuno (has known brought: True in game 2)
+        self.assertEqual(ws.cell(row=2, column=2).value, "Articuno")
+        self.assertEqual(ws.cell(row=2, column=5).value, 1)  # Times Brought = 1
+        self.assertEqual(ws.cell(row=2, column=6).value, "50.0%")  # Brought % = 1/2 = 50.0%
+
+        # Row 3: Moltres (has known brought: False in both games) -> 0 and 0.0%, NOT blank
+        self.assertEqual(ws.cell(row=3, column=2).value, "Moltres")
+        self.assertEqual(ws.cell(row=3, column=5).value, 0)  # Times Brought = 0
+        self.assertEqual(ws.cell(row=3, column=6).value, "0.0%")  # Brought % = 0.0%
+
+        # Row 4: Zapdos (no known brought data in ANY game) -> blank (None)
+        self.assertEqual(ws.cell(row=4, column=2).value, "Zapdos")
+        self.assertIsNone(ws.cell(row=4, column=5).value)  # Times Brought is None
+        self.assertIsNone(ws.cell(row=4, column=6).value)  # Brought % is None
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_opponent_perspective(self, mock_sprite_path):
+        """Verifies that on opponent sheet, wins/losses are from opponent perspective and UNKNOWN counts in neither."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        # 3 games:
+        # Game 1: player WIN -> opponent LOSS
+        # Game 2: player LOSS -> opponent WIN
+        # Game 3: player UNKNOWN -> opponent UNKNOWN (neither win nor loss)
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "target_team": [{"species": "Pikachu", "brought": True}],
+                    "opponent_team": [{"species": "Raichu", "brought": True}],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "LOSS",
+                    "target_team": [{"species": "Pikachu", "brought": True}],
+                    "opponent_team": [{"species": "Raichu", "brought": True}],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Dave",
+                    "result": "UNKNOWN",
+                    "target_team": [{"species": "Pikachu", "brought": True}],
+                    "opponent_team": [{"species": "Raichu", "brought": True}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+
+        # 1. Player sheet
+        ws_player = wb["Player Usage Stats"]
+        self.assertEqual(ws_player.cell(row=2, column=2).value, "Pikachu")
+        self.assertEqual(ws_player.cell(row=2, column=3).value, 3)  # Games
+        self.assertEqual(ws_player.cell(row=2, column=7).value, 1)  # Wins = 1 (Game 1)
+        self.assertEqual(ws_player.cell(row=2, column=8).value, 1)  # Losses = 1 (Game 2)
+        # UNKNOWN does not count in wins or losses: decided = 1 + 1 = 2 -> 1/2 = 50.0%
+        self.assertEqual(ws_player.cell(row=2, column=9).value, "50.0%")
+
+        # 2. Opponent sheet ("Brought Against Alice")
+        ws_opp = wb["Opponent Usage Stats"]
+        self.assertEqual(ws_opp.cell(row=2, column=2).value, "Raichu")
+        self.assertEqual(ws_opp.cell(row=2, column=3).value, 3)  # Games
+        # Opponent wins Game 2 (player LOSS) -> Wins = 1
+        self.assertEqual(ws_opp.cell(row=2, column=7).value, 1)
+        # Opponent loses Game 1 (player WIN) -> Losses = 1
+        self.assertEqual(ws_opp.cell(row=2, column=8).value, 1)
+        # Win %: 1/2 = 50.0%
+        self.assertEqual(ws_opp.cell(row=2, column=9).value, "50.0%")
+
+        # Add another game where player wins to verify asymmetric win %
+        results2 = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Raichu"}],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "WIN",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Raichu"}],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Dave",
+                    "result": "LOSS",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Raichu"}],
+                },
+            ],
+        }
+        out_path2 = build_workbook(results2, out_dir=self.temp_dir)
+        wb2 = openpyxl.load_workbook(out_path2)
+        ws_player2 = wb2["Player Usage Stats"]
+        ws_opp2 = wb2["Opponent Usage Stats"]
+
+        # Player: 2 wins, 1 loss -> 66.7%
+        self.assertEqual(ws_player2.cell(row=2, column=7).value, 2)
+        self.assertEqual(ws_player2.cell(row=2, column=8).value, 1)
+        self.assertEqual(ws_player2.cell(row=2, column=9).value, "66.7%")
+
+        # Opponent: 1 win, 2 losses -> 33.3%
+        self.assertEqual(ws_opp2.cell(row=2, column=7).value, 1)
+        self.assertEqual(ws_opp2.cell(row=2, column=8).value, 2)
+        self.assertEqual(ws_opp2.cell(row=2, column=9).value, "33.3%")
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_pokemon_appearing_twice_in_one_game(self, mock_sprite_path):
+        """Verifies duplicate species in one match counts only once per game and doesn't pair with itself."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "Ditto", "brought": True},
+                        {"species": "Ditto", "brought": False},
+                        {"species": "Mew", "brought": True},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "target_team": [
+                        {"species": "Ditto"},
+                        {"species": "Mew", "brought": True},
+                    ],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Usage Stats"]
+
+        # Ditto was in 2 games (not 3)
+        # In Game 1: one entry had brought: True -> brought in Game 1
+        # In Game 2: brought key missing -> unknown
+        # Times Brought = 1, Brought % = 1/2 = 50.0%
+        self.assertEqual(ws.cell(row=2, column=2).value, "Ditto")
+        self.assertEqual(ws.cell(row=2, column=3).value, 2)  # Games On Team
+        self.assertEqual(ws.cell(row=2, column=4).value, "100.0%")  # Usage % (2/2)
+        self.assertEqual(ws.cell(row=2, column=5).value, 1)  # Times Brought
+        self.assertEqual(ws.cell(row=2, column=6).value, "50.0%")  # Brought %
+
+        # Pairings: Ditto and Mew were in both games (2 games together)
+        self.assertEqual(ws.cell(row=2, column=13).value, "Ditto / Mew")
+        self.assertEqual(ws.cell(row=2, column=14).value, 2)
+        # Ditto must NOT be paired with itself
+        self.assertNotEqual(ws.cell(row=2, column=13).value, "Ditto / Ditto")
+        self.assertIsNone(ws.cell(row=3, column=13).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_ties_in_sorting(self, mock_sprite_path):
+        """Verifies deterministic tie-breaking (alphabetical) for Left Table, Pairings, and Trios."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "Zapdos"},
+                        {"species": "Moltres"},
+                        {"species": "Articuno"},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "Zapdos"},
+                        {"species": "Moltres"},
+                        {"species": "Articuno"},
+                    ],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Usage Stats"]
+
+        # Left table: All 3 have 2 games on team -> alphabetical: Articuno, Moltres, Zapdos
+        self.assertEqual(ws.cell(row=2, column=2).value, "Articuno")
+        self.assertEqual(ws.cell(row=3, column=2).value, "Moltres")
+        self.assertEqual(ws.cell(row=4, column=2).value, "Zapdos")
+
+        # Pairings: All 3 pairs have 2 games together -> alphabetical:
+        # 1. Articuno / Moltres
+        # 2. Articuno / Zapdos
+        # 3. Moltres / Zapdos
+        self.assertEqual(ws.cell(row=2, column=13).value, "Articuno / Moltres")
+        self.assertEqual(ws.cell(row=3, column=13).value, "Articuno / Zapdos")
+        self.assertEqual(ws.cell(row=4, column=13).value, "Moltres / Zapdos")
+
+        # Trios: Exactly 1 trio: Articuno / Moltres / Zapdos
+        self.assertEqual(ws.cell(row=2, column=23).value, "Articuno / Moltres / Zapdos")
+        self.assertEqual(ws.cell(row=2, column=24).value, 2)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_combinations_threshold_and_top_30(self, mock_sprite_path):
+        """Verifies combinations with < 2 games together are excluded, and capped at top 30 rows."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        # Generate 10 distinct species: S01..S10
+        # 10 choose 2 = 45 possible pairs
+        # Game 1 has all 10 species -> all 45 pairs have 1 game together
+        # Game 2 has species S01..S09 -> 9 choose 2 = 36 pairs have 2 games together (>= 2)
+        # Those 36 pairs must be capped at 30 rows!
+        species_10 = [f"Species_{i:02d}" for i in range(1, 11)]
+        species_9 = species_10[:9]
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [{"species": s} for s in species_10],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [{"species": s} for s in species_9],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Usage Stats"]
+
+        # Exactly 30 rows of pairings (rows 2..31)
+        for r in range(2, 32):
+            self.assertIsNotNone(ws.cell(row=r, column=13).value, f"Row {r} should have a pairing")
+            self.assertEqual(ws.cell(row=r, column=14).value, 2)
+
+        # Row 32 must be empty
+        self.assertIsNone(ws.cell(row=32, column=13).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_usage_stats_missing_sprite_does_not_crash(self, mock_sprite_path):
+        """Verifies that missing sprites in usage stats do not crash workbook creation."""
+        mock_sprite_path.return_value = None
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "MissingNo", "brought": True},
+                        {"species": "Ghost", "brought": True},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "target_team": [
+                        {"species": "MissingNo", "brought": True},
+                        {"species": "Ghost", "brought": True},
+                    ],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        self.assertTrue(os.path.exists(out_path))
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Usage Stats"]
+
+        # Cell values are present even if sprites were missing
+        self.assertEqual(ws.cell(row=2, column=2).value, "Ghost")
+        self.assertEqual(ws.cell(row=3, column=2).value, "MissingNo")
+        self.assertEqual(ws.cell(row=2, column=13).value, "Ghost / MissingNo")
 
 
 if __name__ == "__main__":
