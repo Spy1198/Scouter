@@ -219,6 +219,8 @@ class TestHTMLParsing(unittest.TestCase):
         self.assertEqual(extract_round_label("Round 1-B"), "Round 1-B")
         self.assertEqual(extract_round_label("Official Smogon Tournament - Quarterfinals"), "Quarterfinals")
         self.assertEqual(extract_round_label("SPL XIII - Week 4 (replays)"), "Week 4")
+        self.assertEqual(extract_round_label("NPL 2026 - Woche 3"), "Woche 3")
+        self.assertEqual(extract_round_label("Week Two"), None)
         self.assertEqual(extract_round_label("Random chatter"), None)
 
     def test_extract_round_labels_losers_only(self):

@@ -42,7 +42,7 @@ logger = logging.getLogger("scout.crawler")
 
 # Regex for detecting round/week labels
 ROUND_REGEX = re.compile(
-    r'(?i)\b(Round\s+of\s+\d+|Round\s+\d+(?:-[A-Za-z0-9]+)?(?:\s*\([^)]*losers[^)]*\))?|Week\s+\d+|'
+    r'(?i)\b(Round\s+of\s+\d+|Round\s+\d+(?:-[A-Za-z0-9]+)?(?:\s*\([^)]*losers[^)]*\))?|(?:Week|Woche)\s+\d+|'
     r'Semi(?:-|\s+)?finals?|Quarter(?:-|\s+)?finals?|Finals?|Tiebreak(?:er)?|'
     r'Top\s+(?:Cut|\d+)|Playoffs?|Sign-?ups?|Bracket)(?:\b|(?<=\)))'
 )
@@ -117,6 +117,9 @@ def extract_round_label(text: str) -> str | None:
     m = re.match(r'(?i)week\s+(\d+)', raw_label)
     if m:
         return f"Week {m.group(1)}"
+    m = re.match(r'(?i)woche\s+(\d+)', raw_label)
+    if m:
+        return f"Woche {m.group(1)}"
     if re.match(r'(?i)quarter[- ]?finals?', raw_label):
         return "Quarterfinals"
     if re.match(r'(?i)semi[- ]?finals?', raw_label):

@@ -75,10 +75,11 @@ def extract_format_from_replay_id(replay_id: str) -> Optional[str]:
 
 
 def strip_clan_tag(name: str) -> str:
-    """Strips bracketed clan/team tags like '[AF] Name' or '(Clan) Name'."""
+    """Strips bracketed clan/team tags like '[AF] Name', '(Clan) Name', or 'Name [TAG]'."""
     if not name:
         return ""
     cleaned = re.sub(r"^[\[\(][^\]\)]+[\]\)]\s*", "", name.strip())
+    cleaned = re.sub(r"\s*(?:\[[^\]]{2,6}\]|\([^)]{2,6}\))$", "", cleaned)
     return cleaned.strip()
 
 

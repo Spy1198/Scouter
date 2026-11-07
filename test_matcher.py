@@ -73,6 +73,11 @@ class TestUsernameNormalization(unittest.TestCase):
         self.assertEqual(strip_clan_tag("[AF] Alice"), "Alice")
         self.assertEqual(strip_clan_tag("(Team) Bob"), "Bob")
         self.assertEqual(strip_clan_tag("NoTag"), "NoTag")
+        # Trailing clan/team tag stripping (2-6 chars inside brackets)
+        self.assertEqual(strip_clan_tag("sapling [JMA]"), "sapling")
+        self.assertEqual(strip_clan_tag("Player (Clan)"), "Player")
+        self.assertEqual(strip_clan_tag("Bob (longerthan6)"), "Bob (longerthan6)")
+        self.assertEqual(strip_clan_tag("Charlie [X]"), "Charlie [X]")
 
     def test_extract_replay_id(self):
         self.assertEqual(
@@ -1166,6 +1171,38 @@ class TestPairingBasedLabelling(unittest.TestCase):
         self.assertEqual(m["link_type"], "pairing")
         self.assertEqual(m["round_label"], "Round 1")
         self.assertEqual(m["opponent"], "PlayerB")
+
+    def test_pairing_labelling_bracketed_clan_tags(self):
+        """Pairing lines with leading and trailing bracketed tags like '[GLU] I Kuhu Pacoro vs sapling [JMA]'."""
+        classifier = MatchClassifier(target_player="sapling")
+        search_replays = [
+            {"id": "smogtours-gen8ou-967626", "players": ["sapling", "I Kuhu Pacoro"], "uploadtime": 1775000500}
+        ]
+        logs = {
+            "smogtours-gen8ou-967626": _make_parsed_replay(
+                "smogtours-gen8ou-967626", "sapling", "I Kuhu Pacoro", "sapling", uploadtime=1775000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "post-npl-w3",
+            "thread_id": "thread-npl-w3",
+            "thread_title": "NPL 2026 - Woche 3",
+            "author": "TD",
+            "text_raw": "[GLU] I Kuhu Pacoro vs sapling [JMA]",
+            "date": 1775000000,
+            "round_label": "Woche 3",
+            "post_url": "https://www.smogon.com/forums/posts/npl-w3/",
+        }
+
+        classifier.label_pairing_matches([post])
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "pairing")
+        self.assertEqual(m["round_label"], "Woche 3")
+        self.assertEqual(m["opponent"], "I Kuhu Pacoro")
 
     def test_round_label_thread_title_priority_over_post_prose(self):
         """Thread title round label ('Round 2 (Losers Only)') takes precedence over post prose ('Round 1')."""
