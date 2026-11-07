@@ -26,6 +26,7 @@ from pipeline import (
     run_pipeline,
 )
 from crawler import parse_since_timestamp
+from excel_writer import build_workbook
 
 
 def parse_args():
@@ -80,6 +81,11 @@ def parse_args():
         "--output",
         type=str,
         help="Path to save output JSON data",
+    )
+    parser.add_argument(
+        "--excel",
+        action="store_true",
+        help="Generate Excel scouting report workbook in ./output",
     )
     parser.add_argument(
         "--db",
@@ -272,6 +278,13 @@ def main():
             print(f"Results exported successfully to {args.output}")
         except Exception as e:
             print(f"Error writing output to {args.output}: {e}", file=sys.stderr)
+
+    if args.excel and not args.dry_run:
+        try:
+            excel_path = build_workbook(results, out_dir="./output")
+            print(f"Excel workbook written to: {excel_path}")
+        except Exception as e:
+            print(f"Error writing Excel workbook: {e}", file=sys.stderr)
 
     return 0
 

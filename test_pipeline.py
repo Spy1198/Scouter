@@ -15,8 +15,11 @@ Tests verify:
 
 import os
 import json
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
+
+import openpyxl
 
 from config import DEFAULT_TOURNAMENT_SUBFORUMS
 from db import ScoutingDB
@@ -626,6 +629,82 @@ class TestOutputSchema(unittest.TestCase):
         self.assertEqual(stats["unknown"], 0)
         self.assertEqual(stats["unconfirmed_count"], 0)
 
+    def test_forum_post_why_it_counts_mentions_thread_title(self):
+        rid = "gen9ou-ost-1"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        thread_title = "OST XXII - Finals"
+
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Alice", "Bob"], "Alice", raw_log)
+        self.db.save_thread("thread-101", thread_title, "https://www.smogon.com/forums/threads/101/", 1775000000)
+        self.db.save_post(
+            post_id="post-101",
+            thread_id="thread-101",
+            author="Alice",
+            date="2026-04-01",
+            content="won in finals",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid}"],
+            round_label="Finals",
+            post_url="https://www.smogon.com/forums/posts/101/",
+        )
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        game = res["confirmed"][0]
+        self.assertIn(thread_title, game["why_it_counts"])
+        self.assertEqual(
+            game["why_it_counts"],
+            f"Player 'Alice' matches target player 'Alice'; found in thread '{thread_title}'",
+        )
+
+    def test_forum_post_why_it_counts_mentions_thread_title_from_crawler_map(self):
+        rid = "gen9ou-ost-2"
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        thread_title = "Smogon Tour 35 - Playoffs"
+
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Alice", "Bob"], "Alice", raw_log)
+        self.db.save_post(
+            post_id="post-202",
+            thread_id="thread-202",
+            author="Alice",
+            date="2026-04-01",
+            content="gg",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid}"],
+            round_label="Quarterfinals",
+            post_url="https://www.smogon.com/forums/posts/202/",
+        )
+
+        mock_crawler = MagicMock()
+        mock_crawler.crawl.return_value = {
+            "threads": {"thread-202": {"title": thread_title, "url": "https://smogon.com/thread-202"}},
+            "posts_found": 1,
+        }
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["/forums/forums/smogon-tour.49/"],
+            crawl_approved=True,
+            crawler=mock_crawler,
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        game = res["confirmed"][0]
+        self.assertIn(thread_title, game["why_it_counts"])
+        self.assertEqual(
+            game["why_it_counts"],
+            f"Player 'Alice' matches target player 'Alice'; found in thread '{thread_title}'",
+        )
+
 
 class TestScoutCLI(unittest.TestCase):
     @patch("sys.stdout")
@@ -651,6 +730,135 @@ class TestScoutCLI(unittest.TestCase):
         with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run", "--yes"]):
             ret = scout.main()
             self.assertEqual(ret, 0)
+
+    def test_cli_excel_flag_off_by_default(self):
+        with patch("sys.argv", ["scout.py", "--player", "Alice"]):
+            args = scout.parse_args()
+            self.assertFalse(args.excel)
+
+    @patch("scout.build_workbook")
+    @patch("sys.stdout")
+    def test_cli_dry_run_with_excel_generates_no_workbook(self, mock_stdout, mock_build):
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run", "--excel"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+            mock_build.assert_not_called()
+
+    @patch("excel_writer.get_sprite_path", return_value=None)
+    @patch("sys.stdout")
+    def test_cli_excel_generates_workbook_with_nine_sheets_in_order(self, mock_stdout, mock_sprite):
+        sample_results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": ["Alice"],
+            "showdown_names_used": ["Alice"],
+            "confirmed": [
+                {
+                    "replay_id": "gen9ou-100",
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "round_label": "Round 1",
+                    "post_url": "https://www.smogon.com/forums/posts/101/",
+                    "replay_url": "https://replay.pokemonshowdown.com/gen9ou-100",
+                    "uploadtime": 1775000000,
+                    "date": "2026-04-01",
+                    "formatid": "gen9ou",
+                    "turn_count": 15,
+                    "target_team": [{"species": "Garchomp"}],
+                    "opponent_team": [{"species": "Zapdos"}],
+                    "why_it_counts": "Player 'Alice' matches target player 'Alice'",
+                }
+            ],
+            "unconfirmed": [
+                {
+                    "replay_id": "gen9ou-101",
+                    "replay_url": "https://replay.pokemonshowdown.com/gen9ou-101",
+                    "players": ["Alice", "Charlie"],
+                    "winner": None,
+                    "result": "UNKNOWN",
+                    "why_not_counted": "Replay log missing or empty",
+                }
+            ],
+            "stats": {
+                "total_games": 1,
+                "total_replays": 2,
+                "confirmed_count": 1,
+                "unconfirmed_count": 1,
+                "wins": 1,
+                "losses": 0,
+                "ties": 0,
+                "unknown": 1,
+                "missing_log": 1,
+                "other_format": 0,
+                "alts": 1,
+            },
+        }
+        created_path = None
+        try:
+            with patch("scout.run_pipeline", return_value=sample_results):
+                with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou", "--excel"]):
+                    ret = scout.main()
+                    self.assertEqual(ret, 0)
+
+            output_lines = [call.args[0] for call in mock_stdout.mock_calls if call.args and isinstance(call.args[0], str)]
+            excel_line = next((line for line in output_lines if "Excel workbook written to:" in line), None)
+            self.assertIsNotNone(excel_line)
+            created_path = excel_line.split("Excel workbook written to:")[-1].strip()
+            self.assertTrue(os.path.exists(created_path))
+
+            wb = openpyxl.load_workbook(created_path)
+            expected_sheets = [
+                "Player Resume",
+                "Replay Summary",
+                "Replay Links",
+                "Teams Used",
+                "Teams Details",
+                "Opponent Teams Details",
+                "Player Usage Stats",
+                "Opponent Usage Stats",
+                "Unconfirmed",
+            ]
+            self.assertEqual(wb.sheetnames, expected_sheets)
+        finally:
+            if created_path and os.path.exists(created_path):
+                os.remove(created_path)
+
+    @patch("excel_writer.get_sprite_path", return_value=None)
+    @patch("sys.stdout")
+    def test_cli_excel_and_output_together(self, mock_stdout, mock_sprite):
+        sample_results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": ["Alice"],
+            "showdown_names_used": ["Alice"],
+            "confirmed": [],
+            "unconfirmed": [],
+            "stats": {"total_games": 0},
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            json_path = os.path.join(tmp_dir, "alice_out.json")
+            created_excel_path = None
+            try:
+                with patch("scout.run_pipeline", return_value=sample_results):
+                    with patch("sys.argv", ["scout.py", "--player", "Alice", "--format", "gen9ou",
+                                            "--excel", "--output", json_path]):
+                        ret = scout.main()
+                        self.assertEqual(ret, 0)
+
+                self.assertTrue(os.path.exists(json_path))
+                with open(json_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.assertEqual(data["target_player"], "Alice")
+
+                output_lines = [call.args[0] for call in mock_stdout.mock_calls if call.args and isinstance(call.args[0], str)]
+                excel_line = next((line for line in output_lines if "Excel workbook written to:" in line), None)
+                self.assertIsNotNone(excel_line)
+                created_excel_path = excel_line.split("Excel workbook written to:")[-1].strip()
+                self.assertTrue(os.path.exists(created_excel_path))
+            finally:
+                if created_excel_path and os.path.exists(created_excel_path):
+                    os.remove(created_excel_path)
 
 
 class TestMaxRequests(unittest.TestCase):

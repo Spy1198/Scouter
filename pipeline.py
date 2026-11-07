@@ -348,6 +348,19 @@ def run_pipeline(
     alts_list = sorted(list(alts_map.values()))
     showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
 
+    for m in confirmed:
+        t_title = m.get("thread_title")
+        if not t_title and m.get("thread_id"):
+            t_info = threads_map.get(m["thread_id"]) or (db.get_thread(m["thread_id"]) if db else None)
+            if t_info:
+                t_title = t_info.get("title")
+                m["thread_title"] = t_title
+        if t_title:
+            t_title = str(t_title).strip()
+            if t_title and t_title not in m.get("why_it_counts", ""):
+                base_why = m.get("why_it_counts") or f"Player '{m.get('player')}' matches target player '{player}'"
+                m["why_it_counts"] = f"{base_why}; found in thread '{t_title}'"
+
     wins = sum(1 for m in confirmed if m.get("result") == "WIN")
     losses = sum(1 for m in confirmed if m.get("result") == "LOSS")
     ties = sum(1 for m in confirmed if m.get("result") == "TIE")
