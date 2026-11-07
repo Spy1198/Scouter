@@ -5,3 +5,5 @@ __pycache__/
 output/
 sapling_*.json
 sprites_cache/
+sapling_run*.json
+friend_*.txt
