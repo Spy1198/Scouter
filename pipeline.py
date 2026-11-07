@@ -32,6 +32,24 @@ from matcher import (
 logger = logging.getLogger("scout.pipeline")
 
 
+def extract_format_from_replay_id(replay_id: str) -> Optional[str]:
+    """Extracts format tier from a Showdown or Smogtours replay ID.
+
+    Examples:
+        smogtours-gen8ou-123 -> gen8ou
+        gen8ou-123 -> gen8ou
+        battle-gen8ou-123 -> gen8ou
+    """
+    if not replay_id:
+        return None
+    parts = replay_id.split("-")
+    if parts[0] in ("smogtours", "battle") and len(parts) >= 3:
+        return parts[1]
+    elif len(parts) >= 2:
+        return parts[0]
+    return None
+
+
 def get_candidate_subforums(
     config_path: Optional[str] = None,
     db: Optional[ScoutingDB] = None,
@@ -155,6 +173,7 @@ def run_pipeline(
     max_requests: Optional[int] = None,
     auto_confirm: bool = False,
     no_format_filter: bool = False,
+    max_replay_fetches: Optional[int] = 25,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -225,6 +244,8 @@ def run_pipeline(
     searched_alts: set[str] = set()
     all_search_replays: List[Dict[str, Any]] = []
     seen_replay_ids: set[str] = set()
+    search_replay_ids: set[str] = set()
+    forum_replay_ids: set[str] = set()
 
     for round_num in range(max_alt_rounds):
         unsearched = [name for cid, name in discovered_alts.items() if cid not in searched_alts]
@@ -249,9 +270,11 @@ def run_pipeline(
 
             for item in replays_batch:
                 rid = extract_replay_id(item.get("id", ""))
-                if rid and rid not in seen_replay_ids:
-                    seen_replay_ids.add(rid)
-                    all_search_replays.append(item)
+                if rid:
+                    search_replay_ids.add(rid)
+                    if rid not in seen_replay_ids:
+                        seen_replay_ids.add(rid)
+                        all_search_replays.append(item)
 
         # Collect replay IDs from forum posts as well
         for post in forum_posts:
@@ -264,6 +287,7 @@ def run_pipeline(
             for link in links:
                 rid = extract_replay_id(link)
                 if rid:
+                    forum_replay_ids.add(rid)
                     seen_replay_ids.add(rid)
 
         # Run intermediate classification pass to discover new alts
@@ -293,10 +317,21 @@ def run_pipeline(
     # Step 2b: Confirm and fetch missing replay logs
     # -------------------------------------------------------------
     missing_replay_ids = []
+    skipped_format_count = 0
     if not dry_run:
         for rid in seen_replay_ids:
             if not db.get_replay(rid):
+                if rid in forum_replay_ids and rid not in search_replay_ids:
+                    fmt = extract_format_from_replay_id(rid)
+                    if fmt and to_id(fmt) != to_id(format_tier):
+                        skipped_format_count += 1
+                        continue
                 missing_replay_ids.append(rid)
+
+        if skipped_format_count > 0:
+            logger.info(
+                f"Skipped {skipped_format_count} forum-linked replays whose format does not match '{format_tier}'"
+            )
 
     if missing_replay_ids and not dry_run:
         search_requests_made = len(searched_alts)
@@ -306,15 +341,25 @@ def run_pipeline(
               f"Replay log fetches needed: {len(missing_replay_ids)}. "
               f"Total: ~{search_requests_made + len(missing_replay_ids)}.")
 
-        if not auto_confirm:
+        exceeds_cap = max_replay_fetches is not None and len(missing_replay_ids) > max_replay_fetches
+        should_prompt = (not auto_confirm) or exceeds_cap
+
+        if should_prompt:
             if sys.stdin.isatty():
                 confirm = input("Fetch missing replay logs? [y/N]: ").strip().lower()
                 if confirm not in ("y", "yes"):
                     print("Skipping replay log fetching. Results will use cached data only.")
                     missing_replay_ids = []
             else:
-                logger.warning("Non-interactive mode without --yes; skipping replay log fetch.")
+                logger.warning("Non-interactive mode without --yes (or fetch count exceeds cap); skipping replay log fetch.")
                 missing_replay_ids = []
+
+        if missing_replay_ids and max_replay_fetches is not None and len(missing_replay_ids) > max_replay_fetches:
+            unfetched_count = len(missing_replay_ids) - max_replay_fetches
+            missing_replay_ids = missing_replay_ids[:max_replay_fetches]
+            logger.info(
+                f"Capped replay fetches at {max_replay_fetches}; {unfetched_count} replay logs left unfetched"
+            )
 
     if not dry_run:
         for rid in missing_replay_ids:

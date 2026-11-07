@@ -113,6 +113,12 @@ def parse_args():
         help="Maximum number of HTTP requests for Smogon forum crawling",
     )
     parser.add_argument(
+        "--max-replay-fetches",
+        type=int,
+        default=25,
+        help="Maximum number of live replay-log fetches per run (default: 25)",
+    )
+    parser.add_argument(
         "-y", "--yes",
         action="store_true",
         help="Skip confirmation prompts (auto-approve replay log fetching)",
@@ -275,6 +281,7 @@ def main():
         max_requests=args.max_requests,
         auto_confirm=args.yes,
         no_format_filter=args.no_format_filter,
+        max_replay_fetches=args.max_replay_fetches,
     )
 
     # Print summary at the end

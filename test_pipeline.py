@@ -1123,5 +1123,224 @@ class TestPipelineFormatFiltering(unittest.TestCase):
         self.assertEqual(res["stats"]["other_format"], 1)
 
 
+class TestReplayFetchControl(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_extract_format_from_replay_id(self):
+        from pipeline import extract_format_from_replay_id
+        self.assertEqual(extract_format_from_replay_id("smogtours-gen8ou-770723"), "gen8ou")
+        self.assertEqual(extract_format_from_replay_id("gen8ou-123456"), "gen8ou")
+        self.assertEqual(extract_format_from_replay_id("battle-gen8ou-999"), "gen8ou")
+        self.assertIsNone(extract_format_from_replay_id("invalid"))
+        self.assertIsNone(extract_format_from_replay_id(""))
+
+    def test_forum_linked_replays_with_mismatched_format_are_skipped(self):
+        """Forum-linked replays whose format does not match --format are skipped from fetching."""
+        rid_gen8 = "smogtours-gen8ou-101"
+        rid_vgc = "gen9vgc2023-102"
+        rid_match = "smogtours-gen9ou-103"
+
+        self.db.save_post(
+            post_id="post-crawl-1",
+            thread_id="thread-crawl-1",
+            author="Alice",
+            date="2026-04-01",
+            content="replays",
+            replay_links=[
+                f"https://replay.pokemonshowdown.com/{rid_gen8}",
+                f"https://replay.pokemonshowdown.com/{rid_vgc}",
+                f"https://replay.pokemonshowdown.com/{rid_match}",
+            ],
+            round_label="Round 1",
+            post_url="https://smogon.com/post-crawl-1",
+        )
+
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_log = MagicMock(return_value=raw_log)
+
+        with self.assertLogs("scout.pipeline", level="INFO") as cm:
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                log_fetcher=mock_log,
+                auto_confirm=True,
+            )
+
+        self.assertTrue(
+            any("Skipped 2 forum-linked replays whose format does not match 'gen9ou'" in msg for msg in cm.output)
+        )
+        mock_log.assert_called_once_with(rid_match, delay=1.0)
+
+    def test_search_results_are_never_skipped_by_format_filter(self):
+        """Replays from search results are never skipped by format filter, even if in forum posts."""
+        rid_search = "smogtours-gen8ou-201"
+        search_results = [{"id": rid_search, "uploadtime": 1775000000}]
+
+        self.db.save_post(
+            post_id="post-crawl-2",
+            thread_id="thread-crawl-2",
+            author="Alice",
+            date="2026-04-01",
+            content="replays",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid_search}"],
+            round_label="Round 1",
+            post_url="https://smogon.com/post-crawl-2",
+        )
+
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_log = MagicMock(return_value=raw_log)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: search_results,
+            log_fetcher=mock_log,
+            auto_confirm=True,
+        )
+
+        mock_log.assert_called_once_with(rid_search, delay=1.0)
+
+    def test_max_replay_fetches_cap_and_logging(self):
+        """Fetches beyond max_replay_fetches are not made; unfetched count is logged."""
+        search_results = [
+            {"id": f"gen9ou-test-{i}", "uploadtime": 1775000000 + i}
+            for i in range(5)
+        ]
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_log = MagicMock(return_value=raw_log)
+
+        with patch("builtins.input", return_value="y"), \
+             patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            with self.assertLogs("scout.pipeline", level="INFO") as cm:
+                res = run_pipeline(
+                    player="Alice",
+                    format_tier="gen9ou",
+                    db=self.db,
+                    search_fetcher=lambda **kwargs: search_results,
+                    log_fetcher=mock_log,
+                    auto_confirm=False,
+                    max_replay_fetches=3,
+                )
+
+        self.assertEqual(mock_log.call_count, 3)
+        self.assertTrue(
+            any("Capped replay fetches at 3; 2 replay logs left unfetched" in msg for msg in cm.output)
+        )
+
+    def test_yes_flag_does_not_auto_approve_above_cap_non_interactive(self):
+        """--yes does not auto-approve fetches above cap in non-interactive mode; skips fetch."""
+        search_results = [
+            {"id": f"gen9ou-cap-{i}", "uploadtime": 1775000000 + i}
+            for i in range(4)
+        ]
+        mock_log = MagicMock()
+
+        with patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = False
+            with self.assertLogs("scout.pipeline", level="WARNING") as cm:
+                res = run_pipeline(
+                    player="Alice",
+                    format_tier="gen9ou",
+                    db=self.db,
+                    search_fetcher=lambda **kwargs: search_results,
+                    log_fetcher=mock_log,
+                    auto_confirm=True,
+                    max_replay_fetches=2,
+                )
+
+        mock_log.assert_not_called()
+        self.assertTrue(
+            any("Non-interactive mode without --yes (or fetch count exceeds cap); skipping replay log fetch." in msg for msg in cm.output)
+        )
+
+    def test_yes_flag_prompts_above_cap_interactive_accept(self):
+        """--yes still prompts user when missing fetch count exceeds cap in interactive mode."""
+        search_results = [
+            {"id": f"gen9ou-prompt-{i}", "uploadtime": 1775000000 + i}
+            for i in range(4)
+        ]
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_log = MagicMock(return_value=raw_log)
+
+        with patch("builtins.input", return_value="y") as mock_input, \
+             patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: search_results,
+                log_fetcher=mock_log,
+                auto_confirm=True,
+                max_replay_fetches=2,
+            )
+
+        mock_input.assert_called_once()
+        self.assertEqual(mock_log.call_count, 2)
+
+    def test_yes_flag_prompts_above_cap_interactive_denied(self):
+        """--yes above cap prompts user; if denied, skips fetching."""
+        search_results = [
+            {"id": f"gen9ou-denycap-{i}", "uploadtime": 1775000000 + i}
+            for i in range(4)
+        ]
+        mock_log = MagicMock()
+
+        with patch("builtins.input", return_value="n") as mock_input, \
+             patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: search_results,
+                log_fetcher=mock_log,
+                auto_confirm=True,
+                max_replay_fetches=2,
+            )
+
+        mock_input.assert_called_once()
+        mock_log.assert_not_called()
+
+    def test_cli_max_replay_fetches_parsing(self):
+        """CLI correctly parses --max-replay-fetches default and custom values."""
+        with patch("sys.argv", ["scout.py", "--player", "Alice"]):
+            args = scout.parse_args()
+            self.assertEqual(args.max_replay_fetches, 25)
+
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--max-replay-fetches", "50"]):
+            args = scout.parse_args()
+            self.assertEqual(args.max_replay_fetches, 50)
+
+    @patch("scout.run_pipeline")
+    @patch("sys.stdout")
+    def test_cli_passes_max_replay_fetches_to_pipeline(self, mock_stdout, mock_run):
+        mock_run.return_value = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": ["Alice"],
+            "showdown_names_used": ["Alice"],
+            "confirmed": [],
+            "unconfirmed": [],
+            "stats": {},
+        }
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--max-replay-fetches", "10", "--dry-run"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+            mock_run.assert_called_once()
+            self.assertEqual(mock_run.call_args[1].get("max_replay_fetches"), 10)
+
+
 if __name__ == "__main__":
     unittest.main()
