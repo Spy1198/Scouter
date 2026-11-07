@@ -786,7 +786,7 @@ class MatchClassifier:
                     else:
                         self.confirmed_matches[rid] = record
                 else:
-                    if record is not None and rid not in self.confirmed_matches:
+                    if record is not None and rid not in self.confirmed_matches and rid not in self.unconfirmed_matches:
                         self.unconfirmed_matches[rid] = record
 
     def process_search_replays(
@@ -825,7 +825,7 @@ class MatchClassifier:
                 else:
                     self.confirmed_matches[rid] = record
             else:
-                if record is not None and rid not in self.confirmed_matches:
+                if record is not None and rid not in self.confirmed_matches and rid not in self.unconfirmed_matches:
                     self.unconfirmed_matches[rid] = record
 
     def label_pairing_matches(
