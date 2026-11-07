@@ -794,7 +794,7 @@ class TestPairingBasedLabelling(unittest.TestCase):
         for m in confirmed:
             self.assertNotEqual(m["link_type"], "pairing")
             self.assertIsNone(m["round_label"])
-            self.assertEqual(m["why_not_labelled"], "Replay date outside thread date range")
+            self.assertEqual(m["why_not_labelled"], "no thread covers this replay date")
 
     def test_two_threads_for_the_same_pairing_not_labelled(self):
         """If the same pairing matches more than one thread, do not label it."""
@@ -839,7 +839,7 @@ class TestPairingBasedLabelling(unittest.TestCase):
         m = confirmed[0]
         self.assertNotEqual(m["link_type"], "pairing")
         self.assertIsNone(m["round_label"])
-        self.assertEqual(m["why_not_labelled"], "Pairing matches multiple threads")
+        self.assertEqual(m["why_not_labelled"], "pairing matches more than one thread")
 
     def test_non_smogtours_game_not_labelled(self):
         """Non-smogtours replay (e.g. standard ladder) is not labelled by pairing."""
@@ -874,7 +874,7 @@ class TestPairingBasedLabelling(unittest.TestCase):
         m = confirmed[0]
         self.assertNotEqual(m["link_type"], "pairing")
         self.assertIsNone(m["round_label"])
-        self.assertEqual(m["why_not_labelled"], "Replay is not a smogtours battle")
+        self.assertEqual(m["why_not_labelled"], "ladder game (not a tournament replay)")
 
     def test_host_post_by_target_must_not_label_anything(self):
         """Post authored by the target or naming target as host must not label matches."""
@@ -946,7 +946,7 @@ class TestPairingBasedLabelling(unittest.TestCase):
         m = confirmed[0]
         self.assertNotEqual(m["link_type"], "pairing")
         self.assertIsNone(m["round_label"])
-        self.assertEqual(m["why_not_labelled"], "Thread has no round label")
+        self.assertEqual(m["why_not_labelled"], "thread has no round label")
 
     def test_replay_link_match_preserves_replay_link_type(self):
         """Existing replay-link matches stay link_type='replay' and are not overwritten."""
@@ -1387,7 +1387,136 @@ class TestPairingBasedLabelling(unittest.TestCase):
         m = confirmed[0]
         self.assertNotEqual(m["link_type"], "pairing")
         self.assertIsNone(m["round_label"])
-        self.assertEqual(m["why_not_labelled"], "Pairing matches multiple threads")
+        self.assertEqual(m["why_not_labelled"], "pairing matches more than one thread")
+
+    def test_why_not_labelled_ladder_game(self):
+        """Non-smogtours confirmed match gets 'ladder game (not a tournament replay)' reason."""
+        classifier = MatchClassifier(target_player="Alice")
+        search_replays = [{"id": "gen9ou-12345", "players": ["Alice", "Bob"], "uploadtime": 1775000100}]
+        logs = {"gen9ou-12345": _make_parsed_replay("gen9ou-12345", "Alice", "Bob", "Alice", uploadtime=1775000100)}
+        classifier.process_search_replays(search_replays, log_provider=logs)
+        post = {"post_id": "p-1", "thread_id": "t-1", "date": 1775000000, "content": "Alice vs Bob"}
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        self.assertIsNone(confirmed[0]["round_label"])
+        self.assertEqual(confirmed[0]["why_not_labelled"], "ladder game (not a tournament replay)")
+
+    def test_why_not_labelled_no_thread_covers_replay_date(self):
+        """Smogtours confirmed match outside all thread date ranges gets 'no thread covers this replay date' reason."""
+        classifier = MatchClassifier(target_player="Alice")
+        search_replays = [{"id": "smogtours-gen9ou-100", "players": ["Alice", "Bob"], "uploadtime": 1776000000}]
+        logs = {"smogtours-gen9ou-100": _make_parsed_replay("smogtours-gen9ou-100", "Alice", "Bob", "Alice", uploadtime=1776000000)}
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "p-1",
+            "thread_id": "t-1",
+            "thread_title": "OST XXII - Round 1",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Round 1",
+        }
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        self.assertIsNone(confirmed[0]["round_label"])
+        self.assertEqual(confirmed[0]["why_not_labelled"], "no thread covers this replay date")
+
+    def test_why_not_labelled_no_pairing_post_found_for_players(self):
+        """Smogtours replay covered by thread date but with no pairing post gets 'no pairing post found for these two players' reason."""
+        classifier = MatchClassifier(target_player="Alice")
+        search_replays = [{"id": "smogtours-gen9ou-200", "players": ["Alice", "Bob"], "uploadtime": 1775000100}]
+        logs = {"smogtours-gen9ou-200": _make_parsed_replay("smogtours-gen9ou-200", "Alice", "Bob", "Alice", uploadtime=1775000100)}
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "p-2",
+            "thread_id": "t-2",
+            "thread_title": "OST XXII - Round 1",
+            "content": "Charlie vs Dave\nFrank vs George",
+            "date": 1775000000,
+            "round_label": "Round 1",
+        }
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        self.assertIsNone(confirmed[0]["round_label"])
+        self.assertEqual(confirmed[0]["why_not_labelled"], "no pairing post found for these two players")
+
+    def test_why_not_labelled_pairing_matches_more_than_one_thread(self):
+        """Smogtours replay whose pairing matches multiple date-covering threads gets 'pairing matches more than one thread'."""
+        classifier = MatchClassifier(target_player="Alice")
+        search_replays = [{"id": "smogtours-gen9ou-300", "players": ["Alice", "Bob"], "uploadtime": 1775000100}]
+        logs = {"smogtours-gen9ou-300": _make_parsed_replay("smogtours-gen9ou-300", "Alice", "Bob", "Alice", uploadtime=1775000100)}
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post1 = {
+            "post_id": "p-3a",
+            "thread_id": "t-3a",
+            "thread_title": "Tourney A - Round 1",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Round 1",
+        }
+        post2 = {
+            "post_id": "p-3b",
+            "thread_id": "t-3b",
+            "thread_title": "Tourney B - Week 1",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": "Week 1",
+        }
+        classifier.label_pairing_matches([post1, post2])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        self.assertIsNone(confirmed[0]["round_label"])
+        self.assertEqual(confirmed[0]["why_not_labelled"], "pairing matches more than one thread")
+
+    def test_why_not_labelled_thread_has_no_round_label(self):
+        """Smogtours replay matching thread without round label gets 'thread has no round label' reason."""
+        classifier = MatchClassifier(target_player="Alice")
+        search_replays = [{"id": "smogtours-gen9ou-400", "players": ["Alice", "Bob"], "uploadtime": 1775000100}]
+        logs = {"smogtours-gen9ou-400": _make_parsed_replay("smogtours-gen9ou-400", "Alice", "Bob", "Alice", uploadtime=1775000100)}
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post = {
+            "post_id": "p-4",
+            "thread_id": "t-4",
+            "thread_title": "Discussion Thread",
+            "content": "Alice vs Bob",
+            "date": 1775000000,
+            "round_label": None,
+        }
+        classifier.label_pairing_matches([post])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        self.assertIsNone(confirmed[0]["round_label"])
+        self.assertEqual(confirmed[0]["why_not_labelled"], "thread has no round label")
+
+    def test_resolve_player_matches_assigns_reasons_to_all_unlabelled_confirmed_games(self):
+        """resolve_player_matches ensures confirmed games without round_label carry why_not_labelled."""
+        search_replays = [
+            {"id": "gen9ou-111", "players": ["Alice", "Bob"], "uploadtime": 1775000000},
+            {"id": "smogtours-gen9ou-222", "players": ["Alice", "Charlie"], "uploadtime": 1776000000},
+        ]
+        logs = {
+            "gen9ou-111": _make_parsed_replay("gen9ou-111", "Alice", "Bob", "Alice", uploadtime=1775000000),
+            "smogtours-gen9ou-222": _make_parsed_replay("smogtours-gen9ou-222", "Alice", "Charlie", "Alice", uploadtime=1776000000),
+        }
+        forum_posts = [
+            {"post_id": "p-forum", "thread_id": "t-1", "thread_title": "Tourney", "date": 1775000000, "content": "David vs Frank"}
+        ]
+        result = resolve_player_matches(target_player="Alice", search_replays=search_replays, forum_posts=forum_posts, log_provider=logs)
+        confirmed = {m["replay_id"]: m for m in result["confirmed"]}
+        self.assertEqual(len(confirmed), 2)
+        self.assertEqual(confirmed["gen9ou-111"]["why_not_labelled"], "ladder game (not a tournament replay)")
+        self.assertEqual(confirmed["smogtours-gen9ou-222"]["why_not_labelled"], "no thread covers this replay date")
 
 
 class TestFormatFiltering(unittest.TestCase):

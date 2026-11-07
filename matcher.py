@@ -979,18 +979,17 @@ class MatchClassifier:
             if record.link_type == "replay":
                 continue
 
+            # Non-smogtours replays are ladder games
+            if not record.replay_id.startswith("smogtours-"):
+                record.why_not_labelled = "ladder game (not a tournament replay)"
+                continue
+
             opp_id = to_id(record.opponent)
             stripped_opp_id = to_id(strip_clan_tag(record.opponent))
             occurrences = pairings_by_opp.get(opp_id) or pairings_by_opp.get(stripped_opp_id)
 
-            if not occurrences:
-                # No pairing post found for this opponent
-                continue
-
             # Check candidate threads for this pairing
-            candidate_thread_ids = sorted(list({occ["thread_id"] for occ in occurrences if occ.get("thread_id")}))
-            if not candidate_thread_ids:
-                continue
+            candidate_thread_ids = sorted(list({occ["thread_id"] for occ in occurrences if occ.get("thread_id")})) if occurrences else []
 
             # Filter candidate threads by replay date window first (first post <= replay_ts <= last post + 3 days)
             replay_ts = to_unix_timestamp(record.uploadtime) or to_unix_timestamp(record.date)
@@ -1006,12 +1005,24 @@ class MatchClassifier:
 
             # If more than one thread still fits, keep unlabelled with ambiguity
             if len(fitting_thread_ids) > 1:
-                record.why_not_labelled = "Pairing matches multiple threads"
+                record.why_not_labelled = "pairing matches more than one thread"
                 continue
 
             # If no thread fits the date window
             if not fitting_thread_ids:
-                record.why_not_labelled = "Replay date outside thread date range"
+                has_covering_thread = False
+                if replay_ts is not None:
+                    stored_thread_ids = set(thread_posts_by_id.keys()) | set(threads_map.keys())
+                    for tid in stored_thread_ids:
+                        t_first, t_last = get_thread_bounds(tid)
+                        if t_first is not None and t_last is not None:
+                            if t_first <= replay_ts <= t_last + grace_period:
+                                has_covering_thread = True
+                                break
+                if not has_covering_thread:
+                    record.why_not_labelled = "no thread covers this replay date"
+                else:
+                    record.why_not_labelled = "no pairing post found for these two players"
                 continue
 
             tid = fitting_thread_ids[0]
@@ -1020,12 +1031,7 @@ class MatchClassifier:
 
             # Rule: If the thread has no round label, do not label it
             if not round_label:
-                record.why_not_labelled = "Thread has no round label"
-                continue
-
-            # Rule: Must have a smogtours- ID
-            if not record.replay_id.startswith("smogtours-"):
-                record.why_not_labelled = "Replay is not a smogtours battle"
+                record.why_not_labelled = "thread has no round label"
                 continue
 
             # All rules satisfied: label the game
