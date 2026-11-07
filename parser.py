@@ -73,6 +73,7 @@ def parse_replay_log(replay_data):
 
     players = {}
     teams = {"p1": [], "p2": []}
+    brought = {"p1": set(), "p2": set()}
     nickname_map = {"p1": {}, "p2": {}}
     moves = {"p1": {}, "p2": {}}
     abilities = {"p1": {}, "p2": {}}
@@ -110,6 +111,8 @@ def parse_replay_log(replay_data):
             if side:
                 species = _parse_species_from_details(details)
                 nickname_map[side][nickname] = species
+                if side in brought:
+                    brought[side].add(species)
 
         elif cmd == "move" and len(parts) >= 4:
             slot_str = parts[2]
@@ -182,7 +185,16 @@ def parse_replay_log(replay_data):
     def _build_team_details(side):
         result = []
         for species in teams[side]:
-            entry = {"species": species}
+            is_brought = (
+                species in brought[side]
+                or any(
+                    b == species
+                    or b.startswith(species + "-")
+                    or species.startswith(b + "-")
+                    for b in brought[side]
+                )
+            )
+            entry = {"species": species, "brought": is_brought}
             if species in moves[side]:
                 entry["moves"] = sorted(moves[side][species])
             if species in abilities[side]:
