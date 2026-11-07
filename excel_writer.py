@@ -421,6 +421,139 @@ def build_unconfirmed(ws, results: dict) -> None:
         c6.alignment = LEFT_ALIGN
 
 
+def build_teams_used(ws, results: dict) -> None:
+    """Sheet 4: Teams Used."""
+    # Write Row 1 headers
+    ws.cell(row=1, column=1, value="Team")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=6)
+    ws.cell(row=1, column=7, value="Pokemon")
+    ws.cell(row=1, column=8, value="Games")
+    ws.cell(row=1, column=9, value="Wins")
+    ws.cell(row=1, column=10, value="Losses")
+    ws.cell(row=1, column=11, value="Win %")
+    ws.cell(row=1, column=12, value="Last Used")
+    ws.cell(row=1, column=13, value="Formats")
+
+    style_header_row(ws, 1, 1, 13)
+
+    # Set column widths
+    for c in range(1, 7):
+        ws.column_dimensions[get_column_letter(c)].width = 7.0
+
+    fixed_widths = {
+        7: 45.0,
+        8: 10.0,
+        9: 10.0,
+        10: 10.0,
+        11: 12.0,
+        12: 13.0,
+        13: 18.0,
+    }
+    for col_num, width in fixed_widths.items():
+        ws.column_dimensions[get_column_letter(col_num)].width = width
+
+    confirmed = results.get("confirmed") or []
+
+    def match_recency_key(m: dict) -> tuple[int, str]:
+        ut = m.get("uploadtime")
+        try:
+            if ut is not None and int(ut) > 0:
+                return (int(ut), str(m.get("date") or ""))
+        except (ValueError, TypeError):
+            pass
+        return (0, str(m.get("date") or ""))
+
+    # Group confirmed matches by distinct team (set of species, order-insensitive)
+    teams_map: dict[frozenset[str], list[dict]] = {}
+    for m in confirmed:
+        target_team = m.get("target_team") or []
+        species_list = [extract_species(mon) for mon in target_team]
+        species_list = [s for s in species_list if s]
+        team_key = frozenset(species_list)
+        if team_key not in teams_map:
+            teams_map[team_key] = []
+        teams_map[team_key].append(m)
+
+    team_rows = []
+    for team_key, matches in teams_map.items():
+        games = len(matches)
+        wins = sum(1 for m in matches if (m.get("result") or "").upper() == "WIN")
+        losses = sum(1 for m in matches if (m.get("result") or "").upper() == "LOSS")
+        decided = wins + losses
+        win_pct_str = f"{(wins / decided * 100):.1f}%" if decided > 0 else "0.0%"
+
+        # Most recent game for this team determines species order and Last Used
+        most_recent_match = max(matches, key=match_recency_key)
+        most_recent_team = most_recent_match.get("target_team") or []
+        species_order = [extract_species(mon) for mon in most_recent_team]
+        species_order = [s for s in species_order if s]
+
+        last_used_date = most_recent_match.get("date", "")
+        last_used_key = match_recency_key(most_recent_match)
+
+        # Formats: distinct per-game formatid values, comma-separated
+        formats_list = []
+        for m in matches:
+            fid = m.get("formatid") or results.get("format", "")
+            if fid and str(fid) not in formats_list:
+                formats_list.append(str(fid))
+        formats_str = ", ".join(formats_list)
+
+        team_rows.append({
+            "species_order": species_order,
+            "games": games,
+            "wins": wins,
+            "losses": losses,
+            "win_pct_str": win_pct_str,
+            "last_used_date": last_used_date,
+            "last_used_key": last_used_key,
+            "formats_str": formats_str,
+        })
+
+    # Sort by Games descending, then Last Used oldest first
+    team_rows.sort(key=lambda t: (-t["games"], t["last_used_key"]))
+
+    for idx, t in enumerate(team_rows):
+        r = idx + 2
+        ws.row_dimensions[r].height = 28.0
+
+        for c in range(1, 14):
+            cell = ws.cell(row=r, column=c)
+            cell.font = REGULAR_FONT
+            cell.alignment = LEFT_ALIGN if c in (7, 13) else CENTER_ALIGN
+
+        # Cols 1..6: Sprites under Team header
+        species_order = t["species_order"]
+        for slot in range(6):
+            col_num = 1 + slot
+            c_sprite = ws.cell(row=r, column=col_num, value=None)
+            if slot < len(species_order):
+                sp = species_order[slot]
+                if sp:
+                    embed_sprite(ws, sp, c_sprite.coordinate)
+
+        # Col 7: Pokemon
+        ws.cell(row=r, column=7, value=" / ".join(species_order))
+
+        # Col 8: Games
+        ws.cell(row=r, column=8, value=t["games"])
+
+        # Col 9: Wins
+        ws.cell(row=r, column=9, value=t["wins"])
+
+        # Col 10: Losses
+        ws.cell(row=r, column=10, value=t["losses"])
+
+        # Col 11: Win %
+        ws.cell(row=r, column=11, value=t["win_pct_str"])
+
+        # Col 12: Last Used
+        ws.cell(row=r, column=12, value=t["last_used_date"])
+
+        # Col 13: Formats
+        ws.cell(row=r, column=13, value=t["formats_str"])
+
+
 # Fixed ordered list of sheet builders so sheets 4-8 can be inserted later.
 # Final sheet order:
 # 1. Player Resume
@@ -436,6 +569,7 @@ SHEET_BUILDERS = [
     ("Player Resume", build_player_resume),
     ("Replay Summary", build_replay_summary),
     ("Replay Links", build_replay_links),
+    ("Teams Used", build_teams_used),
     ("Unconfirmed", build_unconfirmed),
 ]
 

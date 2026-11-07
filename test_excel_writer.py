@@ -17,6 +17,7 @@ from excel_writer import (
     LOSS_FILL,
     SHEET_BUILDERS,
     WIN_FILL,
+    build_teams_used,
     build_workbook,
     clean_thread_title,
     get_forum_label,
@@ -146,6 +147,7 @@ class TestExcelWriter(unittest.TestCase):
             "Player Resume",
             "Replay Summary",
             "Replay Links",
+            "Teams Used",
             "Unconfirmed",
         ]
         self.assertEqual(wb.sheetnames, expected_sheets)
@@ -375,7 +377,13 @@ class TestExcelWriter(unittest.TestCase):
         wb = openpyxl.load_workbook(out_path)
         self.assertEqual(
             wb.sheetnames,
-            ["Player Resume", "Replay Summary", "Replay Links", "Unconfirmed"],
+            [
+                "Player Resume",
+                "Replay Summary",
+                "Replay Links",
+                "Teams Used",
+                "Unconfirmed",
+            ],
         )
 
         ws1 = wb["Player Resume"]
@@ -719,6 +727,305 @@ class TestExcelWriter(unittest.TestCase):
         self.assertEqual(c_u3.value, "(no forum label)")
         self.assertIsNotNone(c_u3.hyperlink)
         self.assertEqual(c_u3.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-unconf3")
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_used_same_set_different_order_counts_as_one_team(self, mock_sprite_path):
+        """Verifies same set of species in different order counts as one team, in order of most recent game."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen4ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 1000,
+                    "date": "2026-05-01",
+                    "formatid": "gen4ou",
+                    "target_team": [
+                        {"species": "Garchomp"},
+                        {"species": "Tyranitar"},
+                        {"species": "Heatran"},
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 2000,
+                    "date": "2026-05-10",
+                    "formatid": "gen4ou",
+                    "target_team": [
+                        {"species": "Heatran"},
+                        {"species": "Tyranitar"},
+                        {"species": "Garchomp"},
+                    ],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+
+        # Only 1 data row (row 2)
+        self.assertEqual(ws.cell(row=2, column=7).value, "Heatran / Tyranitar / Garchomp")
+        self.assertEqual(ws.cell(row=2, column=8).value, 2)
+        self.assertEqual(ws.cell(row=2, column=9).value, 2)
+        self.assertEqual(ws.cell(row=2, column=10).value, 0)
+        self.assertEqual(ws.cell(row=2, column=11).value, "100.0%")
+        self.assertEqual(ws.cell(row=2, column=12).value, "2026-05-10")
+        self.assertEqual(ws.cell(row=2, column=13).value, "gen4ou")
+
+        # Short team leaves extra sprite cells blank
+        self.assertIsNone(ws.cell(row=2, column=4).value)
+        self.assertIsNone(ws.cell(row=2, column=5).value)
+        self.assertIsNone(ws.cell(row=2, column=6).value)
+
+        # No row 3
+        self.assertIsNone(ws.cell(row=3, column=1).value)
+        self.assertIsNone(ws.cell(row=3, column=7).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_used_stats_math(self, mock_sprite_path):
+        """Verifies Games/Wins/Losses/Win % math with a WIN, a LOSS, and an UNKNOWN."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "date": "2026-05-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Zapdos"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "date": "2026-05-02",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Zapdos"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "UNKNOWN",
+                    "date": "2026-05-03",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Zapdos"}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+
+        self.assertEqual(ws.cell(row=2, column=8).value, 3)  # Games
+        self.assertEqual(ws.cell(row=2, column=9).value, 1)  # Wins
+        self.assertEqual(ws.cell(row=2, column=10).value, 1)  # Losses
+        self.assertEqual(ws.cell(row=2, column=11).value, "50.0%")  # Win %: 1 / (1 + 1) = 50.0%
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_used_sort_order(self, mock_sprite_path):
+        """Verifies sorting by Games descending, then Last Used oldest first."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                # Team Pikachu: 2 games, most recent 2026-05-15 (uploadtime 1500)
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 1100,
+                    "date": "2026-05-05",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Pikachu"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 1500,
+                    "date": "2026-05-15",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Pikachu"}],
+                },
+                # Team Raichu: 2 games, most recent 2026-05-01 (uploadtime 1000)
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "uploadtime": 900,
+                    "date": "2026-04-20",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Raichu"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 1000,
+                    "date": "2026-05-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Raichu"}],
+                },
+                # Team Mew: 4 games, most recent 2026-05-20 (uploadtime 2000)
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 100,
+                    "date": "2026-01-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Mew"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 200,
+                    "date": "2026-01-02",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Mew"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 300,
+                    "date": "2026-01-03",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Mew"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 2000,
+                    "date": "2026-05-20",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Mew"}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+
+        # Row 2 must be Mew (4 games)
+        self.assertEqual(ws.cell(row=2, column=7).value, "Mew")
+        self.assertEqual(ws.cell(row=2, column=8).value, 4)
+        self.assertEqual(ws.cell(row=2, column=12).value, "2026-05-20")
+
+        # Row 3 must be Raichu (2 games, Last Used 2026-05-01, older than Pikachu's 2026-05-15)
+        self.assertEqual(ws.cell(row=3, column=7).value, "Raichu")
+        self.assertEqual(ws.cell(row=3, column=8).value, 2)
+        self.assertEqual(ws.cell(row=3, column=12).value, "2026-05-01")
+
+        # Row 4 must be Pikachu (2 games, Last Used 2026-05-15)
+        self.assertEqual(ws.cell(row=4, column=7).value, "Pikachu")
+        self.assertEqual(ws.cell(row=4, column=8).value, 2)
+        self.assertEqual(ws.cell(row=4, column=12).value, "2026-05-15")
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_used_formats_column_with_two_formatids(self, mock_sprite_path):
+        """Verifies Formats column lists distinct per-game formatid values, comma-separated."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 1000,
+                    "date": "2026-05-01",
+                    "formatid": "gen7ou",
+                    "target_team": [{"species": "Snorlax"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "uploadtime": 2000,
+                    "date": "2026-05-02",
+                    "formatid": "gen8ou",
+                    "target_team": [{"species": "Snorlax"}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+
+        self.assertEqual(ws.cell(row=2, column=13).value, "gen7ou, gen8ou")
+
+    def test_teams_used_empty_confirmed_list_produces_only_header(self):
+        """Verifies empty confirmed list produces only the header on Teams Used sheet."""
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+
+        # Check header values
+        self.assertEqual(ws.cell(row=1, column=1).value, "Team")
+        self.assertEqual(ws.cell(row=1, column=7).value, "Pokemon")
+        self.assertEqual(ws.cell(row=1, column=8).value, "Games")
+        self.assertEqual(ws.cell(row=1, column=9).value, "Wins")
+        self.assertEqual(ws.cell(row=1, column=10).value, "Losses")
+        self.assertEqual(ws.cell(row=1, column=11).value, "Win %")
+        self.assertEqual(ws.cell(row=1, column=12).value, "Last Used")
+        self.assertEqual(ws.cell(row=1, column=13).value, "Formats")
+
+        # Check dark header styling for header columns
+        header_cols = [1, 7, 8, 9, 10, 11, 12, 13]
+        for c in header_cols:
+            cell = ws.cell(row=1, column=c)
+            self.assertTrue(
+                cell.fill.start_color.rgb.endswith("1F2937"),
+                f"Expected header cell fill 1F2937 for col {c}, got {cell.fill.start_color.rgb}",
+            )
+            self.assertTrue(cell.font.bold, f"Header text must be bold for col {c}")
+            self.assertTrue(
+                cell.font.color.rgb.endswith("FFFFFF"),
+                f"Expected white font color FFFFFF for col {c}, got {cell.font.color.rgb}",
+            )
+
+        # No data rows (only header row exists)
+        self.assertEqual(ws.max_row, 1)
+        self.assertIsNone(ws.cell(row=2, column=1).value)
+        self.assertIsNone(ws.cell(row=2, column=7).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_used_missing_sprite_does_not_crash(self, mock_sprite_path):
+        """Verifies that missing sprite in Teams Used does not crash."""
+        mock_sprite_path.return_value = None
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "date": "2026-05-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "MissingNo"}],
+                }
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        self.assertTrue(os.path.exists(out_path))
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+        self.assertEqual(ws.cell(row=2, column=7).value, "MissingNo")
+        self.assertIsNone(ws.cell(row=2, column=1).value)
 
 
 if __name__ == "__main__":
