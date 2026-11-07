@@ -75,6 +75,12 @@ def parse_args():
         help="Disable format title filter during forum crawl so all threads are eligible",
     )
     parser.add_argument(
+        "--title-contains",
+        type=str,
+        default=None,
+        help="Filter threads whose title contains any of these comma-separated terms (case-insensitive)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Simulate execution making zero network requests and show request estimate",
@@ -199,6 +205,11 @@ def main():
         return 1
 
     since_ts = parse_since_timestamp(args.since)
+    title_contains = (
+        [t.strip().lower() for t in args.title_contains.split(",") if t.strip()]
+        if args.title_contains
+        else None
+    )
 
     # Resolve selected subforums
     selected_subforum_urls = []
@@ -265,6 +276,7 @@ def main():
         db=db,
         max_requests=args.max_requests,
         no_format_filter=args.no_format_filter,
+        title_contains=title_contains,
     )
     print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
 
@@ -282,6 +294,7 @@ def main():
         auto_confirm=args.yes,
         no_format_filter=args.no_format_filter,
         max_replay_fetches=args.max_replay_fetches,
+        title_contains=title_contains,
     )
 
     # Print summary at the end

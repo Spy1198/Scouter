@@ -21,6 +21,7 @@ from crawler import (
     extract_subforum_pagination_next,
     parse_since_timestamp,
     matches_format_filter,
+    matches_title_contains,
     FORMAT_TITLE_PATTERNS,
     SmogonRobotsChecker,
     SmogonCrawler,
@@ -315,6 +316,34 @@ class TestFormatTitlePatterns(unittest.TestCase):
         self.assertFalse(matches_format_filter("", "gen8ou"))
         self.assertFalse(matches_format_filter(None, "gen8ou"))
         self.assertTrue(matches_format_filter("", None))
+
+
+class TestMatchesTitleContains(unittest.TestCase):
+    def test_matches_title_contains_none_or_empty(self):
+        self.assertTrue(matches_title_contains("OU Stour Tour - Round 2", None))
+        self.assertTrue(matches_title_contains(None, None))
+        self.assertTrue(matches_title_contains("OU Stour Tour - Round 2", []))
+        self.assertTrue(matches_title_contains(None, []))
+
+    def test_matches_title_contains_one_term(self):
+        self.assertTrue(matches_title_contains("OU Stour Tour - Round 2", ["stour tour"]))
+        self.assertFalse(matches_title_contains("Ubers Last Chance - Round 1", ["stour tour"]))
+
+    def test_matches_title_contains_several_terms(self):
+        terms = ["stour tour", "ubers"]
+        self.assertTrue(matches_title_contains("OU Stour Tour - Round 2", terms))
+        self.assertTrue(matches_title_contains("Ubers Last Chance - Round 1", terms))
+        self.assertFalse(matches_title_contains("LC Fall Seasonal X - Round 6", terms))
+
+    def test_matches_title_contains_case_insensitive(self):
+        self.assertTrue(matches_title_contains("OU STOUR TOUR - ROUND 2", ["stour tour"]))
+        self.assertTrue(matches_title_contains("ou stour tour - round 2", ["STOUR TOUR"]))
+        self.assertTrue(matches_title_contains("Ou StOuR tOuR - Round 2", ["sToUr ToUr"]))
+
+    def test_matches_title_contains_no_match(self):
+        self.assertFalse(matches_title_contains("Random Tour - Round 1", ["stour tour", "ubers"]))
+        self.assertFalse(matches_title_contains("", ["stour tour"]))
+        self.assertFalse(matches_title_contains(None, ["stour tour"]))
 
 
 class TestCrawlerWorkflows(unittest.TestCase):
@@ -1022,6 +1051,91 @@ class TestCrawlerWorkflows(unittest.TestCase):
         saved_thread = self.db.get_thread("3780035")
         self.assertIsNotNone(saved_thread)
         self.assertEqual(saved_thread["last_post_date"], 1776309829)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_crawl_subforum_with_title_contains(self, mock_get, mock_sleep):
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page_html = make_subforum_page_html(
+            [
+                ("801", "OU Stour Tour - Round 2", 2000),
+                ("802", "Ubers Last Chance - Round 1", 2000),
+                ("803", "LC Fall Seasonal X - Round 6", 2000),
+            ],
+            next_url=None,
+        )
+        thread_html = load_fixture("thread_page.html")
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url == subforum_url:
+                resp.text = page_html
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum(
+            "/forums/forums/tournament.475/",
+            no_format_filter=True,
+            title_contains=["stour tour"],
+        )
+
+        self.assertIn("https://www.smogon.com/forums/threads/801/", requested_urls)
+        self.assertNotIn("https://www.smogon.com/forums/threads/802/", requested_urls)
+        self.assertNotIn("https://www.smogon.com/forums/threads/803/", requested_urls)
+        self.assertEqual(stats["threads_found"], 3)
+        self.assertEqual(stats["threads_crawled"], 1)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_crawl_subforum_without_title_contains_requests_all(self, mock_get, mock_sleep):
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page_html = make_subforum_page_html(
+            [
+                ("801", "OU Stour Tour - Round 2", 2000),
+                ("802", "Ubers Last Chance - Round 1", 2000),
+                ("803", "LC Fall Seasonal X - Round 6", 2000),
+            ],
+            next_url=None,
+        )
+        thread_html = load_fixture("thread_page.html")
+        requested_urls = []
+
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url == subforum_url:
+                resp.text = page_html
+            else:
+                resp.text = thread_html
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum(
+            "/forums/forums/tournament.475/",
+            no_format_filter=True,
+        )
+
+        self.assertIn("https://www.smogon.com/forums/threads/801/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/threads/802/", requested_urls)
+        self.assertIn("https://www.smogon.com/forums/threads/803/", requested_urls)
+        self.assertEqual(stats["threads_found"], 3)
+        self.assertEqual(stats["threads_crawled"], 3)
 
 
 if __name__ == "__main__":

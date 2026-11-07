@@ -482,6 +482,18 @@ def matches_format_filter(title: str, target_format: str | None) -> bool:
     return any(p.lower() in title_lower for p in patterns)
 
 
+def matches_title_contains(title: str | None, terms: list[str] | None) -> bool:
+    """
+    Checks if a thread title contains any of the given terms.
+    If terms is empty or None, returns True (no filter).
+    Matching is case-insensitive.
+    """
+    if not terms:
+        return True
+    title_lower = (title or "").lower()
+    return any(term.lower() in title_lower for term in terms)
+
+
 class SmogonRobotsChecker:
     """Manages fetching and checking robots.txt rules for smogon.com."""
 
@@ -521,6 +533,7 @@ class SmogonCrawler:
         session: requests.Session | None = None,
         target_format: str | None = None,
         no_format_filter: bool = False,
+        title_contains: list[str] | None = None,
     ):
         self.db = db or ScoutingDB(db_path)
         self.user_agent = user_agent
@@ -531,6 +544,7 @@ class SmogonCrawler:
         self.consecutive_limit_stop = consecutive_limit_stop
         self.target_format = target_format
         self.no_format_filter = no_format_filter
+        self.title_contains = title_contains
         self._in_crawl = False
 
         self.session = session or requests.Session()
@@ -736,6 +750,7 @@ class SmogonCrawler:
         target_format: str | None = None,
         format_tier: str | None = None,
         no_format_filter: bool = False,
+        title_contains: list[str] | None = None,
     ) -> dict:
         """
         Crawls a tournament subforum:
@@ -749,6 +764,11 @@ class SmogonCrawler:
         """
         effective_format = target_format or format_tier or self.target_format
         effective_no_format = no_format_filter or getattr(self, "no_format_filter", False)
+        effective_title_contains = (
+            title_contains
+            if title_contains is not None
+            else getattr(self, "title_contains", None)
+        )
         if effective_no_format and not getattr(self, "_in_crawl", False):
             logger.info("format filter disabled for forum crawl")
         full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
@@ -760,6 +780,7 @@ class SmogonCrawler:
             "threads_skipped_unchanged": 0,
             "threads_skipped_since": 0,
             "threads_skipped_format": 0,
+            "threads_skipped_title": 0,
             "posts_saved": 0,
         }
 
@@ -796,6 +817,12 @@ class SmogonCrawler:
                         stats["threads_skipped_format"] += 1
                         logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match format '{effective_format}'")
                         continue
+
+                # Optional title contains filter
+                if not matches_title_contains(title, effective_title_contains):
+                    stats["threads_skipped_title"] += 1
+                    logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match title_contains {effective_title_contains}")
+                    continue
 
                 # Filter by "since" date
                 if since_timestamp and last_post_date and last_post_date < since_timestamp:
@@ -859,6 +886,7 @@ class SmogonCrawler:
         target_format: str | None = None,
         format_tier: str | None = None,
         no_format_filter: bool = False,
+        title_contains: list[str] | None = None,
     ) -> dict:
         """
         Main entry point for crawling a list of tournament subforums.
@@ -869,6 +897,11 @@ class SmogonCrawler:
 
         effective_format = target_format or format_tier or self.target_format
         effective_no_format = no_format_filter or getattr(self, "no_format_filter", False)
+        effective_title_contains = (
+            title_contains
+            if title_contains is not None
+            else getattr(self, "title_contains", None)
+        )
         if effective_no_format:
             logger.info("format filter disabled for forum crawl")
             self._in_crawl = True
@@ -880,6 +913,7 @@ class SmogonCrawler:
             "threads_crawled": 0,
             "threads_skipped_unchanged": 0,
             "threads_skipped_format": 0,
+            "threads_skipped_title": 0,
             "posts_saved": 0,
             "subforum_details": [],
         }
@@ -891,11 +925,13 @@ class SmogonCrawler:
                     since_timestamp=since_timestamp,
                     target_format=effective_format,
                     no_format_filter=effective_no_format,
+                    title_contains=effective_title_contains,
                 )
                 overall_stats["threads_found"] += subforum_stats["threads_found"]
                 overall_stats["threads_crawled"] += subforum_stats["threads_crawled"]
                 overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
                 overall_stats["threads_skipped_format"] += subforum_stats.get("threads_skipped_format", 0)
+                overall_stats["threads_skipped_title"] += subforum_stats.get("threads_skipped_title", 0)
                 overall_stats["posts_saved"] += subforum_stats["posts_saved"]
                 overall_stats["subforum_details"].append(subforum_stats)
 
