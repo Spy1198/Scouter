@@ -17,6 +17,7 @@ from excel_writer import (
     LOSS_FILL,
     SHEET_BUILDERS,
     WIN_FILL,
+    build_teams_details,
     build_teams_used,
     build_workbook,
     clean_thread_title,
@@ -148,6 +149,8 @@ class TestExcelWriter(unittest.TestCase):
             "Replay Summary",
             "Replay Links",
             "Teams Used",
+            "Teams Details",
+            "Opponent Teams Details",
             "Unconfirmed",
         ]
         self.assertEqual(wb.sheetnames, expected_sheets)
@@ -382,6 +385,8 @@ class TestExcelWriter(unittest.TestCase):
                 "Replay Summary",
                 "Replay Links",
                 "Teams Used",
+                "Teams Details",
+                "Opponent Teams Details",
                 "Unconfirmed",
             ],
         )
@@ -1026,6 +1031,395 @@ class TestExcelWriter(unittest.TestCase):
         ws = wb["Teams Used"]
         self.assertEqual(ws.cell(row=2, column=7).value, "MissingNo")
         self.assertIsNone(ws.cell(row=2, column=1).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_used_row_fill_colors(self, mock_sprite_path):
+        """Verifies Teams Used rows have green fill for win record, red for loss record, grey for even."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                # Team Green: 2 wins, 0 losses -> WIN_FILL
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 3000,
+                    "date": "2026-05-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Venusaur"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 3100,
+                    "date": "2026-05-02",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Venusaur"}],
+                },
+                # Team Red: 0 wins, 2 losses -> LOSS_FILL
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "uploadtime": 2000,
+                    "date": "2026-04-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Charizard"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "uploadtime": 2100,
+                    "date": "2026-04-02",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Charizard"}],
+                },
+                # Team Grey: 1 win, 1 loss -> GREY_FILL
+                {
+                    "player": "Alice",
+                    "result": "WIN",
+                    "uploadtime": 1000,
+                    "date": "2026-03-01",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Blastoise"}],
+                },
+                {
+                    "player": "Alice",
+                    "result": "LOSS",
+                    "uploadtime": 1100,
+                    "date": "2026-03-02",
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Blastoise"}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Used"]
+
+        # All 3 teams have 2 games, sorted by Last Used oldest first:
+        # Row 2: Blastoise (Last Used 2026-03-02) -> 1 win, 1 loss -> GREY_FILL
+        # Row 3: Charizard (Last Used 2026-04-02) -> 0 wins, 2 losses -> LOSS_FILL
+        # Row 4: Venusaur (Last Used 2026-05-02) -> 2 wins, 0 losses -> WIN_FILL
+        self.assertEqual(ws.cell(row=2, column=7).value, "Blastoise")
+        for c in range(1, 14):
+            self.assertTrue(ws.cell(row=2, column=c).fill.start_color.rgb.endswith("E2E3E5"))
+
+        self.assertEqual(ws.cell(row=3, column=7).value, "Charizard")
+        for c in range(1, 14):
+            self.assertTrue(ws.cell(row=3, column=c).fill.start_color.rgb.endswith("F8D7DA"))
+
+        self.assertEqual(ws.cell(row=4, column=7).value, "Venusaur")
+        for c in range(1, 14):
+            self.assertTrue(ws.cell(row=4, column=c).fill.start_color.rgb.endswith("D1E7DD"))
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_details_structure_and_values(self, mock_sprite_path):
+        """Verifies Teams Details layout: header, sprites, rows Pokemon/Ability/Item/Tera/Move 1-4, blank row between blocks."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-05-15",
+                    "uploadtime": 2000,
+                    "formatid": "gen9ou",
+                    "thread_title": "Smogon Masters IV - Round 7 [4-2]",
+                    "post_url": "https://www.smogon.com/forums/posts/201/",
+                    "target_team": [
+                        {
+                            "species": "Great Tusk",
+                            "ability": "Protosynthesis",
+                            "item": "Booster Energy",
+                            "tera_type": "Ice",
+                            "moves": ["Close Combat", "Earthquake", "Ice Spinner", "Rapid Spin"],
+                        },
+                        {
+                            "species": "Kingambit",
+                            "ability": "Supreme Overlord",
+                            "item": "Leftovers",
+                            "tera_type": "Flying",
+                            "moves": ["Kowtow Cleave", "Sucker Punch", "Iron Head", "Swords Dance"],
+                        },
+                    ],
+                    "opponent_team": [
+                        {
+                            "species": "Dondozo",
+                            "ability": "Unaware",
+                            "item": "Heavy-Duty Boots",
+                            "tera_type": "Grass",
+                            "moves": ["Waterfall", "Rest", "Sleep Talk", "Body Press"],
+                        }
+                    ],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "LOSS",
+                    "date": "2026-05-01",
+                    "uploadtime": 1000,
+                    "formatid": "gen9ou",
+                    "round_label": "Round 1",
+                    "post_url": "https://www.smogon.com/forums/posts/101/",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Raichu"}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Details"]
+
+        # Block 1: Newest match (uploadtime 2000, date 2026-05-15)
+        # Row 1: Header row
+        # Col A: Tournament/Week hyperlinked
+        c_a1 = ws.cell(row=1, column=1)
+        self.assertEqual(c_a1.value, "Smogon Masters IV - Round 7 [4-2]")
+        self.assertIsNotNone(c_a1.hyperlink)
+        self.assertEqual(c_a1.hyperlink.target, "https://www.smogon.com/forums/posts/201/")
+
+        # Cols B..F merged: "Alice vs Bob  2026-05-15  gen9ou"
+        self.assertEqual(ws.cell(row=1, column=2).value, "Alice vs Bob  2026-05-15  gen9ou")
+        self.assertTrue(ws.cell(row=1, column=2).fill.start_color.rgb.endswith("1F2937"))
+        self.assertTrue(ws.cell(row=1, column=2).font.bold)
+
+        # Col G: Tag cell "WIN" with green fill
+        c_tag1 = ws.cell(row=1, column=7)
+        self.assertEqual(c_tag1.value, "WIN")
+        self.assertTrue(c_tag1.fill.start_color.rgb.endswith("D1E7DD"))
+
+        # Row 2: Sprite row (Col A is None)
+        self.assertIsNone(ws.cell(row=2, column=1).value)
+
+        # Rows 3..10: Pokemon, Ability, Item, Tera, Move 1..4
+        expected_labels = [
+            "Pokemon",
+            "Ability",
+            "Item",
+            "Tera",
+            "Move 1",
+            "Move 2",
+            "Move 3",
+            "Move 4",
+        ]
+        for idx, lbl in enumerate(expected_labels, start=3):
+            self.assertEqual(ws.cell(row=idx, column=1).value, lbl)
+
+        # Great Tusk slot (Col B)
+        self.assertEqual(ws.cell(row=3, column=2).value, "Great Tusk")
+        self.assertEqual(ws.cell(row=4, column=2).value, "Protosynthesis")
+        self.assertEqual(ws.cell(row=5, column=2).value, "Booster Energy")
+        self.assertEqual(ws.cell(row=6, column=2).value, "Ice")
+        self.assertEqual(ws.cell(row=7, column=2).value, "Close Combat")
+        self.assertEqual(ws.cell(row=8, column=2).value, "Earthquake")
+        self.assertEqual(ws.cell(row=9, column=2).value, "Ice Spinner")
+        self.assertEqual(ws.cell(row=10, column=2).value, "Rapid Spin")
+
+        # Kingambit slot (Col C)
+        self.assertEqual(ws.cell(row=3, column=3).value, "Kingambit")
+        self.assertEqual(ws.cell(row=4, column=3).value, "Supreme Overlord")
+        self.assertEqual(ws.cell(row=5, column=3).value, "Leftovers")
+        self.assertEqual(ws.cell(row=6, column=3).value, "Flying")
+        self.assertEqual(ws.cell(row=7, column=3).value, "Kowtow Cleave")
+        self.assertEqual(ws.cell(row=8, column=3).value, "Sucker Punch")
+        self.assertEqual(ws.cell(row=9, column=3).value, "Iron Head")
+        self.assertEqual(ws.cell(row=10, column=3).value, "Swords Dance")
+
+        # Empty slots in block 1 (Cols D..G)
+        for col_idx in range(4, 8):
+            for r_idx in range(3, 11):
+                self.assertIsNone(ws.cell(row=r_idx, column=col_idx).value)
+
+        # Row 11: Blank row between blocks
+        for c in range(1, 8):
+            self.assertIsNone(ws.cell(row=11, column=c).value)
+
+        # Block 2: Older match starts at Row 12
+        c_a12 = ws.cell(row=12, column=1)
+        self.assertEqual(c_a12.value, "Round 1")
+        self.assertIsNotNone(c_a12.hyperlink)
+        self.assertEqual(c_a12.hyperlink.target, "https://www.smogon.com/forums/posts/101/")
+
+        self.assertEqual(ws.cell(row=12, column=2).value, "Alice vs Charlie  2026-05-01  gen9ou")
+        c_tag2 = ws.cell(row=12, column=7)
+        self.assertEqual(c_tag2.value, "LOSS")
+        self.assertTrue(c_tag2.fill.start_color.rgb.endswith("F8D7DA"))
+
+        # Row 14: Pokemon row for block 2
+        self.assertEqual(ws.cell(row=14, column=1).value, "Pokemon")
+        self.assertEqual(ws.cell(row=14, column=2).value, "Pikachu")
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_details_flipped_tag_on_opponent_sheet(self, mock_sprite_path):
+        """Verifies Opponent Teams Details flips header and result tag (WIN -> LOSS, LOSS -> WIN, UNKNOWN -> UNKNOWN)."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-05-15",
+                    "uploadtime": 3000,
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Raichu"}],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "LOSS",
+                    "date": "2026-05-10",
+                    "uploadtime": 2000,
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Meowth"}],
+                },
+                {
+                    "player": "Alice",
+                    "opponent": "Dave",
+                    "result": "UNKNOWN",
+                    "date": "2026-05-05",
+                    "uploadtime": 1000,
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "Pikachu"}],
+                    "opponent_team": [{"species": "Psyduck"}],
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+
+        ws_target = wb["Teams Details"]
+        ws_opp = wb["Opponent Teams Details"]
+
+        # 1. Target sheet checks
+        # Game 1: WIN
+        self.assertEqual(ws_target.cell(row=1, column=2).value, "Alice vs Bob  2026-05-15  gen9ou")
+        self.assertEqual(ws_target.cell(row=1, column=7).value, "WIN")
+        self.assertTrue(ws_target.cell(row=1, column=7).fill.start_color.rgb.endswith("D1E7DD"))
+        self.assertEqual(ws_target.cell(row=3, column=2).value, "Pikachu")
+
+        # Game 2: LOSS (row 12)
+        self.assertEqual(ws_target.cell(row=12, column=2).value, "Alice vs Charlie  2026-05-10  gen9ou")
+        self.assertEqual(ws_target.cell(row=12, column=7).value, "LOSS")
+        self.assertTrue(ws_target.cell(row=12, column=7).fill.start_color.rgb.endswith("F8D7DA"))
+
+        # Game 3: UNKNOWN (row 23)
+        self.assertEqual(ws_target.cell(row=23, column=2).value, "Alice vs Dave  2026-05-05  gen9ou")
+        self.assertEqual(ws_target.cell(row=23, column=7).value, "UNKNOWN")
+        self.assertTrue(ws_target.cell(row=23, column=7).fill.start_color.rgb.endswith("E2E3E5"))
+
+        # 2. Opponent sheet checks (flipped header, flipped tag, opponent species)
+        # Game 1: WIN flips to LOSS (red)
+        self.assertEqual(ws_opp.cell(row=1, column=2).value, "Bob vs Alice  2026-05-15  gen9ou")
+        self.assertEqual(ws_opp.cell(row=1, column=7).value, "LOSS")
+        self.assertTrue(ws_opp.cell(row=1, column=7).fill.start_color.rgb.endswith("F8D7DA"))
+        self.assertEqual(ws_opp.cell(row=3, column=2).value, "Raichu")
+
+        # Game 2: LOSS flips to WIN (green)
+        self.assertEqual(ws_opp.cell(row=12, column=2).value, "Charlie vs Alice  2026-05-10  gen9ou")
+        self.assertEqual(ws_opp.cell(row=12, column=7).value, "WIN")
+        self.assertTrue(ws_opp.cell(row=12, column=7).fill.start_color.rgb.endswith("D1E7DD"))
+        self.assertEqual(ws_opp.cell(row=14, column=2).value, "Meowth")
+
+        # Game 3: UNKNOWN stays UNKNOWN (grey)
+        self.assertEqual(ws_opp.cell(row=23, column=2).value, "Dave vs Alice  2026-05-05  gen9ou")
+        self.assertEqual(ws_opp.cell(row=23, column=7).value, "UNKNOWN")
+        self.assertTrue(ws_opp.cell(row=23, column=7).fill.start_color.rgb.endswith("E2E3E5"))
+        self.assertEqual(ws_opp.cell(row=25, column=2).value, "Psyduck")
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_details_blank_missing_data(self, mock_sprite_path):
+        """Verifies missing fields (ability, item, tera, moves) and short teams leave cells blank (None)."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-05-01",
+                    "uploadtime": 1000,
+                    "formatid": "gen9ou",
+                    "target_team": [
+                        {
+                            "species": "Ditto",
+                            # Missing ability, item, tera, and only 1 move
+                            "moves": ["Transform"],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Teams Details"]
+
+        # Slot 1: Ditto
+        self.assertEqual(ws.cell(row=3, column=2).value, "Ditto")
+        self.assertIsNone(ws.cell(row=4, column=2).value)  # Ability is None
+        self.assertIsNone(ws.cell(row=5, column=2).value)  # Item is None
+        self.assertIsNone(ws.cell(row=6, column=2).value)  # Tera is None
+        self.assertEqual(ws.cell(row=7, column=2).value, "Transform")  # Move 1
+        self.assertIsNone(ws.cell(row=8, column=2).value)  # Move 2 is None
+        self.assertIsNone(ws.cell(row=9, column=2).value)  # Move 3 is None
+        self.assertIsNone(ws.cell(row=10, column=2).value)  # Move 4 is None
+
+        # Slots 2..6: completely blank (None)
+        for c in range(3, 8):
+            for r in range(3, 11):
+                self.assertIsNone(ws.cell(row=r, column=c).value)
+
+    @patch("excel_writer.get_sprite_path")
+    def test_teams_details_missing_sprite_does_not_crash(self, mock_sprite_path):
+        """Verifies that unresolvable sprite in Teams Details does not crash workbook creation."""
+        mock_sprite_path.return_value = None
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-05-01",
+                    "uploadtime": 1000,
+                    "formatid": "gen9ou",
+                    "target_team": [{"species": "MissingNo"}],
+                    "opponent_team": [{"species": "Ghost"}],
+                }
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        self.assertTrue(os.path.exists(out_path))
+        wb = openpyxl.load_workbook(out_path)
+
+        ws_target = wb["Teams Details"]
+        self.assertEqual(ws_target.cell(row=3, column=2).value, "MissingNo")
+        self.assertIsNone(ws_target.cell(row=2, column=2).value)
+
+        ws_opp = wb["Opponent Teams Details"]
+        self.assertEqual(ws_opp.cell(row=3, column=2).value, "Ghost")
+        self.assertIsNone(ws_opp.cell(row=2, column=2).value)
 
 
 if __name__ == "__main__":

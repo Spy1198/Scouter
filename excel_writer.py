@@ -517,8 +517,18 @@ def build_teams_used(ws, results: dict) -> None:
         r = idx + 2
         ws.row_dimensions[r].height = 28.0
 
+        wins = t["wins"]
+        losses = t["losses"]
+        if wins > losses:
+            row_fill = WIN_FILL
+        elif losses > wins:
+            row_fill = LOSS_FILL
+        else:
+            row_fill = GREY_FILL
+
         for c in range(1, 14):
             cell = ws.cell(row=r, column=c)
+            cell.fill = row_fill
             cell.font = REGULAR_FONT
             cell.alignment = LEFT_ALIGN if c in (7, 13) else CENTER_ALIGN
 
@@ -554,6 +564,180 @@ def build_teams_used(ws, results: dict) -> None:
         ws.cell(row=r, column=13, value=t["formats_str"])
 
 
+def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
+    """Sheet 5 & 6: Teams Details (target_team) and Opponent Teams Details (opponent_team)."""
+    ws.column_dimensions["A"].width = 25.0
+    for c in range(2, 8):
+        ws.column_dimensions[get_column_letter(c)].width = 16.0
+
+    confirmed = sort_matches_newest_first(results.get("confirmed") or [])
+    tag_font = Font(name="Calibri", size=11, bold=True)
+
+    field_rows = [
+        ("Pokemon", lambda m: m.get("species")),
+        ("Ability", lambda m: m.get("ability")),
+        ("Item", lambda m: m.get("item")),
+        ("Tera", lambda m: m.get("tera")),
+        ("Move 1", lambda m: m.get("move1")),
+        ("Move 2", lambda m: m.get("move2")),
+        ("Move 3", lambda m: m.get("move3")),
+        ("Move 4", lambda m: m.get("move4")),
+    ]
+
+    start_row = 1
+    for m in confirmed:
+        if side == "opponent_team":
+            p_first = str(m.get("opponent") or "")
+            p_second = str(m.get("player") or "")
+            team = m.get("opponent_team") or m.get("p2_team") or []
+        else:
+            p_first = str(m.get("player") or "")
+            p_second = str(m.get("opponent") or "")
+            team = m.get("target_team") or m.get("p1_team") or []
+
+        res_raw = (m.get("result") or "").upper()
+        if side == "opponent_team":
+            if res_raw == "WIN":
+                tag_text = "LOSS"
+                tag_fill = LOSS_FILL
+            elif res_raw == "LOSS":
+                tag_text = "WIN"
+                tag_fill = WIN_FILL
+            elif res_raw == "TIE":
+                tag_text = "TIE"
+                tag_fill = GREY_FILL
+            else:
+                tag_text = "UNKNOWN"
+                tag_fill = GREY_FILL
+        else:
+            if res_raw == "WIN":
+                tag_text = "WIN"
+                tag_fill = WIN_FILL
+            elif res_raw == "LOSS":
+                tag_text = "LOSS"
+                tag_fill = LOSS_FILL
+            elif res_raw == "TIE":
+                tag_text = "TIE"
+                tag_fill = GREY_FILL
+            else:
+                tag_text = "UNKNOWN"
+                tag_fill = GREY_FILL
+
+        # Header row (row 1 of block)
+        ws.row_dimensions[start_row].height = 25.0
+
+        label, link = get_forum_label(m)
+        cell_a = ws.cell(row=start_row, column=1, value=label)
+        if link:
+            cell_a.hyperlink = link
+            cell_a.font = HYPERLINK_FONT
+        else:
+            cell_a.font = REGULAR_FONT
+        cell_a.alignment = LEFT_ALIGN
+
+        date_str = str(m.get("date") or "")
+        fmt_str = str(m.get("formatid") or results.get("format") or "")
+        header_parts = [f"{p_first} vs {p_second}"]
+        if date_str:
+            header_parts.append(date_str)
+        if fmt_str:
+            header_parts.append(fmt_str)
+        header_text = "  ".join(header_parts)
+
+        ws.merge_cells(start_row=start_row, start_column=2, end_row=start_row, end_column=6)
+        for c in range(2, 7):
+            c_hdr = ws.cell(row=start_row, column=c)
+            c_hdr.fill = HEADER_FILL
+            c_hdr.font = HEADER_FONT
+            c_hdr.alignment = HEADER_ALIGN
+        ws.cell(row=start_row, column=2, value=header_text)
+
+        c_tag = ws.cell(row=start_row, column=7, value=tag_text)
+        c_tag.fill = tag_fill
+        c_tag.font = tag_font
+        c_tag.alignment = CENTER_ALIGN
+
+        # Row 2 of block: Sprites
+        sprite_row = start_row + 1
+        ws.row_dimensions[sprite_row].height = 28.0
+        ws.cell(row=sprite_row, column=1, value=None)
+
+        slots_data = []
+        for slot in range(6):
+            col_num = 2 + slot
+            c_sprite = ws.cell(row=sprite_row, column=col_num, value=None)
+            if slot < len(team):
+                mon = team[slot]
+                if isinstance(mon, dict):
+                    sp = extract_species(mon)
+                    moves = mon.get("moves") or []
+                    slots_data.append({
+                        "species": sp,
+                        "ability": str(mon.get("ability") or "").strip() or None,
+                        "item": str(mon.get("item") or "").strip() or None,
+                        "tera": str(mon.get("tera_type") or mon.get("tera") or "").strip() or None,
+                        "move1": str(moves[0]).strip() if len(moves) > 0 and moves[0] else None,
+                        "move2": str(moves[1]).strip() if len(moves) > 1 and moves[1] else None,
+                        "move3": str(moves[2]).strip() if len(moves) > 2 and moves[2] else None,
+                        "move4": str(moves[3]).strip() if len(moves) > 3 and moves[3] else None,
+                    })
+                elif isinstance(mon, str):
+                    sp = extract_species(mon)
+                    slots_data.append({
+                        "species": sp,
+                        "ability": None,
+                        "item": None,
+                        "tera": None,
+                        "move1": None,
+                        "move2": None,
+                        "move3": None,
+                        "move4": None,
+                    })
+                else:
+                    sp = ""
+                    slots_data.append({
+                        "species": None,
+                        "ability": None,
+                        "item": None,
+                        "tera": None,
+                        "move1": None,
+                        "move2": None,
+                        "move3": None,
+                        "move4": None,
+                    })
+                if sp:
+                    embed_sprite(ws, sp, c_sprite.coordinate)
+            else:
+                slots_data.append({
+                    "species": None,
+                    "ability": None,
+                    "item": None,
+                    "tera": None,
+                    "move1": None,
+                    "move2": None,
+                    "move3": None,
+                    "move4": None,
+                })
+
+        # Rows 3..10 of block: Pokemon, Ability, Item, Tera, Move 1..4
+        for offset, (row_label, getter) in enumerate(field_rows, start=2):
+            r = start_row + offset
+            ws.row_dimensions[r].height = 20.0
+
+            lbl_cell = ws.cell(row=r, column=1, value=row_label)
+            lbl_cell.font = REGULAR_FONT
+            lbl_cell.alignment = LEFT_ALIGN
+
+            for slot in range(6):
+                col_num = 2 + slot
+                val = getter(slots_data[slot])
+                slot_cell = ws.cell(row=r, column=col_num, value=val if val else None)
+                slot_cell.font = REGULAR_FONT
+                slot_cell.alignment = CENTER_ALIGN
+
+        start_row += 11
+
+
 # Fixed ordered list of sheet builders so sheets 4-8 can be inserted later.
 # Final sheet order:
 # 1. Player Resume
@@ -570,6 +754,8 @@ SHEET_BUILDERS = [
     ("Replay Summary", build_replay_summary),
     ("Replay Links", build_replay_links),
     ("Teams Used", build_teams_used),
+    ("Teams Details", lambda ws, res: build_teams_details(ws, res, side="target_team")),
+    ("Opponent Teams Details", lambda ws, res: build_teams_details(ws, res, side="opponent_team")),
     ("Unconfirmed", build_unconfirmed),
 ]
 
