@@ -529,13 +529,13 @@ class MatchClassifier:
             p2_id = to_id(p2)
 
             # Check if one of the replay players matches a declared opponent of the target player
-            if p2_id in declared_opponents:
+            if self.is_target_player(post_author) and p2_id in declared_opponents:
                 # p2 is opponent; p1 must be target player's alt
                 target_side = "p1"
                 player_name = p1
                 opponent_name = p2
                 self.add_alt(p1)
-            elif p1_id in declared_opponents:
+            elif self.is_target_player(post_author) and p1_id in declared_opponents:
                 # p1 is opponent; p2 must be target player's alt
                 target_side = "p2"
                 player_name = p2

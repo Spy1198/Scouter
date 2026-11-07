@@ -203,6 +203,32 @@ class TestEdgeCase1PlayerUsingAltName(unittest.TestCase):
         self.assertEqual(confirmed[0]["opponent"], "Bob")
         self.assertIn("secretalt42", classifier.get_scouted_alts())
 
+    def test_third_party_post_declared_opponent_does_not_add_alt(self):
+        """Negative: post_author is a third party ('Manager'), declared_opponents contains 'Opponent1', replay is 'SomeAlt vs Opponent1': assert SomeAlt is NOT added as an alt."""
+        classifier = MatchClassifier(target_player="Alice", db=self.db)
+        replay = _make_parsed_replay("r-neg", p1="SomeAlt", p2="Opponent1", winner="SomeAlt")
+        forum_context = {
+            "post_author": "Manager",
+            "declared_opponents": ["Opponent1"],
+        }
+        is_conf, match = classifier.classify_replay(replay, forum_context=forum_context)
+        self.assertFalse(is_conf)
+        self.assertNotIn("somealt", classifier.get_scouted_alts())
+
+    def test_target_post_declared_opponent_adds_alt(self):
+        """Positive: post_author is the target, same replay: assert SomeAlt IS added as an alt."""
+        classifier = MatchClassifier(target_player="Alice", db=self.db)
+        replay = _make_parsed_replay("r-pos", p1="SomeAlt", p2="Opponent1", winner="SomeAlt")
+        forum_context = {
+            "post_author": "Alice",
+            "declared_opponents": ["Opponent1"],
+        }
+        is_conf, match = classifier.classify_replay(replay, forum_context=forum_context)
+        self.assertTrue(is_conf)
+        self.assertIn("somealt", classifier.get_scouted_alts())
+        self.assertEqual(match.player, "SomeAlt")
+        self.assertEqual(match.opponent, "Opponent1")
+
 
 class TestEdgeCase2ForumNameDiffersFromShowdownName(unittest.TestCase):
     """Edge Case 2: A forum name that differs from the Showdown name."""
