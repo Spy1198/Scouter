@@ -319,14 +319,21 @@ def run_pipeline(
     missing_replay_ids = []
     skipped_format_count = 0
     if not dry_run:
+        missing_search = []
+        missing_forum = []
         for rid in seen_replay_ids:
             if not db.get_replay(rid):
-                if rid in forum_replay_ids and rid not in search_replay_ids:
-                    fmt = extract_format_from_replay_id(rid)
-                    if fmt and to_id(fmt) != to_id(format_tier):
-                        skipped_format_count += 1
-                        continue
-                missing_replay_ids.append(rid)
+                if rid in search_replay_ids:
+                    missing_search.append(rid)
+                else:
+                    if rid in forum_replay_ids:
+                        fmt = extract_format_from_replay_id(rid)
+                        if fmt and to_id(fmt) != to_id(format_tier):
+                            skipped_format_count += 1
+                            continue
+                    missing_forum.append(rid)
+
+        missing_replay_ids = sorted(missing_search) + sorted(missing_forum)
 
         if skipped_format_count > 0:
             logger.info(
@@ -335,11 +342,13 @@ def run_pipeline(
 
     if missing_replay_ids and not dry_run:
         search_requests_made = len(searched_alts)
+        n_missing = len(missing_replay_ids)
+        will_fetch = min(n_missing, max_replay_fetches) if max_replay_fetches is not None else n_missing
         print(f"\nShowdown search complete. {len(seen_replay_ids)} replays found, "
-              f"{len(missing_replay_ids)} logs missing from cache.")
+              f"{n_missing} logs missing from cache.")
         print(f"Requests so far: {search_requests_made}. "
-              f"Replay log fetches needed: {len(missing_replay_ids)}. "
-              f"Total: ~{search_requests_made + len(missing_replay_ids)}.")
+              f"Replay log fetches needed: {n_missing} (cap: {max_replay_fetches}, will fetch {will_fetch}). "
+              f"Total: ~{search_requests_made + will_fetch}.")
 
         exceeds_cap = max_replay_fetches is not None and len(missing_replay_ids) > max_replay_fetches
         should_prompt = (not auto_confirm) or exceeds_cap

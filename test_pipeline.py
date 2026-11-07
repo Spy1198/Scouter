@@ -1341,6 +1341,53 @@ class TestReplayFetchControl(unittest.TestCase):
             mock_run.assert_called_once()
             self.assertEqual(mock_run.call_args[1].get("max_replay_fetches"), 10)
 
+    @patch("sys.stdout")
+    def test_missing_replay_fetch_ordering_search_first_then_forum_alphabetical(self, mock_stdout):
+        """Search replays come first, then forum-only ones, each group sorted alphabetically."""
+        search_results = [
+            {"id": "gen9ou-200", "uploadtime": 1775000000},
+            {"id": "gen9ou-100", "uploadtime": 1775000100},
+        ]
+
+        self.db.save_post(
+            post_id="post-crawl-order",
+            thread_id="thread-crawl-order",
+            author="Alice",
+            date="2026-04-01",
+            content="replays",
+            replay_links=[
+                "https://replay.pokemonshowdown.com/gen9ou-400",
+                "https://replay.pokemonshowdown.com/gen9ou-200",
+                "https://replay.pokemonshowdown.com/gen9ou-300",
+            ],
+            round_label="Round 1",
+            post_url="https://smogon.com/post-crawl-order",
+        )
+
+        raw_log = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        mock_log = MagicMock(return_value=raw_log)
+
+        with patch("builtins.input", return_value="y"), \
+             patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: search_results,
+                log_fetcher=mock_log,
+                auto_confirm=True,
+                max_replay_fetches=3,
+            )
+
+        fetched_rids = [call.args[0] for call in mock_log.call_args_list]
+        self.assertEqual(
+            fetched_rids,
+            ["gen9ou-100", "gen9ou-200", "gen9ou-300"],
+        )
+        output_lines = [call.args[0] for call in mock_stdout.mock_calls if call.args and isinstance(call.args[0], str)]
+        self.assertTrue(any("Replay log fetches needed: 4 (cap: 3, will fetch 3)" in line for line in output_lines))
+
 
 if __name__ == "__main__":
     unittest.main()
