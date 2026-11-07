@@ -5,6 +5,7 @@ Generates styled .xlsx workbooks with embedded Pokémon sprites.
 
 import logging
 import os
+import re
 from datetime import datetime
 from typing import Any
 
@@ -43,20 +44,61 @@ def extract_species(mon: Any) -> str:
     return ""
 
 
+# Trailing status tags pattern: matches tags like [SUBS CLOSED], [SIGNUPS CLOSED], [OPEN], etc.
+# at the end of the string, while keeping score brackets like [4-2] and round text like "Round 7".
+STATUS_TAG_PATTERN = re.compile(
+    r"\s*\[\s*(?:"
+    r"(?:(?:SUB(?:S|MISSIONS?)?|SIGN[\s-]?UP(?:S)?|REGISTRATION(?:S)?)\s*[:\-–]?\s*)?(?:CLOSED|OPEN)"
+    r"|(?:SUB(?:S|MISSIONS?)?|SIGN[\s-]?UP(?:S)?)"
+    r"|IN\s+PROGRESS|COMPLETED|FINISHED|CANCELLED|ONGOING|ARCHIVED"
+    r")\s*\]\s*$",
+    re.IGNORECASE,
+)
+
+
+def clean_thread_title(title: str | None) -> str:
+    """Cleans a forum thread title by stripping trailing status tags and collapsing whitespace.
+
+    Keeps score brackets like [4-2] and round text like 'Round 7'.
+    Strips trailing status tags like [SUBS CLOSED], [SIGNUPS CLOSED], [OPEN].
+    Collapses internal whitespace and strips leading/trailing whitespace.
+    """
+    if not title:
+        return ""
+    text = str(title).strip()
+    if not text:
+        return ""
+
+    while True:
+        new_text = STATUS_TAG_PATTERN.sub("", text).rstrip()
+        if new_text == text:
+            break
+        text = new_text
+
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def get_forum_label(record: dict) -> tuple[str, str]:
     """Returns (display_text, url) for the Tournament/Week column.
 
-    If a forum label (round_label or thread_title) exists, returns that text hyperlinked
-    to post_url (or replay_url as fallback).
-    If no forum label is present, returns '(no forum label)' hyperlinked to replay_url.
+    Shows the cleaned thread_title (falling back to round_label, then '(no forum label)').
+    Hyperlinked to post_url (falling back to replay_url).
     """
-    label = record.get("round_label") or record.get("thread_title")
-    replay_url = record.get("replay_url", "")
-    post_url = record.get("post_url")
+    raw_title = record.get("thread_title")
+    cleaned_title = clean_thread_title(raw_title) if raw_title else ""
 
-    if label:
-        return str(label), post_url or replay_url
-    return "(no forum label)", replay_url
+    if cleaned_title:
+        label = cleaned_title
+    elif record.get("round_label") and str(record.get("round_label")).strip():
+        label = str(record.get("round_label")).strip()
+    else:
+        label = "(no forum label)"
+
+    post_url = record.get("post_url")
+    replay_url = record.get("replay_url", "")
+    url = post_url or replay_url
+
+    return label, url
 
 
 def sort_matches_newest_first(matches: list[dict]) -> list[dict]:

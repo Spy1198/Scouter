@@ -18,6 +18,7 @@ from excel_writer import (
     SHEET_BUILDERS,
     WIN_FILL,
     build_workbook,
+    clean_thread_title,
     get_forum_label,
     sort_matches_newest_first,
 )
@@ -462,6 +463,262 @@ class TestExcelWriter(unittest.TestCase):
         # File name still uses results["format"]
         base = os.path.basename(out_path)
         self.assertTrue(base.startswith("Alice_gen9ou_"))
+
+    def test_clean_thread_title_hand_made_titles(self):
+        """Verifies cleaning thread titles: strips trailing status tags, keeps scores and text, collapses whitespace."""
+        # 1. 'Smogon Masters IV - Round 7 [4-2]' stays unchanged
+        self.assertEqual(
+            clean_thread_title("Smogon Masters IV - Round 7 [4-2]"),
+            "Smogon Masters IV - Round 7 [4-2]",
+        )
+
+        # 2. 'SS OU Last Chance #3: Round 1 [SUBS CLOSED]' becomes 'SS OU Last Chance #3: Round 1'
+        self.assertEqual(
+            clean_thread_title("SS OU Last Chance #3: Round 1 [SUBS CLOSED]"),
+            "SS OU Last Chance #3: Round 1",
+        )
+
+        # Other status tags
+        self.assertEqual(
+            clean_thread_title("SS OU Last Chance #3: Round 1 [SIGNUPS CLOSED]"),
+            "SS OU Last Chance #3: Round 1",
+        )
+        self.assertEqual(
+            clean_thread_title("SS OU Last Chance #3: Round 1 [OPEN]"),
+            "SS OU Last Chance #3: Round 1",
+        )
+        self.assertEqual(
+            clean_thread_title("SS OU Last Chance #3: Round 1 [CLOSED]"),
+            "SS OU Last Chance #3: Round 1",
+        )
+        self.assertEqual(
+            clean_thread_title("SS OU Last Chance #3: Round 1 [SUBS OPEN]"),
+            "SS OU Last Chance #3: Round 1",
+        )
+        self.assertEqual(
+            clean_thread_title("SS OU Last Chance #3: Round 1 [IN PROGRESS]"),
+            "SS OU Last Chance #3: Round 1",
+        )
+
+        # Multiple trailing status tags stripped
+        self.assertEqual(
+            clean_thread_title("Tournament [OPEN] [SUBS CLOSED]"),
+            "Tournament",
+        )
+
+        # Whitespace collapsing
+        self.assertEqual(
+            clean_thread_title("  SS   OU Last Chance #3:   Round 1   [SUBS CLOSED]   "),
+            "SS OU Last Chance #3: Round 1",
+        )
+
+        # Edge cases: None or empty
+        self.assertEqual(clean_thread_title(None), "")
+        self.assertEqual(clean_thread_title(""), "")
+        self.assertEqual(clean_thread_title("   "), "")
+
+    def test_get_forum_label_fallbacks_and_hyperlinks(self):
+        """Verifies get_forum_label logic: cleaned thread_title, fallback to round_label, fallback to (no forum label)."""
+        # 1. Cleaned thread_title used over round_label; post_url used
+        rec1 = {
+            "thread_title": "SS OU Last Chance #3: Round 1 [SUBS CLOSED]",
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/101/",
+            "replay_url": "https://replay.pokemonshowdown.com/game-1",
+        }
+        self.assertEqual(
+            get_forum_label(rec1),
+            ("SS OU Last Chance #3: Round 1", "https://www.smogon.com/forums/posts/101/"),
+        )
+
+        # 2. Score bracket title unchanged; fallback to replay_url when post_url is missing
+        rec2 = {
+            "thread_title": "Smogon Masters IV - Round 7 [4-2]",
+            "replay_url": "https://replay.pokemonshowdown.com/game-2",
+        }
+        self.assertEqual(
+            get_forum_label(rec2),
+            ("Smogon Masters IV - Round 7 [4-2]", "https://replay.pokemonshowdown.com/game-2"),
+        )
+
+        # 3. Missing title falls back to round_label
+        rec3 = {
+            "round_label": "Round 7",
+            "post_url": "https://www.smogon.com/forums/posts/103/",
+            "replay_url": "https://replay.pokemonshowdown.com/game-3",
+        }
+        self.assertEqual(
+            get_forum_label(rec3),
+            ("Round 7", "https://www.smogon.com/forums/posts/103/"),
+        )
+
+        # 4. With neither title nor round_label, cell says '(no forum label)'
+        rec4 = {
+            "replay_url": "https://replay.pokemonshowdown.com/game-4",
+        }
+        self.assertEqual(
+            get_forum_label(rec4),
+            ("(no forum label)", "https://replay.pokemonshowdown.com/game-4"),
+        )
+
+        # 5. Title cleaning to empty falls back to round_label
+        rec5 = {
+            "thread_title": "[SUBS CLOSED]",
+            "round_label": "Round 2",
+            "replay_url": "https://replay.pokemonshowdown.com/game-5",
+        }
+        self.assertEqual(
+            get_forum_label(rec5),
+            ("Round 2", "https://replay.pokemonshowdown.com/game-5"),
+        )
+
+    @patch("excel_writer.get_sprite_path")
+    def test_tournament_week_cell_in_replay_summary_and_unconfirmed(self, mock_sprite_path):
+        """Verifies Tournament/Week cell values and hyperlinks in both Replay Summary and Unconfirmed sheets."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+
+        results = {
+            "target_player": "Alice",
+            "format": "gen8ou",
+            "confirmed": [
+                {
+                    "replay_id": "gen8ou-match1",
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-06-01",
+                    "uploadtime": 3000,
+                    "thread_title": "Smogon Masters IV - Round 7 [4-2]",
+                    "round_label": "Round 7",
+                    "post_url": "https://www.smogon.com/forums/posts/201/",
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-match1",
+                },
+                {
+                    "replay_id": "gen8ou-match2",
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "LOSS",
+                    "date": "2026-06-02",
+                    "uploadtime": 2000,
+                    "thread_title": "SS OU Last Chance #3: Round 1 [SUBS CLOSED]",
+                    "round_label": "Round 1",
+                    "post_url": None,  # Falls back to replay_url
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-match2",
+                },
+                {
+                    "replay_id": "gen8ou-match3",
+                    "player": "Alice",
+                    "opponent": "Dave",
+                    "result": "WIN",
+                    "date": "2026-06-03",
+                    "uploadtime": 1000,
+                    "thread_title": None,  # Falls back to round_label
+                    "round_label": "Round 5",
+                    "post_url": "https://www.smogon.com/forums/posts/203/",
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-match3",
+                },
+                {
+                    "replay_id": "gen8ou-match4",
+                    "player": "Alice",
+                    "opponent": "Eve",
+                    "result": "WIN",
+                    "date": "2026-06-04",
+                    "uploadtime": 500,
+                    "thread_title": None,  # Neither
+                    "round_label": None,
+                    "post_url": None,
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-match4",
+                },
+            ],
+            "unconfirmed": [
+                {
+                    "replay_id": "gen8ou-unconf1",
+                    "date": "2026-06-05",
+                    "thread_title": "SS OU Last Chance #3: Round 1 [SUBS CLOSED]",
+                    "round_label": "Round 1",
+                    "post_url": "https://www.smogon.com/forums/posts/u1/",
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-unconf1",
+                    "players": ["PlayerA", "PlayerB"],
+                    "why_not_counted": "Neither matches target",
+                },
+                {
+                    "replay_id": "gen8ou-unconf2",
+                    "date": "2026-06-06",
+                    "thread_title": None,  # Falls back to round_label
+                    "round_label": "Round 2",
+                    "post_url": None,  # Falls back to replay_url
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-unconf2",
+                    "players": ["PlayerC", "PlayerD"],
+                    "why_not_counted": "Neither matches target",
+                },
+                {
+                    "replay_id": "gen8ou-unconf3",
+                    "date": "2026-06-07",
+                    "thread_title": None,  # Neither
+                    "round_label": None,
+                    "post_url": None,
+                    "replay_url": "https://replay.pokemonshowdown.com/gen8ou-unconf3",
+                    "players": ["PlayerE", "PlayerF"],
+                    "why_not_counted": "Neither matches target",
+                },
+            ],
+        }
+
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+
+        # 1. Verify Replay Summary (Sheet 2)
+        # Matches are sorted newest first by uploadtime:
+        # Row 2: match1 (uploadtime 3000)
+        # Row 3: match2 (uploadtime 2000)
+        # Row 4: match3 (uploadtime 1000)
+        # Row 5: match4 (uploadtime 500)
+        ws_summary = wb["Replay Summary"]
+
+        # Match 1: 'Smogon Masters IV - Round 7 [4-2]' stays unchanged; post_url link
+        c_m1 = ws_summary.cell(row=2, column=1)
+        self.assertEqual(c_m1.value, "Smogon Masters IV - Round 7 [4-2]")
+        self.assertIsNotNone(c_m1.hyperlink)
+        self.assertEqual(c_m1.hyperlink.target, "https://www.smogon.com/forums/posts/201/")
+
+        # Match 2: 'SS OU Last Chance #3: Round 1 [SUBS CLOSED]' -> 'SS OU Last Chance #3: Round 1'; replay_url fallback
+        c_m2 = ws_summary.cell(row=3, column=1)
+        self.assertEqual(c_m2.value, "SS OU Last Chance #3: Round 1")
+        self.assertIsNotNone(c_m2.hyperlink)
+        self.assertEqual(c_m2.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-match2")
+
+        # Match 3: missing title falls back to round_label 'Round 5'; post_url link
+        c_m3 = ws_summary.cell(row=4, column=1)
+        self.assertEqual(c_m3.value, "Round 5")
+        self.assertIsNotNone(c_m3.hyperlink)
+        self.assertEqual(c_m3.hyperlink.target, "https://www.smogon.com/forums/posts/203/")
+
+        # Match 4: neither title nor round_label -> '(no forum label)'; replay_url fallback
+        c_m4 = ws_summary.cell(row=5, column=1)
+        self.assertEqual(c_m4.value, "(no forum label)")
+        self.assertIsNotNone(c_m4.hyperlink)
+        self.assertEqual(c_m4.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-match4")
+
+        # 2. Verify Unconfirmed (Sheet 9)
+        ws_unconf = wb["Unconfirmed"]
+
+        # Unconf 1: 'SS OU Last Chance #3: Round 1 [SUBS CLOSED]' -> 'SS OU Last Chance #3: Round 1'; post_url link
+        c_u1 = ws_unconf.cell(row=2, column=1)
+        self.assertEqual(c_u1.value, "SS OU Last Chance #3: Round 1")
+        self.assertIsNotNone(c_u1.hyperlink)
+        self.assertEqual(c_u1.hyperlink.target, "https://www.smogon.com/forums/posts/u1/")
+
+        # Unconf 2: missing title falls back to round_label 'Round 2'; replay_url fallback
+        c_u2 = ws_unconf.cell(row=3, column=1)
+        self.assertEqual(c_u2.value, "Round 2")
+        self.assertIsNotNone(c_u2.hyperlink)
+        self.assertEqual(c_u2.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-unconf2")
+
+        # Unconf 3: neither title nor round_label -> '(no forum label)'; replay_url fallback
+        c_u3 = ws_unconf.cell(row=4, column=1)
+        self.assertEqual(c_u3.value, "(no forum label)")
+        self.assertIsNotNone(c_u3.hyperlink)
+        self.assertEqual(c_u3.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-unconf3")
 
 
 if __name__ == "__main__":
