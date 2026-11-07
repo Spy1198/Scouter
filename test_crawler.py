@@ -961,6 +961,66 @@ class TestCrawlerWorkflows(unittest.TestCase):
             _, kwargs = mock_crawl_subforum.call_args
             self.assertTrue(kwargs.get("no_format_filter"))
 
+    def test_crawl_thread_incomplete_page_does_not_save_thread(self):
+        thread_html = load_fixture("thread_page.html")
+        page2_html = (
+            "<html><body>"
+            "<article class='message--post' id='post-10936000'>"
+            "<div class='message-name'>SibZihafuJameza</div>"
+            "<div class='message-body'>Page 2 extra post</div>"
+            "</article>"
+            "</body></html>"
+        )
+
+        # Case 1: page 2 returns None -> posts saved, but thread row is not
+        crawler1 = SmogonCrawler(db=self.db, delay=0.0)
+
+        def mock_fetch_p2_none(url, *args, **kwargs):
+            if "page-2" in url:
+                return None, False
+            return thread_html, True
+
+        with patch.object(crawler1, "fetch_url", side_effect=mock_fetch_p2_none):
+            with self.assertLogs("scout.crawler", level="WARNING") as cm:
+                posts = crawler1.crawl_thread(
+                    thread_url="https://www.smogon.com/forums/threads/official-smogon-tournament-xxii-finals-won-by-sibzihafujameza.3780035/",
+                    thread_title="Official Smogon Tournament XXII - Finals [Won by SibZihafuJameza]",
+                    thread_id="3780035",
+                    last_post_date=1776309829,
+                )
+
+        self.assertGreater(len(posts), 0)
+        saved_posts = self.db.get_posts_for_thread("3780035")
+        self.assertEqual(len(saved_posts), 3)
+        self.assertIsNone(self.db.get_thread("3780035"))
+        self.assertTrue(
+            any("thread 3780035 incomplete: 1 page(s) not fetched; will be retried" in msg for msg in cm.output)
+        )
+
+        # Case 2: every page returns content -> thread row IS saved
+        crawler2 = SmogonCrawler(db=self.db, delay=0.0)
+
+        def mock_fetch_all_content(url, *args, **kwargs):
+            if "page-2" in url:
+                return page2_html, True
+            return thread_html, True
+
+        with patch.object(crawler2, "fetch_url", side_effect=mock_fetch_all_content):
+            posts2 = crawler2.crawl_thread(
+                thread_url="https://www.smogon.com/forums/threads/official-smogon-tournament-xxii-finals-won-by-sibzihafujameza.3780035/",
+                thread_title="Official Smogon Tournament XXII - Finals [Won by SibZihafuJameza]",
+                thread_id="3780035",
+                last_post_date=1776309829,
+            )
+
+        self.assertGreater(len(posts2), 0)
+        saved_posts2 = self.db.get_posts_for_thread("3780035")
+        self.assertEqual(len(saved_posts2), 4)
+        self.assertGreater(len(saved_posts2), len(saved_posts))
+        saved_thread = self.db.get_thread("3780035")
+        self.assertIsNotNone(saved_thread)
+        self.assertEqual(saved_thread["last_post_date"], 1776309829)
+
 
 if __name__ == "__main__":
     unittest.main()

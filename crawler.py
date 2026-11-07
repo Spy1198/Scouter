@@ -666,18 +666,6 @@ class SmogonCrawler:
         Crawls a single thread, parsing all posts and pagination pages.
         Caches pages and saves posts to db.
         """
-        all_posts = []
-        content, _ = self.fetch_url(thread_url)
-        if not content:
-            return all_posts
-
-        # Extract title if missing
-        if not thread_title:
-            soup = BeautifulSoup(content, "html.parser")
-            h1 = soup.select_one("h1.p-title-value")
-            if h1:
-                thread_title = h1.get_text(strip=True)
-
         # Extract thread_id if missing
         if not thread_id:
             id_match = re.search(r'\.(\d+)/?$', thread_url) or re.search(r'/threads/(?:[^/]+\.)?(\d+)/?$', thread_url)
@@ -686,17 +674,32 @@ class SmogonCrawler:
             else:
                 thread_id = thread_url
 
-        # Parse posts on page 1
-        page1_posts = extract_posts_from_thread(content, thread_id, thread_title)
-        all_posts.extend(page1_posts)
+        all_posts = []
+        missing_pages = 0
+        content, _ = self.fetch_url(thread_url)
+        if not content:
+            missing_pages += 1
+        else:
+            # Extract title if missing
+            if not thread_title:
+                soup = BeautifulSoup(content, "html.parser")
+                h1 = soup.select_one("h1.p-title-value")
+                if h1:
+                    thread_title = h1.get_text(strip=True)
 
-        # Check for pagination
-        page_urls = extract_thread_pagination(content, base_url=self.base_url)
-        for page_url in page_urls[:max_pages - 1]:
-            page_content, _ = self.fetch_url(page_url)
-            if page_content:
-                extra_posts = extract_posts_from_thread(page_content, thread_id, thread_title)
-                all_posts.extend(extra_posts)
+            # Parse posts on page 1
+            page1_posts = extract_posts_from_thread(content, thread_id, thread_title)
+            all_posts.extend(page1_posts)
+
+            # Check for pagination
+            page_urls = extract_thread_pagination(content, base_url=self.base_url)
+            for page_url in page_urls[:max_pages - 1]:
+                page_content, _ = self.fetch_url(page_url)
+                if page_content:
+                    extra_posts = extract_posts_from_thread(page_content, thread_id, thread_title)
+                    all_posts.extend(extra_posts)
+                else:
+                    missing_pages += 1
 
         # Store posts and thread in DB
         for post in all_posts:
@@ -712,10 +715,15 @@ class SmogonCrawler:
                 text_raw=post.get("text_raw"),
             )
 
-        if last_post_date:
-            self.db.save_thread(thread_id, thread_title, thread_url, last_post_date)
+        if missing_pages > 0:
+            logger.warning(
+                f"thread {thread_id} incomplete: {missing_pages} page(s) not fetched; will be retried"
+            )
+        else:
+            if last_post_date:
+                self.db.save_thread(thread_id, thread_title, thread_url, last_post_date)
+            logger.info(f"Crawled thread {thread_id} ('{thread_title}'): {len(all_posts)} posts stored")
 
-        logger.info(f"Crawled thread {thread_id} ('{thread_title}'): {len(all_posts)} posts stored")
         return all_posts
 
     def crawl_subforum(
