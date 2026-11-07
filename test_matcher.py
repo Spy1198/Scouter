@@ -1390,5 +1390,178 @@ class TestPairingBasedLabelling(unittest.TestCase):
         self.assertEqual(m["why_not_labelled"], "Pairing matches multiple threads")
 
 
+class TestFormatFiltering(unittest.TestCase):
+    """Tests for format filtering in MatchClassifier and resolve_player_matches."""
+
+    def test_same_format_counts_in_confirmed(self):
+        """Replay matching the target format is confirmed and other_format is 0."""
+        classifier = MatchClassifier(target_player="Alice", target_format="gen4ou")
+        replay = _make_parsed_replay("gen4ou-101", p1="Alice", p2="Bob", winner="Alice")
+        replay["formatid"] = "gen4ou"
+
+        is_conf, match = classifier.classify_replay(replay)
+        self.assertTrue(is_conf)
+        self.assertEqual(match.formatid, "gen4ou")
+        self.assertEqual(classifier.other_format_count, 0)
+
+    def test_different_format_excluded_and_counted_in_other_format(self):
+        """Replay in a different format is excluded from confirmed and unconfirmed, counted in other_format."""
+        classifier = MatchClassifier(target_player="Alice", target_format="gen4ou")
+        replay = _make_parsed_replay("smogtours-gen8ou-770723", p1="Alice", p2="Bob", winner="Alice")
+        replay["formatid"] = "gen8ou"
+
+        is_conf, match = classifier.classify_replay(replay)
+        self.assertFalse(is_conf)
+        self.assertIsNone(match)
+        self.assertEqual(classifier.other_format_count, 1)
+        self.assertEqual(len(classifier.get_confirmed_matches()), 0)
+        self.assertEqual(len(classifier.get_unconfirmed_matches()), 0)
+
+    def test_format_case_and_punctuation_insensitive(self):
+        """Format comparison is case- and punctuation-insensitive ('gen8ou' == '[Gen 8] OU')."""
+        # Target format is gen8ou, replay format is "[Gen 8] OU"
+        classifier1 = MatchClassifier(target_player="Alice", target_format="gen8ou")
+        replay1 = _make_parsed_replay("r-1", p1="Alice", p2="Bob", winner="Alice")
+        replay1["formatid"] = "[Gen 8] OU"
+
+        is_conf1, match1 = classifier1.classify_replay(replay1)
+        self.assertTrue(is_conf1)
+        self.assertEqual(classifier1.other_format_count, 0)
+
+        # Target format is "[Gen 4] OU", replay format is "gen4ou"
+        classifier2 = MatchClassifier(target_player="Alice", target_format="[Gen 4] OU")
+        replay2 = _make_parsed_replay("r-2", p1="Alice", p2="Bob", winner="Alice")
+        replay2["formatid"] = "gen4ou"
+
+        is_conf2, match2 = classifier2.classify_replay(replay2)
+        self.assertTrue(is_conf2)
+        self.assertEqual(classifier2.other_format_count, 0)
+
+    def test_format_taken_from_replay_id_when_formatid_missing(self):
+        """Format is taken from replay ID prefix when formatid/format is missing."""
+        classifier = MatchClassifier(target_player="Alice", target_format="gen4ou")
+
+        # 1. Smogtours replay ID with target format
+        replay_smog = _make_parsed_replay("smogtours-gen4ou-55555", p1="Alice", p2="Bob", winner="Alice")
+        replay_smog.pop("formatid", None)
+        replay_smog.pop("format", None)
+
+        is_conf, match = classifier.classify_replay(replay_smog)
+        self.assertTrue(is_conf)
+        self.assertEqual(match.formatid, "gen4ou")
+
+        # 2. Standard Showdown replay ID with target format
+        replay_std = _make_parsed_replay("gen4ou-99999", p1="Alice", p2="Bob", winner="Alice")
+        replay_std.pop("formatid", None)
+        replay_std.pop("format", None)
+
+        is_conf, match = classifier.classify_replay(replay_std)
+        self.assertTrue(is_conf)
+        self.assertEqual(match.formatid, "gen4ou")
+
+        # 3. Smogtours replay ID with different format
+        replay_diff = _make_parsed_replay("smogtours-gen8ou-12345", p1="Alice", p2="Bob", winner="Alice")
+        replay_diff.pop("formatid", None)
+        replay_diff.pop("format", None)
+
+        is_conf_diff, match_diff = classifier.classify_replay(replay_diff)
+        self.assertFalse(is_conf_diff)
+        self.assertIsNone(match_diff)
+        self.assertEqual(classifier.other_format_count, 1)
+
+    def test_format_unknown_goes_to_unconfirmed(self):
+        """Replay with no determinable format goes to Unconfirmed with reason 'format unknown'."""
+        classifier = MatchClassifier(target_player="Alice", target_format="gen4ou")
+
+        # Replay with legacy ID that has no format prefix
+        replay_unknown = _make_parsed_replay("smogtours-12345", p1="Alice", p2="Bob", winner="Alice")
+        replay_unknown.pop("formatid", None)
+        replay_unknown.pop("format", None)
+
+        is_conf, unconf = classifier.classify_replay(replay_unknown)
+        self.assertFalse(is_conf)
+        self.assertIsNotNone(unconf)
+        self.assertEqual(unconf.why_not_counted, "format unknown")
+        self.assertEqual(unconf.replay_id, "smogtours-12345")
+        self.assertEqual(classifier.other_format_count, 0)
+
+    def test_target_format_none_bypasses_filtering(self):
+        """When target_format is None (or omitted), format filtering is bypassed."""
+        classifier = MatchClassifier(target_player="Alice", target_format=None)
+        replay = _make_parsed_replay("gen8ou-123", p1="Alice", p2="Bob", winner="Alice")
+        replay["formatid"] = "gen8ou"
+
+        is_conf, match = classifier.classify_replay(replay)
+        self.assertTrue(is_conf)
+        self.assertEqual(classifier.other_format_count, 0)
+
+    def test_process_search_replays_and_forum_posts_excludes_other_formats(self):
+        """Integration with process_search_replays and process_forum_posts."""
+        classifier = MatchClassifier(target_player="Alice", target_format="gen4ou")
+
+        search_items = [
+            {"id": "gen4ou-1", "p1": "Alice", "p2": "Bob", "format": "gen4ou", "uploadtime": 1775000000},
+            {"id": "gen8ou-1", "p1": "Alice", "p2": "Bob", "format": "gen8ou", "uploadtime": 1775000100},
+            {"id": "smogtours-gen8ou-2", "p1": "Alice", "p2": "Bob", "uploadtime": 1775000200},
+        ]
+        logs = {
+            "gen4ou-1": _make_parsed_replay("gen4ou-1", "Alice", "Bob", "Alice", uploadtime=1775000000),
+            "gen8ou-1": _make_parsed_replay("gen8ou-1", "Alice", "Bob", "Alice", uploadtime=1775000100),
+            "smogtours-gen8ou-2": _make_parsed_replay("smogtours-gen8ou-2", "Alice", "Bob", "Alice", uploadtime=1775000200),
+        }
+        logs["gen4ou-1"]["formatid"] = "gen4ou"
+        logs["gen8ou-1"]["formatid"] = "gen8ou"
+        logs["smogtours-gen8ou-2"]["formatid"] = "gen8ou"
+
+        classifier.process_search_replays(search_items, log_provider=logs)
+
+        forum_post = {
+            "post_id": "p-1",
+            "thread_id": "t-1",
+            "thread_title": "Tourney",
+            "author": "Alice",
+            "replay_links": ["https://replay.pokemonshowdown.com/smogtours-gen8ou-999"],
+            "round_label": "Round 1",
+            "date": 1775000000,
+        }
+        logs["smogtours-gen8ou-999"] = _make_parsed_replay("smogtours-gen8ou-999", "Alice", "Bob", "Alice")
+        logs["smogtours-gen8ou-999"]["formatid"] = "gen8ou"
+
+        classifier.process_forum_posts([forum_post], log_provider=logs)
+
+        confirmed = classifier.get_confirmed_matches()
+        unconfirmed = classifier.get_unconfirmed_matches()
+
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(confirmed[0]["replay_id"], "gen4ou-1")
+        self.assertEqual(len(unconfirmed), 0)
+        self.assertEqual(classifier.other_format_count, 3)
+
+    def test_resolve_player_matches_includes_other_format_stat(self):
+        """resolve_player_matches forwards target_format and includes other_format in stats."""
+        search_items = [
+            {"id": "gen4ou-1", "p1": "Alice", "p2": "Bob", "format": "gen4ou", "uploadtime": 1775000000},
+            {"id": "gen8ou-1", "p1": "Alice", "p2": "Bob", "format": "gen8ou", "uploadtime": 1775000100},
+        ]
+        logs = {
+            "gen4ou-1": _make_parsed_replay("gen4ou-1", "Alice", "Bob", "Alice"),
+            "gen8ou-1": _make_parsed_replay("gen8ou-1", "Alice", "Bob", "Alice"),
+        }
+        logs["gen4ou-1"]["formatid"] = "gen4ou"
+        logs["gen8ou-1"]["formatid"] = "gen8ou"
+
+        res = resolve_player_matches(
+            target_player="Alice",
+            search_replays=search_items,
+            log_provider=logs,
+            target_format="gen4ou",
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        self.assertEqual(res["confirmed"][0]["replay_id"], "gen4ou-1")
+        self.assertEqual(len(res["unconfirmed"]), 0)
+        self.assertEqual(res["stats"]["other_format"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

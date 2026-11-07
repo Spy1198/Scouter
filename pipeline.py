@@ -257,6 +257,7 @@ def run_pipeline(
             target_player=player,
             db=db,
             known_alts=list(discovered_alts.values()),
+            target_format=format_tier,
         )
         if forum_posts:
             classifier.process_forum_posts(forum_posts, threads_map=threads_map)
@@ -327,6 +328,7 @@ def run_pipeline(
         target_player=player,
         db=db,
         known_alts=list(discovered_alts.values()),
+        target_format=format_tier,
     )
     if forum_posts:
         final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
@@ -372,6 +374,7 @@ def run_pipeline(
             "ties": ties,
             "unknown": unknown,
             "missing_log": missing_log,
+            "other_format": final_classifier.other_format_count,
             "alts": len(alts_list),
         },
     }

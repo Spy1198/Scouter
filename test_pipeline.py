@@ -843,5 +843,77 @@ class TestSubforumValidation(unittest.TestCase):
             self.assertEqual(ret, 0)
 
 
+class TestPipelineFormatFiltering(unittest.TestCase):
+    """Tests that run_pipeline correctly filters out replays in other formats."""
+
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_pipeline_excludes_cached_replays_in_different_format(self):
+        """Cached replays in a different format are excluded from confirmed and unconfirmed."""
+        rid_gen8 = "smogtours-gen8ou-770723"
+        log_gen8 = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice").replace("|tier|[Gen 9] OU", "|tier|[Gen 8] OU")
+        self.db.save_replay(rid_gen8, "gen8ou", 1775000000, ["Alice", "Bob"], "Alice", log_gen8)
+
+        rid_gen4 = "smogtours-gen4ou-123456"
+        log_gen4 = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice").replace("|tier|[Gen 9] OU", "|tier|[Gen 4] OU")
+        self.db.save_replay(rid_gen4, "gen4ou", 1775000100, ["Alice", "Bob"], "Alice", log_gen4)
+
+        search_results = [
+            {"id": rid_gen8, "uploadtime": 1775000000, "format": "[Gen 8] OU"},
+            {"id": rid_gen4, "uploadtime": 1775000100, "format": "[Gen 4] OU"},
+        ]
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen4ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: search_results,
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        self.assertEqual(res["confirmed"][0]["replay_id"], rid_gen4)
+        self.assertEqual(len(res["unconfirmed"]), 0)
+        self.assertEqual(res["stats"]["confirmed_count"], 1)
+        self.assertEqual(res["stats"]["unconfirmed_count"], 0)
+        self.assertEqual(res["stats"]["other_format"], 1)
+
+    def test_pipeline_forum_post_with_different_format_excluded(self):
+        """Forum post pointing to a different format replay is excluded from results."""
+        rid_gen8 = "smogtours-gen8ou-999999"
+        log_gen8 = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice").replace("|tier|[Gen 9] OU", "|tier|[Gen 8] OU")
+        self.db.save_replay(rid_gen8, "gen8ou", 1775000000, ["Alice", "Bob"], "Alice", log_gen8)
+
+        self.db.save_post(
+            post_id="post-gen8",
+            thread_id="thread-gen8",
+            author="Alice",
+            date="2026-04-01",
+            content="ggs",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid_gen8}"],
+            round_label="Round 1",
+            post_url="https://smogon.com/post-gen8",
+        )
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen4ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 0)
+        self.assertEqual(len(res["unconfirmed"]), 0)
+        self.assertEqual(res["stats"]["other_format"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

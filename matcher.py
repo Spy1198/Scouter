@@ -5,9 +5,12 @@ and separates confirmed matches from unconfirmed matches with explanatory reason
 """
 
 import re
+import logging
 from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Tuple, Any
+
+logger = logging.getLogger("scout.matcher")
 
 try:
     from crawler import extract_round_label
@@ -50,6 +53,25 @@ def extract_replay_id(url_or_id: str) -> str:
     if REPLAY_ID_REGEX.match(replay_id):
         return replay_id
     return ""
+
+
+def normalize_format(fmt: Any) -> str:
+    """Normalize format string for case- and punctuation-insensitive comparison."""
+    return to_id(fmt)
+
+
+def extract_format_from_replay_id(replay_id: str) -> Optional[str]:
+    """Extract format from replay ID prefix, e.g. smogtours-gen8ou-123 -> gen8ou."""
+    if not replay_id:
+        return None
+    rid = extract_replay_id(replay_id) or replay_id.strip()
+    clean_id = rid[10:] if rid.lower().startswith("smogtours-") else rid
+    m = re.match(r"^([a-zA-Z0-9]+)-(\d+)(?:-.*)?$", clean_id, re.IGNORECASE)
+    if m:
+        fmt = m.group(1)
+        if fmt and not fmt.isdigit() and fmt.lower() != "smogtours":
+            return fmt
+    return None
 
 
 def strip_clan_tag(name: str) -> str:
@@ -275,10 +297,14 @@ class MatchClassifier:
         db=None,
         known_alts: Optional[List[str]] = None,
         forum_usernames: Optional[List[str]] = None,
+        target_format: Optional[str] = None,
     ):
         self.target_player = target_player
         self.target_id = to_id(target_player)
         self.db = db
+        self.target_format = target_format
+        self.other_format_replays: set[str] = set()
+        self.other_format_count: int = 0
 
         # Set of canonical IDs associated with the target player
         self.target_ids: set[str] = {self.target_id}
@@ -365,15 +391,66 @@ class MatchClassifier:
         rid = extract_replay_id(
             replay_data.get("id") or replay_data.get("replay_id") or ""
         )
-        replay_url = replay_data.get("url") or f"https://replay.pokemonshowdown.com/{rid}"
+        if not rid and replay_data.get("url"):
+            rid = extract_replay_id(replay_data.get("url"))
+        replay_url = replay_data.get("url") or (f"https://replay.pokemonshowdown.com/{rid}" if rid else "")
 
-        # Ensure we have parsed data
+        # Try to parse log data if needed so format fields from log are available
         parsed = replay_data
+        if "p1_team" not in replay_data and ("log" in replay_data or "log_data" in replay_data):
+            from parser import parse_replay_log
+            p = parse_replay_log(replay_data)
+            if p is not None:
+                parsed = p
+
+        # Determine replay format
+        replay_format = (
+            (parsed.get("formatid") if isinstance(parsed, dict) else None)
+            or (parsed.get("format") if isinstance(parsed, dict) else None)
+            or (parsed.get("format_tier") if isinstance(parsed, dict) else None)
+            or (replay_data.get("formatid") if isinstance(replay_data, dict) else None)
+            or (replay_data.get("format") if isinstance(replay_data, dict) else None)
+            or (replay_data.get("format_tier") if isinstance(replay_data, dict) else None)
+        )
+        if not replay_format and (rid or replay_url):
+            replay_format = extract_format_from_replay_id(rid or replay_url)
+
+        if self.target_format:
+            if not replay_format:
+                players = (parsed.get("players") if isinstance(parsed, dict) else None) or replay_data.get("players", [])
+                winner = (parsed.get("winner") if isinstance(parsed, dict) else None) or replay_data.get("winner")
+                unconf = UnconfirmedMatchRecord(
+                    replay_id=rid,
+                    replay_url=replay_url,
+                    players=players if isinstance(players, list) else [],
+                    winner=winner,
+                    result="",
+                    round_label=forum_context.get("round_label") or replay_data.get("round_label"),
+                    thread_title=forum_context.get("thread_title"),
+                    thread_id=forum_context.get("thread_id"),
+                    post_id=forum_context.get("post_id"),
+                    post_url=forum_context.get("post_url"),
+                    source=source,
+                    why_not_counted="format unknown",
+                )
+                return False, unconf
+
+            if normalize_format(replay_format) != normalize_format(self.target_format):
+                rid_display = rid or replay_url or "unknown"
+                logger.info(
+                    f"Skipping replay {rid_display}: format '{replay_format}' does not match target format '{self.target_format}'"
+                )
+                if rid:
+                    if rid not in self.other_format_replays:
+                        self.other_format_replays.add(rid)
+                        self.other_format_count += 1
+                else:
+                    self.other_format_count += 1
+                return False, None
+
         if "p1_team" not in replay_data:
             if "log" in replay_data or "log_data" in replay_data:
-                from parser import parse_replay_log
-                parsed = parse_replay_log(replay_data)
-                if parsed is None:
+                if "p1_team" not in parsed:
                     unconf = UnconfirmedMatchRecord(
                         replay_id=rid,
                         replay_url=replay_url,
@@ -381,6 +458,7 @@ class MatchClassifier:
                         thread_title=forum_context.get("thread_title"),
                         thread_id=forum_context.get("thread_id"),
                         post_id=forum_context.get("post_id"),
+                        post_url=forum_context.get("post_url"),
                         source=source,
                         why_not_counted="Replay log missing or empty",
                     )
@@ -391,11 +469,12 @@ class MatchClassifier:
                 unconf = UnconfirmedMatchRecord(
                     replay_id=rid,
                     replay_url=replay_url,
-                    players=players,
+                    players=players if isinstance(players, list) else [],
                     round_label=forum_context.get("round_label"),
                     thread_title=forum_context.get("thread_title"),
                     thread_id=forum_context.get("thread_id"),
                     post_id=forum_context.get("post_id"),
+                    post_url=forum_context.get("post_url"),
                     source=source,
                     why_not_counted="Replay log missing or empty",
                 )
@@ -573,7 +652,13 @@ class MatchClassifier:
             replay_url=replay_url,
             uploadtime=uploadtime,
             date=date_str,
-            formatid=(parsed.get("formatid", "") if parsed else "") or replay_data.get("formatid", "") or replay_data.get("format", ""),
+            formatid=(
+                (parsed.get("formatid", "") if parsed else "")
+                or replay_data.get("formatid", "")
+                or replay_data.get("format", "")
+                or replay_format
+                or ""
+            ),
             turn_count=parsed.get("turn_count", 0) if parsed else 0,
             p1_team=p1_team,
             p2_team=p2_team,
@@ -676,43 +761,13 @@ class MatchClassifier:
                         replay_data = cached
 
                 if not replay_data:
-                    unconf = UnconfirmedMatchRecord(
-                        replay_id=rid,
-                        replay_url=link,
-                        round_label=post_round,
-                        thread_title=thread_title,
-                        thread_id=thread_id,
-                        post_id=post.get("post_id"),
-                        post_url=post.get("post_url"),
-                        source="forum",
-                        why_not_counted="Replay log missing or empty",
-                    )
-                    self.unconfirmed_matches[rid] = unconf
-                    continue
+                    replay_data = {"id": rid, "url": link}
+                elif isinstance(replay_data, dict):
+                    replay_data = dict(replay_data)
+                    replay_data.setdefault("id", rid)
+                    replay_data.setdefault("url", link)
 
-                parsed = replay_data
-                if "p1_team" not in replay_data and ("log" in replay_data or "log_data" in replay_data):
-                    from parser import parse_replay_log
-                    p = parse_replay_log(replay_data)
-                    if p is None:
-                        unconf = UnconfirmedMatchRecord(
-                            replay_id=rid,
-                            replay_url=link,
-                            round_label=post_round,
-                            thread_title=thread_title,
-                            thread_id=thread_id,
-                            post_id=post.get("post_id"),
-                            post_url=post.get("post_url"),
-                            source="forum",
-                            why_not_counted="Replay log missing or empty",
-                        )
-                        self.unconfirmed_matches[rid] = unconf
-                        continue
-                    parsed = p
-                    parsed["id"] = rid
-                    parsed["url"] = link
-
-                is_conf, record = self.classify_replay(parsed, forum_context=forum_ctx)
+                is_conf, record = self.classify_replay(replay_data, forum_context=forum_ctx)
                 if is_conf:
                     if rid in self.confirmed_matches:
                         existing = self.confirmed_matches[rid]
@@ -731,7 +786,7 @@ class MatchClassifier:
                     else:
                         self.confirmed_matches[rid] = record
                 else:
-                    if rid not in self.confirmed_matches:
+                    if record is not None and rid not in self.confirmed_matches:
                         self.unconfirmed_matches[rid] = record
 
     def process_search_replays(
@@ -758,23 +813,19 @@ class MatchClassifier:
 
             if not replay_data:
                 replay_data = item
+            elif isinstance(replay_data, dict):
+                replay_data = dict(replay_data)
+                replay_data.setdefault("id", rid)
+                replay_data.setdefault("url", item.get("url"))
 
-            parsed = replay_data
-            if "p1_team" not in replay_data and ("log" in replay_data or "log_data" in replay_data):
-                from parser import parse_replay_log
-                p = parse_replay_log(replay_data)
-                if p:
-                    parsed = p
-                    parsed["id"] = rid
-
-            is_conf, record = self.classify_replay(parsed, forum_context={"source": "search"})
+            is_conf, record = self.classify_replay(replay_data, forum_context={"source": "search"})
             if is_conf:
                 if rid in self.confirmed_matches:
                     self.confirmed_matches[rid].source = "both"
                 else:
                     self.confirmed_matches[rid] = record
             else:
-                if rid not in self.confirmed_matches:
+                if record is not None and rid not in self.confirmed_matches:
                     self.unconfirmed_matches[rid] = record
 
     def label_pairing_matches(
@@ -1020,6 +1071,7 @@ def resolve_player_matches(
     forum_usernames: Optional[List[str]] = None,
     log_provider=None,
     threads_map: Optional[Dict[str, Any]] = None,
+    target_format: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Top-level resolver function.
 
@@ -1031,6 +1083,7 @@ def resolve_player_matches(
         db=db,
         known_alts=known_alts,
         forum_usernames=forum_usernames,
+        target_format=target_format,
     )
 
     if forum_posts:
@@ -1070,6 +1123,7 @@ def resolve_player_matches(
             "ties": ties,
             "unknown": unknown,
             "missing_log": missing_log,
+            "other_format": classifier.other_format_count,
             "alts": len(alts),
         },
     }
