@@ -58,7 +58,7 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 - **Labelled**: 39 labelled
 - **Unconfirmed**: 24 unconfirmed
 - **Showdown-only**: 44
-- **Verification scope**: The "Why it counts" hyperlink target was not clicked and the other six sheets were only checked visually. Nothing was marked verified that was not checked live.
+- **Verification scope**: The 'Why it counts' hyperlinks were clicked by the owner and the target (the forum post) opens correctly. The other six sheets were only checked visually. Nothing was marked verified that was not checked.
 
 ---
 
