@@ -1094,6 +1094,150 @@ class MatchClassifier:
             else:
                 record.why_it_counts = f"Linked via tournament pairing in '{r_title}' ({r_label})"
 
+        # Second pass: pairing_alias linking for confirmed smogtours replays that are still unlabelled
+        for rid, record in self.confirmed_matches.items():
+            if record.round_label:
+                continue
+            if not record.replay_id.startswith("smogtours-"):
+                continue
+
+            replay_ts = to_unix_timestamp(record.uploadtime) or to_unix_timestamp(record.date)
+            if replay_ts is None:
+                continue
+
+            grace_period = 3 * 86400  # 3 days = 259,200 seconds
+
+            # 1. The replay date fits EXACTLY ONE round-bearing thread
+            all_candidate_tids = sorted(list({str(k) for k in thread_posts_by_id.keys()} | {str(k) for k in threads_map.keys()}))
+            fitting_round_threads = []
+            for tid in all_candidate_tids:
+                t_first, t_last = get_thread_bounds(tid)
+                if t_first is not None and t_last is not None:
+                    if t_first <= replay_ts <= t_last + grace_period:
+                        t_posts = thread_posts_by_id.get(tid, [])
+                        post_for_meta = next((p for p in t_posts if p.get("round_label")), t_posts[0] if t_posts else {})
+                        title, r_label = get_thread_metadata(tid, post_for_meta)
+                        if r_label:
+                            fitting_round_threads.append((tid, title, r_label))
+
+            if len(fitting_round_threads) != 1:
+                continue
+
+            r_tid, r_title, r_label = fitting_round_threads[0]
+
+            # 2. In that thread the target has exactly ONE distinct opponent in pairing lines (O_forum), and to_id(O_forum) != to_id(O_ps)
+            posts_in_thread = thread_posts_by_id.get(r_tid, [])
+            distinct_opponents: Dict[str, str] = {}
+
+            sources_to_check = [p.get("text_raw") or p.get("content", "") for p in posts_in_thread]
+            if r_title:
+                sources_to_check.append(r_title)
+
+            for text_chunk in sources_to_check:
+                if not text_chunk:
+                    continue
+                pairs = extract_pairings_from_text(text_chunk)
+                for p1_cands, p2_cands, raw_chunk in pairs:
+                    p1_is_target = any(self.is_target_player(c) for c in p1_cands)
+                    p2_is_target = any(self.is_target_player(c) for c in p2_cands)
+                    if not (p1_is_target ^ p2_is_target):
+                        continue
+                    opp_cands = p2_cands if p1_is_target else p1_cands
+                    if not opp_cands:
+                        continue
+                    raw_opp = opp_cands[0]
+                    cleaned_opp = strip_clan_tag(raw_opp).lstrip('@').strip()
+                    pm = re.match(r'^(.*?)\s*\(([^)]+)\)', cleaned_opp)
+                    display_opp = pm.group(1).strip() if pm else cleaned_opp
+                    oid = to_id(display_opp)
+                    if oid and oid not in self.target_ids:
+                        if oid not in distinct_opponents:
+                            distinct_opponents[oid] = display_opp
+
+            if len(distinct_opponents) != 1:
+                continue
+
+            O_forum = list(distinct_opponents.values())[0]
+            O_ps = record.opponent
+
+            if to_id(O_forum) == to_id(O_ps):
+                continue
+
+            # 3. O_forum (the post AUTHOR) posted the exact replay URL in that same thread
+            matching_post = None
+            for p in posts_in_thread:
+                p_author = p.get("author", "")
+                if to_id(p_author) != to_id(O_forum) and to_id(strip_clan_tag(p_author)) != to_id(O_forum):
+                    continue
+
+                post_rids = set()
+                r_links = p.get("replay_links", [])
+                if isinstance(r_links, str):
+                    import json
+                    try:
+                        r_links = json.loads(r_links)
+                    except Exception:
+                        r_links = [r_links]
+                elif not isinstance(r_links, list):
+                    r_links = [r_links]
+
+                for link in r_links:
+                    if isinstance(link, str):
+                        extracted = extract_replay_id(link)
+                        if extracted:
+                            post_rids.add(extracted)
+
+                raw_p_text = str(p.get("text_raw") or p.get("content") or "")
+                for word in re.findall(r'https?://[^\s<>"\']+', raw_p_text):
+                    extracted = extract_replay_id(word)
+                    if extracted:
+                        post_rids.add(extracted)
+
+                if record.replay_id in post_rids:
+                    matching_post = p
+                    break
+
+            if not matching_post:
+                continue
+
+            # 4. Result cross-check
+            raw_post_text = str(matching_post.get("text_raw") or matching_post.get("content") or "")
+            text_no_urls = re.sub(r'https?://\S+', '', raw_post_text)
+
+            claims_win = bool(re.search(r'\bwon\b(?![\'’])', text_no_urls, re.I))
+            claims_loss = bool(re.search(r'\blost\b(?![\'’])', text_no_urls, re.I))
+
+            if claims_win and not claims_loss:
+                # O_forum claims win -> replay winner must be O_ps
+                if to_id(strip_clan_tag(record.winner)) != to_id(strip_clan_tag(O_ps)):
+                    continue
+            elif claims_loss and not claims_win:
+                # O_forum claims loss -> replay winner must be target
+                if not (self.is_target_player(record.winner) or to_id(strip_clan_tag(record.winner)) == to_id(strip_clan_tag(record.player))):
+                    continue
+            elif claims_win and claims_loss:
+                # Contradiction / ambiguous
+                continue
+
+            # On success:
+            record.round_label = r_label
+            record.thread_title = r_title
+            record.thread_id = r_tid
+            record.post_id = matching_post.get("post_id")
+            post_url = matching_post.get("post_url")
+            if not post_url and matching_post.get("post_id"):
+                pnum = re.sub(r"[^\d]", "", str(matching_post.get("post_id")))
+                if pnum:
+                    post_url = f"https://www.smogon.com/forums/posts/{pnum}/"
+            record.post_url = post_url
+            record.link_type = "pairing_alias"
+            record.why_not_labelled = None
+            alias_desc = f"alias inferred: {O_forum} = {O_ps}"
+            if record.why_it_counts:
+                record.why_it_counts = f"{record.why_it_counts}; {alias_desc}"
+            else:
+                record.why_it_counts = alias_desc
+
     def get_confirmed_matches(self) -> List[Dict[str, Any]]:
         """Return list of confirmed match dictionaries."""
         return [m.to_dict() for m in self.confirmed_matches.values()]
