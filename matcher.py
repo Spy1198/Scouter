@@ -8,7 +8,7 @@ import re
 import logging
 from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
-from typing import Optional, List, Dict, Tuple, Any
+from typing import Optional, List, Dict, Tuple, Any, Sequence
 
 logger = logging.getLogger("scout.matcher")
 
@@ -55,39 +55,128 @@ def extract_replay_id(url_or_id: str) -> str:
     return ""
 
 
+def _center_snippet(text: str, start_pos: int, end_pos: int, max_len: int = 200) -> str:
+    """Center a window of at most max_len chars on [start_pos, end_pos]."""
+    if len(text) <= max_len:
+        return text
+    match_len = max(0, end_pos - start_pos)
+    if match_len >= max_len:
+        return text[start_pos : start_pos + max_len]
+    pad = max_len - match_len
+    left_pad = pad // 2
+    start = max(0, start_pos - left_pad)
+    end = start + max_len
+    if end > len(text):
+        end = len(text)
+        start = max(0, end - max_len)
+    return text[start:end]
+
+
+def _extract_numeric_id(replay_id: Optional[str]) -> Optional[str]:
+    """Extract numeric battle ID from replay ID or URL, e.g. smogtours-gen8ou-966598 -> 966598."""
+    if not replay_id:
+        return None
+    rid = extract_replay_id(replay_id) or str(replay_id).strip()
+    for part in reversed(re.split(r"[-/]", rid)):
+        if part.isdigit():
+            return part
+    return None
+
+
+def _make_player_pattern(name: str) -> Optional[re.Pattern]:
+    """Create a case-insensitive regex pattern matching a player's name with to_id normalization."""
+    nid = to_id(name)
+    if not nid:
+        return None
+    inner = r"[^a-zA-Z0-9]*".join(re.escape(c) for c in nid)
+    pattern_str = r"(?<![a-zA-Z0-9])" + inner + r"(?![a-zA-Z0-9])"
+    return re.compile(pattern_str, re.IGNORECASE)
+
+
 def extract_forum_snippet(
     text: Optional[str],
     replay_id: Optional[str],
+    players: Optional[Sequence[str]] = None,
     max_len: int = 200,
 ) -> Optional[str]:
-    """Extract a snippet of at most max_len chars centered on replay_id.
+    """Extract a snippet of at most max_len chars centered on the match.
 
-    If replay_id is not found, returns the first max_len chars.
-    Returns None if text is empty or None.
+    Search order:
+    1. Exact replay ID
+    2. Numeric portion of the replay ID
+    3. Line or window containing both players' names (when two players known)
+    4. Otherwise None
     """
+    if isinstance(players, int):
+        max_len = players
+        players = None
+
     if not text:
         return None
     if not isinstance(text, str):
         text = str(text)
     if not text:
         return None
-    if len(text) <= max_len:
-        return text
-    if not replay_id:
-        return text[:max_len]
-    pos = text.find(replay_id)
-    if pos == -1:
-        return text[:max_len]
-    pad = max_len - len(replay_id)
-    if pad <= 0:
-        return text[pos : pos + max_len]
-    left_pad = pad // 2
-    start = max(0, pos - left_pad)
-    end = start + max_len
-    if end > len(text):
-        end = len(text)
-        start = max(0, end - max_len)
-    return text[start:end]
+
+    # (1) Exact replay ID
+    if replay_id:
+        clean_rid = extract_replay_id(replay_id) or replay_id.strip()
+        pos = text.find(clean_rid)
+        if pos != -1:
+            return _center_snippet(text, pos, pos + len(clean_rid), max_len)
+        if replay_id != clean_rid:
+            pos = text.find(replay_id)
+            if pos != -1:
+                return _center_snippet(text, pos, pos + len(replay_id), max_len)
+
+    # (2) Numeric portion of the replay ID
+    num_id = _extract_numeric_id(replay_id)
+    if num_id:
+        m = re.search(r"\b" + re.escape(num_id) + r"\b", text)
+        if m:
+            return _center_snippet(text, m.start(), m.end(), max_len)
+        pos = text.find(num_id)
+        if pos != -1:
+            return _center_snippet(text, pos, pos + len(num_id), max_len)
+
+    # (3) Line or window containing both players' names
+    if players and len(players) >= 2 and players[0] and players[1]:
+        pat1 = _make_player_pattern(strip_clan_tag(str(players[0])) or str(players[0]))
+        pat2 = _make_player_pattern(strip_clan_tag(str(players[1])) or str(players[1]))
+        if pat1 and pat2:
+            # 3a. Check for a line containing both players
+            for line_match in re.finditer(r"[^\r\n]+", text):
+                line_str = line_match.group(0)
+                m1 = pat1.search(line_str)
+                if not m1:
+                    continue
+                m2 = pat2.search(line_str, m1.end()) if pat1.pattern == pat2.pattern else pat2.search(line_str)
+                if m2:
+                    p_start = line_match.start() + min(m1.start(), m2.start())
+                    p_end = line_match.start() + max(m1.end(), m2.end())
+                    return _center_snippet(text, p_start, p_end, max_len)
+
+            # 3b. Check for a window containing both players
+            matches1 = list(pat1.finditer(text))
+            matches2 = list(pat2.finditer(text))
+            best_pair = None
+            min_dist = None
+            for m1 in matches1:
+                for m2 in matches2:
+                    if m1.start() == m2.start() and m1.end() == m2.end():
+                        continue
+                    win_start = min(m1.start(), m2.start())
+                    win_end = max(m1.end(), m2.end())
+                    dist = win_end - win_start
+                    if dist <= max_len:
+                        if min_dist is None or dist < min_dist:
+                            min_dist = dist
+                            best_pair = (win_start, win_end)
+            if best_pair:
+                return _center_snippet(text, best_pair[0], best_pair[1], max_len)
+
+    # (4) Otherwise None
+    return None
 
 
 def normalize_format(fmt: Any) -> str:
@@ -656,7 +745,11 @@ class MatchClassifier:
                 source=source,
                 why_not_counted="Neither player matches target player or known alts",
                 date=record_date,
-                forum_text=forum_text,
+                forum_text=extract_forum_snippet(
+                    forum_context.get("post_content"),
+                    rid,
+                    players=players,
+                ),
             )
             return False, unconf
 
@@ -696,7 +789,11 @@ class MatchClassifier:
                 source=source,
                 why_not_counted=why,
                 date=record_date,
-                forum_text=forum_text,
+                forum_text=extract_forum_snippet(
+                    forum_context.get("post_content"),
+                    rid,
+                    players=players,
+                ),
             )
             return False, unconf
 

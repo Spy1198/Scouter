@@ -609,11 +609,11 @@ class TestEdgeCase5ReplayMatchingNeitherSide(unittest.TestCase):
         """Snippet helper correctly centers around replay ID and handles edge cases."""
         self.assertIsNone(extract_forum_snippet(None, "rid"))
         self.assertIsNone(extract_forum_snippet("", "rid"))
-        self.assertEqual(extract_forum_snippet("short text", "rid"), "short text")
+        self.assertIsNone(extract_forum_snippet("short text", "rid"))
 
         long_text = "a" * 300
-        # If ID is not found, takes first 200 chars
-        self.assertEqual(extract_forum_snippet(long_text, "notfound"), "a" * 200)
+        # If ID is not found, returns None
+        self.assertIsNone(extract_forum_snippet(long_text, "notfound"))
 
         # Centered around replay ID
         centered_text = "l" * 150 + "gen9ou-12345" + "r" * 150
@@ -623,6 +623,45 @@ class TestEdgeCase5ReplayMatchingNeitherSide(unittest.TestCase):
         # Left padding and right padding should be roughly balanced
         idx = snippet.find("gen9ou-12345")
         self.assertEqual(idx, 94)  # 94 left, 12 id, 94 right (total 200)
+
+    def test_extract_forum_snippet_player_matchup_line(self):
+        """When replay ID and numeric ID are absent, snippet centers on player matchup line."""
+        post_text = (
+            "Round 1 Pairings:\n"
+            + "x" * 120
+            + "\nPlayerA vs PlayerB\n"
+            + "y" * 120
+        )
+        snippet = extract_forum_snippet(
+            post_text,
+            replay_id="smogtours-gen8ou-966598",
+            players=["PlayerA", "PlayerB"],
+        )
+        self.assertIsNotNone(snippet)
+        self.assertLessEqual(len(snippet), 200)
+        self.assertIn("PlayerA vs PlayerB", snippet)
+
+    def test_extract_forum_snippet_nothing_found_returns_none(self):
+        """When neither replay ID, numeric ID, nor both players appear in post text, return None."""
+        post_text = "Some unrelated discussion about the tournament meta."
+        snippet = extract_forum_snippet(
+            post_text,
+            replay_id="smogtours-gen8ou-966598",
+            players=["PlayerA", "PlayerB"],
+        )
+        self.assertIsNone(snippet)
+
+    def test_extract_forum_snippet_numeric_id_only(self):
+        """When full replay ID is absent but numeric part is present, snippet centers on numeric ID."""
+        post_text = "l" * 120 + "Replay 966598 g1" + "r" * 120
+        snippet = extract_forum_snippet(
+            post_text,
+            replay_id="smogtours-gen8ou-966598",
+            players=["PlayerA", "PlayerB"],
+        )
+        self.assertIsNotNone(snippet)
+        self.assertLessEqual(len(snippet), 200)
+        self.assertIn("966598", snippet)
 
 
 class TestAdditionalEdgeCases(unittest.TestCase):
