@@ -204,6 +204,18 @@ class ScoutingDB:
                     results.append(d)
             return results
 
+    def get_posts_with_replay_links(self) -> list:
+        """Finds all posts that contain replay links."""
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT * FROM posts WHERE replay_links != '[]' AND replay_links IS NOT NULL").fetchall()
+            results = []
+            for r in rows:
+                d = dict(r)
+                d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
+                if d["replay_links"]:
+                    results.append(d)
+            return results
+
     def save_cached_page(self, url: str, content: str, status_code: int = 200):
         with self.get_connection() as conn:
             conn.execute("""

@@ -270,6 +270,91 @@ class TestCrawlerApprovalAndPostUrl(unittest.TestCase):
         self.assertEqual(confirmed["round_label"], "Finals")
         self.assertEqual(confirmed["thread_title"], "Official Smogon Tournament XXII - Finals")
 
+    def test_opponent_authored_post_included_with_user_alt_pairing(self):
+        """Opponent-authored post in a thread whose pairing is 'Nerwick vs Me Ember',
+        with user alt 'Me Ember', gets included."""
+        rid = "smogtours-gen9ou-976917"
+        raw_log = _make_mock_replay_log(p1="Nerwick", p2="Me Ember", winner="Nerwick")
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Nerwick", "Me Ember"], "Nerwick", raw_log)
+        self.db.save_thread("thread-999", "OST Round 1", "/forums/threads/999/", 1775000000)
+
+        self.db.save_post(
+            post_id="post-pairing-1",
+            thread_id="thread-999",
+            author="Host",
+            date="2026-04-01",
+            content="Pairings: Nerwick vs Me Ember",
+            replay_links=[],
+            round_label="Round 1",
+            text_raw="Nerwick vs Me Ember",
+        )
+        self.db.save_post(
+            post_id="post-opponent-1",
+            thread_id="thread-999",
+            author="Nerwick",
+            date="2026-04-02",
+            content="Won gg",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid}"],
+            round_label="Round 1",
+            post_url="https://www.smogon.com/forums/posts/opponent-1/",
+            text_raw="Won gg",
+        )
+
+        res = run_pipeline(
+            player="TargetPlayer",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=["Me Ember"],
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 1)
+        self.assertEqual(res["confirmed"][0]["replay_id"], rid)
+        self.assertEqual(res["confirmed"][0]["player"], "Me Ember")
+        self.assertEqual(res["confirmed"][0]["opponent"], "Nerwick")
+
+    def test_opponent_authored_post_different_to_id_not_included(self):
+        """Author with a different to_id, such as 'Nerwick2', is not included."""
+        rid = "smogtours-gen9ou-976917"
+        raw_log = _make_mock_replay_log(p1="Nerwick", p2="Me Ember", winner="Nerwick")
+        self.db.save_replay(rid, "gen9ou", 1775000000, ["Nerwick", "Me Ember"], "Nerwick", raw_log)
+        self.db.save_thread("thread-999", "OST Round 1", "/forums/threads/999/", 1775000000)
+
+        self.db.save_post(
+            post_id="post-pairing-1",
+            thread_id="thread-999",
+            author="Host",
+            date="2026-04-01",
+            content="Pairings: Nerwick vs Me Ember",
+            replay_links=[],
+            round_label="Round 1",
+            text_raw="Nerwick vs Me Ember",
+        )
+        self.db.save_post(
+            post_id="post-opponent-2",
+            thread_id="thread-999",
+            author="Nerwick2",
+            date="2026-04-02",
+            content="Won gg",
+            replay_links=[f"https://replay.pokemonshowdown.com/{rid}"],
+            round_label="Round 1",
+            post_url="https://www.smogon.com/forums/posts/opponent-2/",
+            text_raw="Won gg",
+        )
+
+        res = run_pipeline(
+            player="TargetPlayer",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=["Me Ember"],
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+        )
+
+        self.assertEqual(len(res["confirmed"]), 0)
+        self.assertEqual(len(res["unconfirmed"]), 0)
+
 
 class TestAltDiscoveryLoop(unittest.TestCase):
     def setUp(self):

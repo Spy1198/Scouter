@@ -25,6 +25,7 @@ from parser import parse_replay_log
 from matcher import (
     to_id,
     extract_replay_id,
+    extract_pairings_from_text,
     MatchClassifier,
     resolve_player_matches,
 )
@@ -266,6 +267,47 @@ def run_pipeline(
         cached_player_posts = db.find_posts_for_player(forum_search_names)
         if cached_player_posts:
             forum_posts = cached_player_posts
+
+    # Also add opponent-authored posts with replay links from matching thread pairings
+    existing_post_ids = {p.get("post_id") for p in forum_posts if p.get("post_id")}
+    known_target_ids = {cid for cid in discovered_alts.keys() if cid}
+    thread_pairings_cache: Dict[str, List[Any]] = {}
+
+    candidate_posts = db.get_posts_with_replay_links() if db else []
+    for cand in candidate_posts:
+        pid = cand.get("post_id")
+        if pid and pid in existing_post_ids:
+            continue
+        if not cand.get("replay_links"):
+            continue
+        author_id = to_id(cand.get("author"))
+        if not author_id:
+            continue
+        tid = cand.get("thread_id")
+        if not tid:
+            continue
+
+        if tid not in thread_pairings_cache:
+            t_pairings = []
+            t_posts = db.get_posts_for_thread(tid) if db else []
+            for tp in t_posts:
+                text_raw = tp.get("text_raw")
+                if text_raw:
+                    t_pairings.extend(extract_pairings_from_text(text_raw))
+            thread_pairings_cache[tid] = t_pairings
+
+        matched = False
+        for p1_cands, p2_cands, _ in thread_pairings_cache[tid]:
+            s1 = {to_id(c) for c in p1_cands if to_id(c)}
+            s2 = {to_id(c) for c in p2_cands if to_id(c)}
+            if (bool(s1 & known_target_ids) and author_id in s2) or (bool(s2 & known_target_ids) and author_id in s1):
+                matched = True
+                break
+
+        if matched:
+            forum_posts.append(cand)
+            if pid:
+                existing_post_ids.add(pid)
 
     # Extract thread titles for thread_id lookups
     for p in forum_posts:
