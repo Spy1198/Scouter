@@ -2177,6 +2177,145 @@ class TestPairingAliasLabelling(unittest.TestCase):
         self.assertIsNone(m["why_not_labelled"])
         self.assertIn("alias inferred: Nor = Subahuga vupafi", m["why_it_counts"])
 
+    def test_positive_with_noise_fitting_threads(self):
+        """6. Positive with noise: like the Zekrom test, but also pass 3 other round-bearing threads whose date windows fit the replay (their pairings name the target against other opponents, none containing this replay URL): the game must still be linked to Woche 7."""
+        classifier = MatchClassifier(target_player="sapling")
+        initial_alts = classifier.get_scouted_alts()
+
+        search_replays = [
+            {"id": "smogtours-gen8ou-979308", "players": ["sapling", "ZasebePezSI"], "uploadtime": 1775000500}
+        ]
+        logs = {
+            "smogtours-gen8ou-979308": _make_parsed_replay(
+                "smogtours-gen8ou-979308", "sapling", "ZasebePezSI", "ZasebePezSI", uploadtime=1775000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        post_pairing = {
+            "post_id": "post-w7-op",
+            "thread_id": "thread-woche7",
+            "thread_title": "NPL 2026 - Woche 7",
+            "author": "TD",
+            "text_raw": "SS OU: xMovicazitenCWe vs sapling",
+            "date": 1775000000,
+            "round_label": "Woche 7",
+            "post_url": "https://www.smogon.com/forums/posts/w7-op/",
+        }
+        post_result = {
+            "post_id": "post-979308",
+            "thread_id": "thread-woche7",
+            "thread_title": "NPL 2026 - Woche 7",
+            "author": "xMovicazitenCWe",
+            "text_raw": "won gg https://replay.pokemonshowdown.com/smogtours-gen8ou-979308",
+            "date": 1775000500,
+            "post_url": "https://www.smogon.com/forums/posts/979308/",
+        }
+
+        # 3 other round-bearing threads whose date windows fit the replay
+        # (their pairings name the target against other opponents, none containing this replay URL)
+        noise_posts = []
+        for i, opp in enumerate(["OpponentAlpha", "OpponentBeta", "OpponentGamma"], start=1):
+            noise_posts.append({
+                "post_id": f"post-noise-{i}-op",
+                "thread_id": f"thread-noise-{i}",
+                "thread_title": f"Other Tour - Round {i}",
+                "author": "TD",
+                "text_raw": f"sapling vs {opp}",
+                "date": 1775000000,
+                "round_label": f"Round {i}",
+                "post_url": f"https://www.smogon.com/forums/posts/noise-{i}-op/",
+            })
+            noise_posts.append({
+                "post_id": f"post-noise-{i}-end",
+                "thread_id": f"thread-noise-{i}",
+                "thread_title": f"Other Tour - Round {i}",
+                "author": opp,
+                "text_raw": "ggs",
+                "date": 1775001000,
+                "post_url": f"https://www.smogon.com/forums/posts/noise-{i}-end/",
+            })
+
+        all_posts = [post_pairing, post_result] + noise_posts
+        classifier.label_pairing_matches(all_posts)
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertEqual(m["link_type"], "pairing_alias")
+        self.assertEqual(m["round_label"], "Woche 7")
+        self.assertEqual(m["thread_title"], "NPL 2026 - Woche 7")
+        self.assertEqual(m["thread_id"], "thread-woche7")
+        self.assertEqual(m["post_id"], "post-979308")
+        self.assertEqual(m["post_url"], "https://www.smogon.com/forums/posts/979308/")
+        self.assertIsNone(m["why_not_labelled"])
+        self.assertIn("alias inferred: xMovicazitenCWe = ZasebePezSI", m["why_it_counts"])
+        self.assertEqual(classifier.get_scouted_alts(), initial_alts)
+
+    def test_negative_two_passing_threads_stays_unlabelled(self):
+        """7. Negative: the same replay URL posted by the matching opponent in two different round-bearing threads that both pass: stays unlabelled."""
+        classifier = MatchClassifier(target_player="sapling")
+
+        search_replays = [
+            {"id": "smogtours-gen8ou-979308", "players": ["sapling", "ZasebePezSI"], "uploadtime": 1775000500}
+        ]
+        logs = {
+            "smogtours-gen8ou-979308": _make_parsed_replay(
+                "smogtours-gen8ou-979308", "sapling", "ZasebePezSI", "ZasebePezSI", uploadtime=1775000500
+            )
+        }
+        classifier.process_search_replays(search_replays, log_provider=logs)
+
+        # Thread 1: Round 1 of Tour A
+        post_pairing_1 = {
+            "post_id": "post-tour1-op",
+            "thread_id": "thread-tour1",
+            "thread_title": "Tour 1 - Round 1",
+            "author": "TD",
+            "text_raw": "SS OU: xMovicazitenCWe vs sapling",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/tour1-op/",
+        }
+        post_result_1 = {
+            "post_id": "post-tour1-res",
+            "thread_id": "thread-tour1",
+            "thread_title": "Tour 1 - Round 1",
+            "author": "xMovicazitenCWe",
+            "text_raw": "won gg https://replay.pokemonshowdown.com/smogtours-gen8ou-979308",
+            "date": 1775000500,
+            "post_url": "https://www.smogon.com/forums/posts/tour1-res/",
+        }
+
+        # Thread 2: Round 1 of Tour B
+        post_pairing_2 = {
+            "post_id": "post-tour2-op",
+            "thread_id": "thread-tour2",
+            "thread_title": "Tour 2 - Round 1",
+            "author": "TD",
+            "text_raw": "SS OU: xMovicazitenCWe vs sapling",
+            "date": 1775000000,
+            "round_label": "Round 1",
+            "post_url": "https://www.smogon.com/forums/posts/tour2-op/",
+        }
+        post_result_2 = {
+            "post_id": "post-tour2-res",
+            "thread_id": "thread-tour2",
+            "thread_title": "Tour 2 - Round 1",
+            "author": "xMovicazitenCWe",
+            "text_raw": "won gg https://replay.pokemonshowdown.com/smogtours-gen8ou-979308",
+            "date": 1775000500,
+            "post_url": "https://www.smogon.com/forums/posts/tour2-res/",
+        }
+
+        classifier.label_pairing_matches([post_pairing_1, post_result_1, post_pairing_2, post_result_2])
+
+        confirmed = classifier.get_confirmed_matches()
+        self.assertEqual(len(confirmed), 1)
+        m = confirmed[0]
+        self.assertIsNone(m["round_label"])
+        self.assertNotEqual(m["link_type"], "pairing_alias")
+
 
 if __name__ == "__main__":
     unittest.main()
