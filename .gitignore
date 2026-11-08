@@ -7,3 +7,7 @@ sapling_*.json
 sprites_cache/
 sapling_run*.json
 friend_*.txt
+
+youember_run*.json
+sapling_*.json
+scout.db.bak

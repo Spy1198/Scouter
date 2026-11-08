@@ -80,3 +80,18 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 - **No network in tests**: Zero network requests permitted in test suites.
 - **Do not commit artifacts**: Never commit `scout.db`, `scout.db.bak`, `sapling_*.json`, or `output/`. Never push the repository.
 
+
+## 2026-11-09 update: opponent-authored forum replays
+
+- Commit 9c90950 fetches opponent-authored forum replays when a pairing involves a known alt. 271 tests OK, no existing assertions removed.
+- Sapling run17 vs run18: same 66 games, 40W 26L. The only difference is smogtours-gen8ou-982396 gaining "Round 7". Run18 matched it to the forum thread "Smogon Masters IV - Round 7 [4-2]" (source search -> both). Labelling fix a80d720 (Nov 7) predates run17 and is not the cause.
+- Unconfirmed rose from 24 to 33. All 9 new rows are "Replay log missing or empty" (gen8ou forum replays from SS OU Global Championships and OU Stour Tour, plus one from search). They were left unfetched because the fetch prompt was answered n. Rerun and answer y to fetch them.
+- Embery run9: 27 games, 15W 12L, 1 unconfirmed. The unconfirmed row is ladder replay gen9ou-2616360112-..., reason "Neither player matches target player or known alts". Review it for an unlisted alt.
+- Embery games smogtours-gen9ou-976917 and -976901 (vs LTX Nerwick, Round 1) are losses found by the new rule.
+- 987582 now has label Week 2 via the forum rule. No labelling code was changed.
+- Run outputs (youember_run*.json, sapling_*.json) and scout.db.bak are gitignored.
+
+### Still open
+- Sonnet audit.
+- Optional suggest-only alt printout.
+- More Embery forums, on approval.
