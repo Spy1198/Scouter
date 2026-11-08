@@ -35,6 +35,13 @@ REGULAR_FONT = Font(name="Calibri", size=11)
 LEFT_ALIGN = Alignment(horizontal="left", vertical="center")
 CENTER_ALIGN = Alignment(horizontal="center", vertical="center")
 
+# Display mapping for replay match source provenance
+SOURCE_DISPLAY_MAP = {
+    "forum": "Forum",
+    "search": "Showdown-only",
+    "both": "Both",
+}
+
 
 def extract_species(mon: Any) -> str:
     """Extracts species string from a team member dict or string."""
@@ -153,6 +160,7 @@ def build_player_resume(ws, results: dict) -> None:
         "Losses",
         "Unknown",
         "Win %",
+        "Showdown-only",
     ]
 
     for col_idx, header in enumerate(headers, start=1):
@@ -201,6 +209,10 @@ def build_player_resume(ws, results: dict) -> None:
 
     win_pct_str = f"{(wins / total_games * 100):.1f}%" if total_games > 0 else "0.0%"
 
+    showdown_only = stats.get("showdown_only")
+    if showdown_only is None:
+        showdown_only = sum(1 for m in confirmed if m.get("source") == "search")
+
     row_data = [
         target_player,
         tier,
@@ -211,13 +223,14 @@ def build_player_resume(ws, results: dict) -> None:
         losses,
         unknown,
         win_pct_str,
+        showdown_only,
     ]
 
     ws.row_dimensions[2].height = 20
     for col_idx, val in enumerate(row_data, start=1):
         cell = ws.cell(row=2, column=col_idx, value=val)
         cell.font = REGULAR_FONT
-        cell.alignment = CENTER_ALIGN if col_idx in (2, 5, 6, 7, 8, 9) else LEFT_ALIGN
+        cell.alignment = CENTER_ALIGN if col_idx in (2, 5, 6, 7, 8, 9, 10) else LEFT_ALIGN
 
     col_widths = {
         "A": 18,
@@ -229,6 +242,7 @@ def build_player_resume(ws, results: dict) -> None:
         "G": 10,
         "H": 10,
         "I": 12,
+        "J": 16,
     }
     for col_letter, width in col_widths.items():
         ws.column_dimensions[col_letter].width = width
@@ -250,8 +264,9 @@ def build_replay_summary(ws, results: dict) -> None:
     ws.merge_cells(start_row=1, start_column=14, end_row=1, end_column=19)
     ws.cell(row=1, column=20, value="Result")
     ws.cell(row=1, column=21, value="Why it counts")
+    ws.cell(row=1, column=22, value="Source")
 
-    style_header_row(ws, 1, 1, 21)
+    style_header_row(ws, 1, 1, 22)
 
     # Set column widths
     sprite_cols = [5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 19]
@@ -268,6 +283,7 @@ def build_replay_summary(ws, results: dict) -> None:
         13: 18.0,
         20: 10.0,
         21: 40.0,
+        22: 16.0,
     }
     for col_num, width in fixed_widths.items():
         ws.column_dimensions[get_column_letter(col_num)].width = width
@@ -286,11 +302,11 @@ def build_replay_summary(ws, results: dict) -> None:
         else:
             row_fill = GREY_FILL
 
-        for c in range(1, 22):
+        for c in range(1, 23):
             cell = ws.cell(row=r, column=c)
             cell.fill = row_fill
             cell.font = REGULAR_FONT
-            cell.alignment = CENTER_ALIGN if c in (2, 3, 4, 12, 20) else LEFT_ALIGN
+            cell.alignment = CENTER_ALIGN if c in (2, 3, 4, 12, 20, 22) else LEFT_ALIGN
 
         # Col 1: Tournament/Week
         label, link = get_forum_label(m)
@@ -342,6 +358,11 @@ def build_replay_summary(ws, results: dict) -> None:
 
         # Col 21: Why it counts
         ws.cell(row=r, column=21, value=m.get("why_it_counts", ""))
+
+        # Col 22: Source
+        raw_source = m.get("source")
+        display_source = SOURCE_DISPLAY_MAP.get(raw_source, raw_source if raw_source is not None else "")
+        ws.cell(row=r, column=22, value=display_source)
 
 
 def build_replay_links(ws, results: dict) -> None:

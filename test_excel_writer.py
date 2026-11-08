@@ -2068,6 +2068,78 @@ class TestExcelWriter(unittest.TestCase):
         self.assertEqual(ws_opp_fb.cell(row=1, column=2).value, "Brought Against <player>")
         self.assertGreaterEqual(ws_opp_fb.column_dimensions["B"].width, 28.0)
 
+    @patch("excel_writer.get_sprite_path")
+    def test_replay_summary_source_column_and_showdown_only_count(self, mock_sprite_path):
+        """Verifies Replay Summary 'Source' column display mapping and Showdown-only count."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "replay_id": "gen9ou-forum",
+                    "date": "2026-05-01",
+                    "uploadtime": 1000,
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "source": "forum",
+                },
+                {
+                    "replay_id": "gen9ou-search",
+                    "date": "2026-05-02",
+                    "uploadtime": 2000,
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "WIN",
+                    "source": "search",
+                },
+                {
+                    "replay_id": "gen9ou-both",
+                    "date": "2026-05-03",
+                    "uploadtime": 3000,
+                    "player": "Alice",
+                    "opponent": "Dave",
+                    "result": "LOSS",
+                    "source": "both",
+                },
+                {
+                    "replay_id": "gen9ou-other",
+                    "date": "2026-05-04",
+                    "uploadtime": 4000,
+                    "player": "Alice",
+                    "opponent": "Eve",
+                    "result": "WIN",
+                    "source": "custom_val",
+                },
+            ],
+        }
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+
+        # 1. Replay Summary Source column checks
+        ws_summary = wb["Replay Summary"]
+        self.assertEqual(ws_summary.cell(row=1, column=22).value, "Source")
+        self.assertTrue(ws_summary.cell(row=1, column=22).fill.start_color.rgb.endswith("1F2937"))
+        self.assertTrue(ws_summary.cell(row=1, column=22).font.bold)
+
+        # Matches sorted newest-first (uploadtime: 4000, 3000, 2000, 1000)
+        # Row 2 (uploadtime 4000): source "custom_val" -> unmapped value kept unchanged
+        self.assertEqual(ws_summary.cell(row=2, column=22).value, "custom_val")
+        # Row 3 (uploadtime 3000): source "both" -> "Both"
+        self.assertEqual(ws_summary.cell(row=3, column=22).value, "Both")
+        # Row 4 (uploadtime 2000): source "search" -> "Showdown-only"
+        self.assertEqual(ws_summary.cell(row=4, column=22).value, "Showdown-only")
+        # Row 5 (uploadtime 1000): source "forum" -> "Forum"
+        self.assertEqual(ws_summary.cell(row=5, column=22).value, "Forum")
+
+        # 2. Showdown-only count check on Player Resume
+        ws_resume = wb["Player Resume"]
+        self.assertEqual(ws_resume.cell(row=1, column=10).value, "Showdown-only")
+        self.assertTrue(ws_resume.cell(row=1, column=10).fill.start_color.rgb.endswith("1F2937"))
+        self.assertTrue(ws_resume.cell(row=1, column=10).font.bold)
+        self.assertEqual(ws_resume.cell(row=2, column=10).value, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
