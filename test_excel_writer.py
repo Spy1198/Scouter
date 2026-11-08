@@ -2191,6 +2191,66 @@ class TestExcelWriter(unittest.TestCase):
         # Col 5 width widened to at least 60
         self.assertGreaterEqual(ws.column_dimensions["E"].width, 60.0)
 
+    @patch("excel_writer.get_sprite_path")
+    def test_replay_summary_why_it_counts_hyperlink_and_column_widths(self, mock_sprite_path):
+        """Verifies (1) game with post_url gets hyperlink, (2) game without post_url has none, (3) column widths."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [
+                {
+                    "replay_id": "gen9ou-with-url",
+                    "player": "Alice",
+                    "opponent": "Bob",
+                    "result": "WIN",
+                    "date": "2026-05-02",
+                    "uploadtime": 2000,
+                    "post_url": "https://www.smogon.com/forums/posts/9999/",
+                    "why_it_counts": "Target player matched",
+                },
+                {
+                    "replay_id": "gen9ou-without-url",
+                    "player": "Alice",
+                    "opponent": "Charlie",
+                    "result": "LOSS",
+                    "date": "2026-05-01",
+                    "uploadtime": 1000,
+                    "post_url": None,
+                    "why_it_counts": "Scouted alt matched",
+                },
+            ],
+            "unconfirmed": [
+                {
+                    "replay_id": "gen9ou-unconf",
+                    "date": "2026-05-01",
+                    "why_not_counted": "Unknown",
+                }
+            ],
+        }
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+
+        ws_summary = wb["Replay Summary"]
+        # (1) Game with post_url gets a hyperlink on "Why it counts" (col 21), keeping text unchanged
+        c_with = ws_summary.cell(row=2, column=21)
+        self.assertEqual(c_with.value, "Target player matched")
+        self.assertIsNotNone(c_with.hyperlink)
+        self.assertEqual(c_with.hyperlink.target, "https://www.smogon.com/forums/posts/9999/")
+
+        # (2) Game without post_url has no hyperlink on "Why it counts" (col 21), keeping text unchanged
+        c_without = ws_summary.cell(row=3, column=21)
+        self.assertEqual(c_without.value, "Scouted alt matched")
+        self.assertIsNone(c_without.hyperlink)
+
+        # (3) Column widths:
+        # "Why it counts" on Replay Summary (col 21 / U) set to width 60
+        self.assertEqual(ws_summary.column_dimensions["U"].width, 60.0)
+
+        # Date column (B) on Unconfirmed sheet set to width 22
+        ws_unconf = wb["Unconfirmed"]
+        self.assertEqual(ws_unconf.column_dimensions["B"].width, 22.0)
+
 
 if __name__ == "__main__":
     unittest.main()

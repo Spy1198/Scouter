@@ -282,7 +282,7 @@ def build_replay_summary(ws, results: dict) -> None:
         12: 5.0,
         13: 18.0,
         20: 10.0,
-        21: 40.0,
+        21: 60.0,
         22: 16.0,
     }
     for col_num, width in fixed_widths.items():
@@ -357,7 +357,11 @@ def build_replay_summary(ws, results: dict) -> None:
         ws.cell(row=r, column=20, value=m.get("result", ""))
 
         # Col 21: Why it counts
-        ws.cell(row=r, column=21, value=m.get("why_it_counts", ""))
+        c21 = ws.cell(row=r, column=21, value=m.get("why_it_counts", ""))
+        post_url = m.get("post_url")
+        if post_url:
+            c21.hyperlink = post_url
+            c21.font = HYPERLINK_FONT
 
         # Col 22: Source
         raw_source = m.get("source")
@@ -398,7 +402,7 @@ def build_unconfirmed(ws, results: dict) -> None:
 
     col_widths = {
         "A": 25.0,
-        "B": 13.0,
+        "B": 22.0,
         "C": 12.0,
         "D": 25.0,
         "E": 60.0,
