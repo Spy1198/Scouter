@@ -55,6 +55,41 @@ def extract_replay_id(url_or_id: str) -> str:
     return ""
 
 
+def extract_forum_snippet(
+    text: Optional[str],
+    replay_id: Optional[str],
+    max_len: int = 200,
+) -> Optional[str]:
+    """Extract a snippet of at most max_len chars centered on replay_id.
+
+    If replay_id is not found, returns the first max_len chars.
+    Returns None if text is empty or None.
+    """
+    if not text:
+        return None
+    if not isinstance(text, str):
+        text = str(text)
+    if not text:
+        return None
+    if len(text) <= max_len:
+        return text
+    if not replay_id:
+        return text[:max_len]
+    pos = text.find(replay_id)
+    if pos == -1:
+        return text[:max_len]
+    pad = max_len - len(replay_id)
+    if pad <= 0:
+        return text[pos : pos + max_len]
+    left_pad = pad // 2
+    start = max(0, pos - left_pad)
+    end = start + max_len
+    if end > len(text):
+        end = len(text)
+        start = max(0, end - max_len)
+    return text[start:end]
+
+
 def normalize_format(fmt: Any) -> str:
     """Normalize format string for case- and punctuation-insensitive comparison."""
     return to_id(fmt)
@@ -291,6 +326,8 @@ class UnconfirmedMatchRecord:
     post_url: Optional[str] = None
     source: str = "forum"
     why_not_counted: str = ""
+    date: Optional[str] = None
+    forum_text: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -438,6 +475,20 @@ class MatchClassifier:
             if p is not None:
                 parsed = p
 
+        # Determine date string and forum text snippet
+        uploadtime = (parsed.get("uploadtime") if isinstance(parsed, dict) else None) or replay_data.get("uploadtime")
+        date_str = ""
+        if uploadtime:
+            try:
+                date_str = datetime.fromtimestamp(uploadtime, timezone.utc).strftime("%Y-%m-%d")
+            except Exception:
+                date_str = ""
+        if not date_str and forum_context.get("date"):
+            date_str = str(forum_context.get("date"))
+        record_date = date_str or None
+
+        forum_text = extract_forum_snippet(forum_context.get("post_content"), rid)
+
         # Determine replay format
         replay_format = (
             (parsed.get("formatid") if isinstance(parsed, dict) else None)
@@ -467,6 +518,8 @@ class MatchClassifier:
                     post_url=forum_context.get("post_url"),
                     source=source,
                     why_not_counted="format unknown",
+                    date=record_date,
+                    forum_text=forum_text,
                 )
                 return False, unconf
 
@@ -496,6 +549,8 @@ class MatchClassifier:
                         post_url=forum_context.get("post_url"),
                         source=source,
                         why_not_counted="Replay log missing or empty",
+                        date=record_date,
+                        forum_text=forum_text,
                     )
                     return False, unconf
             else:
@@ -512,6 +567,8 @@ class MatchClassifier:
                     post_url=forum_context.get("post_url"),
                     source=source,
                     why_not_counted="Replay log missing or empty",
+                    date=record_date,
+                    forum_text=forum_text,
                 )
                 return False, unconf
 
@@ -527,6 +584,8 @@ class MatchClassifier:
                 post_id=forum_context.get("post_id"),
                 source=source,
                 why_not_counted="Replay does not contain two players",
+                date=record_date,
+                forum_text=forum_text,
             )
             return False, unconf
 
@@ -596,6 +655,8 @@ class MatchClassifier:
                 post_url=forum_context.get("post_url"),
                 source=source,
                 why_not_counted="Neither player matches target player or known alts",
+                date=record_date,
+                forum_text=forum_text,
             )
             return False, unconf
 
@@ -634,6 +695,8 @@ class MatchClassifier:
                 post_url=forum_context.get("post_url"),
                 source=source,
                 why_not_counted=why,
+                date=record_date,
+                forum_text=forum_text,
             )
             return False, unconf
 

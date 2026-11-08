@@ -15,6 +15,7 @@ import unittest
 from matcher import (
     to_id,
     extract_replay_id,
+    extract_forum_snippet,
     strip_clan_tag,
     strip_tier_prefix,
     extract_declared_alts,
@@ -545,6 +546,83 @@ class TestEdgeCase5ReplayMatchingNeitherSide(unittest.TestCase):
         self.assertEqual(stats["unconfirmed_count"], 1)
         self.assertEqual(stats["wins"], 1)
         self.assertEqual(stats["losses"], 0)
+
+    def test_unconfirmed_record_date_and_forum_text(self):
+        """Unconfirmed record populates date from uploadtime and extracts forum_text snippet."""
+        import json
+        classifier = MatchClassifier(target_player="Alice")
+
+        lead = "x" * 150
+        tail = "y" * 150
+        rid = "gen9ou-unconf-meta-1"
+        post_content = f"{lead} https://replay.pokemonshowdown.com/{rid} {tail}"
+
+        post = {
+            "post_id": "post-meta-1",
+            "thread_id": "t-meta-1",
+            "replay_links": [f"https://replay.pokemonshowdown.com/{rid}"],
+            "content": post_content,
+        }
+        # uploadtime 1767225600 is 2026-01-01 00:00:00 UTC
+        replays = {
+            rid: _make_parsed_replay(rid, p1="Charlie", p2="Dave", winner="Charlie", uploadtime=1767225600)
+        }
+
+        classifier.process_forum_posts([post], log_provider=replays)
+
+        unconfirmed = classifier.get_unconfirmed_matches()
+        self.assertEqual(len(unconfirmed), 1)
+
+        unconf = unconfirmed[0]
+        self.assertEqual(unconf["replay_id"], rid)
+        self.assertEqual(unconf["date"], "2026-01-01")
+        self.assertIsNotNone(unconf["forum_text"])
+        self.assertLessEqual(len(unconf["forum_text"]), 200)
+        self.assertIn(rid, unconf["forum_text"])
+
+        # Verify exported JSON serialization contains date and forum_text
+        exported_json = json.dumps(unconf)
+        loaded = json.loads(exported_json)
+        self.assertEqual(loaded["date"], "2026-01-01")
+        self.assertEqual(loaded["forum_text"], unconf["forum_text"])
+
+        # Case with no post text (forum_text is None)
+        classifier_no_text = MatchClassifier(target_player="Alice")
+        rid2 = "gen9ou-unconf-meta-2"
+        post_no_text = {
+            "post_id": "post-meta-2",
+            "thread_id": "t-meta-2",
+            "replay_links": [f"https://replay.pokemonshowdown.com/{rid2}"],
+            "content": "",
+        }
+        replays2 = {
+            rid2: _make_parsed_replay(rid2, p1="Charlie", p2="Dave", winner="Charlie", uploadtime=1767225600)
+        }
+
+        classifier_no_text.process_forum_posts([post_no_text], log_provider=replays2)
+        unconfirmed2 = classifier_no_text.get_unconfirmed_matches()
+        self.assertEqual(len(unconfirmed2), 1)
+        self.assertEqual(unconfirmed2[0]["date"], "2026-01-01")
+        self.assertIsNone(unconfirmed2[0]["forum_text"])
+
+    def test_extract_forum_snippet_behavior(self):
+        """Snippet helper correctly centers around replay ID and handles edge cases."""
+        self.assertIsNone(extract_forum_snippet(None, "rid"))
+        self.assertIsNone(extract_forum_snippet("", "rid"))
+        self.assertEqual(extract_forum_snippet("short text", "rid"), "short text")
+
+        long_text = "a" * 300
+        # If ID is not found, takes first 200 chars
+        self.assertEqual(extract_forum_snippet(long_text, "notfound"), "a" * 200)
+
+        # Centered around replay ID
+        centered_text = "l" * 150 + "gen9ou-12345" + "r" * 150
+        snippet = extract_forum_snippet(centered_text, "gen9ou-12345")
+        self.assertEqual(len(snippet), 200)
+        self.assertIn("gen9ou-12345", snippet)
+        # Left padding and right padding should be roughly balanced
+        idx = snippet.find("gen9ou-12345")
+        self.assertEqual(idx, 94)  # 94 left, 12 id, 94 right (total 200)
 
 
 class TestAdditionalEdgeCases(unittest.TestCase):
