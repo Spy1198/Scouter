@@ -401,7 +401,7 @@ def build_unconfirmed(ws, results: dict) -> None:
         "B": 13.0,
         "C": 12.0,
         "D": 25.0,
-        "E": 35.0,
+        "E": 60.0,
         "F": 35.0,
     }
     for col_letter, width in col_widths.items():
@@ -421,7 +421,8 @@ def build_unconfirmed(ws, results: dict) -> None:
             c1.font = REGULAR_FONT
 
         # Col 2: Date
-        c2 = ws.cell(row=idx, column=2, value=u.get("date", ""))
+        date_val = u.get("date")
+        c2 = ws.cell(row=idx, column=2, value=date_val if date_val else None)
         c2.font = REGULAR_FONT
         c2.alignment = CENTER_ALIGN
 
@@ -439,13 +440,14 @@ def build_unconfirmed(ws, results: dict) -> None:
         c4.alignment = LEFT_ALIGN
 
         # Col 5: Forum Text Said
-        text_said = (
-            u.get("forum_text_said")
-            or u.get("forum_text")
-            or u.get("content")
-            or u.get("text_raw")
-            or ""
-        )
+        raw_text = u.get("forum_text")
+        if raw_text is None and "forum_text" not in u:
+            raw_text = u.get("forum_text_said")
+        if raw_text:
+            cleaned_text = re.sub(r"\s+", " ", str(raw_text)).strip()
+            text_said = cleaned_text if cleaned_text else None
+        else:
+            text_said = None
         c5 = ws.cell(row=idx, column=5, value=text_said)
         c5.font = REGULAR_FONT
         c5.alignment = LEFT_ALIGN

@@ -2140,6 +2140,57 @@ class TestExcelWriter(unittest.TestCase):
         self.assertTrue(ws_resume.cell(row=1, column=10).font.bold)
         self.assertEqual(ws_resume.cell(row=2, column=10).value, 1)
 
+    @patch("excel_writer.get_sprite_path")
+    def test_unconfirmed_date_and_forum_text_cells(self, mock_sprite_path):
+        """Verifies Unconfirmed sheet: Date in col 2, collapsed forum_text in col 5, empty cells when missing/None."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [],
+            "unconfirmed": [
+                {
+                    "replay_id": "gen9ou-unconf1",
+                    "date": "2026-05-01",
+                    "forum_text": "  Alice vs Bob \n\n Game 1 on smogtours \t  ",
+                    "players": ["Alice", "Bob"],
+                    "why_not_counted": "Format unknown",
+                },
+                {
+                    "replay_id": "gen9ou-unconf2",
+                    "date": "2026-05-02",
+                    "forum_text": None,
+                    "players": ["Charlie", "Dave"],
+                    "why_not_counted": "Neither player matches",
+                },
+                {
+                    "replay_id": "gen9ou-unconf3",
+                    # no date key
+                    "forum_text": "Eve vs Frank g3",
+                    "players": ["Eve", "Frank"],
+                    "why_not_counted": "Neither player matches",
+                },
+            ],
+        }
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Unconfirmed"]
+
+        # Record 1: date present, multi-line forum_text collapsed to single spaces
+        self.assertEqual(ws.cell(row=2, column=2).value, "2026-05-01")
+        self.assertEqual(ws.cell(row=2, column=5).value, "Alice vs Bob Game 1 on smogtours")
+
+        # Record 2: date present, forum_text None -> empty cell
+        self.assertEqual(ws.cell(row=3, column=2).value, "2026-05-02")
+        self.assertIsNone(ws.cell(row=3, column=5).value)
+
+        # Record 3: no date key -> empty cell, forum_text present
+        self.assertIsNone(ws.cell(row=4, column=2).value)
+        self.assertEqual(ws.cell(row=4, column=5).value, "Eve vs Frank g3")
+
+        # Col 5 width widened to at least 60
+        self.assertGreaterEqual(ws.column_dimensions["E"].width, 60.0)
+
 
 if __name__ == "__main__":
     unittest.main()
