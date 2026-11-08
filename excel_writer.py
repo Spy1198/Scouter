@@ -797,7 +797,7 @@ def build_usage_stats(ws, results: dict, side: str = "target_team") -> None:
     # Set column widths
     col_widths = {
         1: 7.0,
-        2: 18.0,
+        2: max(28.0, float(len(col2_header) + 3)) if side == "opponent_team" else 18.0,
         3: 15.0,
         4: 10.0,
         5: 14.0,

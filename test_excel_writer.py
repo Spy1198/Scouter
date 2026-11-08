@@ -2038,6 +2038,36 @@ class TestExcelWriter(unittest.TestCase):
         ws = wb["Player Resume"]
         self.assertEqual(ws.cell(row=2, column=3).value, "Alice, Alt1, Alt2")
 
+    @patch("excel_writer.get_sprite_path")
+    def test_opponent_usage_stats_title_cell_widened(self, mock_sprite_path):
+        """Verifies Opponent Usage Stats title cell (B1) is readable with widened column."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "confirmed": [],
+        }
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws_opp = wb["Opponent Usage Stats"]
+        ws_player = wb["Player Usage Stats"]
+
+        # Title cell is in column B (row 1, col 2)
+        self.assertEqual(ws_opp.cell(row=1, column=2).value, "Brought Against Alice")
+        self.assertGreaterEqual(ws_opp.column_dimensions["B"].width, 28.0)
+        self.assertEqual(ws_player.column_dimensions["B"].width, 18.0)
+
+        # Fallback when target_player is missing
+        results_fallback = {
+            "format": "gen9ou",
+            "confirmed": [],
+        }
+        out_path_fb = build_workbook(results_fallback, out_dir=self.temp_dir)
+        wb_fb = openpyxl.load_workbook(out_path_fb)
+        ws_opp_fb = wb_fb["Opponent Usage Stats"]
+        self.assertEqual(ws_opp_fb.cell(row=1, column=2).value, "Brought Against <player>")
+        self.assertGreaterEqual(ws_opp_fb.column_dimensions["B"].width, 28.0)
+
 
 if __name__ == "__main__":
     unittest.main()
