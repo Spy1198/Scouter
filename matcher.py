@@ -271,6 +271,7 @@ class MatchRecord:
     why_it_counts: str = ""
     link_type: Optional[str] = None
     why_not_labelled: Optional[str] = None
+    alt_source: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -307,6 +308,7 @@ class MatchClassifier:
         known_alts: Optional[List[str]] = None,
         forum_usernames: Optional[List[str]] = None,
         target_format: Optional[str] = None,
+        user_alts: Optional[List[str]] = None,
     ):
         self.target_player = target_player
         self.target_id = to_id(target_player)
@@ -320,6 +322,18 @@ class MatchClassifier:
 
         # Map of canonical ID -> display name
         self.scouted_alts: dict[str, str] = {self.target_id: target_player}
+
+        # User-asserted alts: canonical_id -> display_name
+        self.user_alts: dict[str, str] = {}
+        if user_alts:
+            for ua in user_alts:
+                ua_clean = str(ua).strip()
+                ua_id = to_id(ua_clean)
+                if ua_id:
+                    self.user_alts[ua_id] = ua_clean
+                    self.target_ids.add(ua_id)
+                    if ua_id not in self.scouted_alts:
+                        self.scouted_alts[ua_id] = ua_clean
 
         # Results keyed by canonical replay_id
         self.confirmed_matches: dict[str, MatchRecord] = {}
@@ -352,8 +366,20 @@ class MatchClassifier:
         self.target_ids.add(alt_id)
         if alt_id not in self.scouted_alts:
             self.scouted_alts[alt_id] = alt_name
-        if persist and self.db:
+        if persist and self.db and alt_id not in self.user_alts:
             self.db.save_player_alt(self.target_player, alt_name)
+
+    def is_forum_target(self, name: str) -> bool:
+        """Check if name matches the target player or forum identities, excluding user-asserted alts."""
+        if not name:
+            return False
+        nid = to_id(name)
+        if nid in self.user_alts:
+            return False
+        stripped_id = to_id(strip_clan_tag(name))
+        if stripped_id and stripped_id in self.user_alts:
+            return False
+        return self.is_target_player(name)
 
     def is_target_player(self, name: str) -> bool:
         """Check whether a name matches the target player or any known alt/forum identity."""
@@ -529,19 +555,19 @@ class MatchClassifier:
             p2_id = to_id(p2)
 
             # Check if one of the replay players matches a declared opponent of the target player
-            if self.is_target_player(post_author) and p2_id in declared_opponents:
+            if self.is_forum_target(post_author) and p2_id in declared_opponents:
                 # p2 is opponent; p1 must be target player's alt
                 target_side = "p1"
                 player_name = p1
                 opponent_name = p2
                 self.add_alt(p1)
-            elif self.is_target_player(post_author) and p1_id in declared_opponents:
+            elif self.is_forum_target(post_author) and p1_id in declared_opponents:
                 # p1 is opponent; p2 must be target player's alt
                 target_side = "p2"
                 player_name = p2
                 opponent_name = p1
                 self.add_alt(p2)
-            elif self.is_target_player(post_author):
+            elif self.is_forum_target(post_author):
                 # Target player posted their own replay
                 # If post content mentions one player as opponent, the other is target player
                 content = forum_context.get("post_content", "")
@@ -636,7 +662,19 @@ class MatchClassifier:
             date_str = str(forum_context.get("date"))
 
         # Build "why it counts" explanation
-        if to_id(player_name) == self.target_id:
+        alt_source = None
+        player_id = to_id(player_name)
+        stripped_pid = to_id(strip_clan_tag(player_name))
+        matched_user_alt = None
+        if player_id in self.user_alts:
+            matched_user_alt = self.user_alts[player_id]
+        elif stripped_pid and stripped_pid in self.user_alts:
+            matched_user_alt = self.user_alts[stripped_pid]
+
+        if matched_user_alt:
+            alt_source = "user"
+            why_it_counts = f"user-asserted alt {matched_user_alt}"
+        elif player_id == self.target_id:
             why_it_counts = f"Player '{player_name}' matches target player '{self.target_player}'"
         else:
             why_it_counts = f"Player '{player_name}' matches known alt/pairing for target player '{self.target_player}'"
@@ -676,6 +714,7 @@ class MatchClassifier:
             why_it_counts=why_it_counts,
             link_type=link_type,
             why_not_labelled=None,
+            alt_source=alt_source,
         )
         return True, match_record
 
@@ -699,12 +738,12 @@ class MatchClassifier:
 
             declared = extract_declared_alts(content)
             for primary, alt in declared:
-                if primary and self.is_target_player(primary):
+                if primary and self.is_forum_target(primary):
                     self.add_alt(alt)
-                elif not primary and self.is_target_player(author):
+                elif not primary and self.is_forum_target(author):
                     self.add_alt(alt)
 
-            if self.is_target_player(author):
+            if self.is_forum_target(author):
                 self.add_alt(author, persist=False)
 
         # Pass 2: classify replays
@@ -1271,6 +1310,7 @@ def resolve_player_matches(
     log_provider=None,
     threads_map: Optional[Dict[str, Any]] = None,
     target_format: Optional[str] = None,
+    user_alts: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Top-level resolver function.
 
@@ -1283,6 +1323,7 @@ def resolve_player_matches(
         known_alts=known_alts,
         forum_usernames=forum_usernames,
         target_format=target_format,
+        user_alts=user_alts,
     )
 
     if forum_posts:

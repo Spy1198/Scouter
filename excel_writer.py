@@ -162,7 +162,20 @@ def build_player_resume(ws, results: dict) -> None:
     target_player = results.get("target_player") or ""
     tier = results.get("format") or ""
     alts = results.get("scouted_alts") or []
-    alts_str = ", ".join(str(a) for a in alts) if isinstance(alts, list) else str(alts)
+    if isinstance(alts, list):
+        formatted_alts = []
+        for a in alts:
+            if isinstance(a, dict):
+                name = a.get("name", "")
+                if a.get("source") == "user":
+                    formatted_alts.append(f"{name} (user-asserted)")
+                else:
+                    formatted_alts.append(str(name))
+            else:
+                formatted_alts.append(str(a))
+        alts_str = ", ".join(formatted_alts)
+    else:
+        alts_str = str(alts)
     sd_names = results.get("showdown_names_used") or []
     sd_names_str = ", ".join(str(n) for n in sd_names) if isinstance(sd_names, list) else str(sd_names)
 

@@ -49,6 +49,13 @@ def parse_args():
         help="Format tier (e.g. gen9ou, gen9ubers, gen8ou). Default: gen9ou",
     )
     parser.add_argument(
+        "--alt",
+        type=str,
+        action="append",
+        default=[],
+        help="User-asserted Showdown alt name for target player (repeatable, comma-separated)",
+    )
+    parser.add_argument(
         "--since",
         type=str,
         default="0",
@@ -167,6 +174,7 @@ def print_summary(results):
     stats = results.get("stats", {})
     alts = results.get("scouted_alts", [])
     names_used = results.get("showdown_names_used", [])
+    alts_display = [a.get("name", str(a)) if isinstance(a, dict) else str(a) for a in alts]
 
     print("\n" + "=" * 70)
     print("[SCOUT PIPELINE SUMMARY]")
@@ -178,7 +186,7 @@ def print_summary(results):
     print(f"Losses:             {stats.get('losses', 0)}")
     print(f"Ties:               {stats.get('ties', 0)}")
     print(f"Unknown:            {stats.get('unknown', 0)}")
-    print(f"Alts Discovered:    {len(alts)} ({', '.join(alts)})")
+    print(f"Alts Discovered:    {len(alts)} ({', '.join(alts_display)})")
     if names_used:
         print(f"Showdown Names:     {', '.join(names_used)}")
     print(f"Unconfirmed Count:  {stats.get('unconfirmed_count', 0)}")
@@ -210,6 +218,15 @@ def main():
         if args.title_contains
         else None
     )
+
+    user_alts = []
+    if args.alt:
+        for item in args.alt:
+            for part in item.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in user_alts:
+                    user_alts.append(cleaned)
+    user_alts_param = user_alts if user_alts else None
 
     # Resolve selected subforums
     selected_subforum_urls = []
@@ -277,6 +294,7 @@ def main():
         max_requests=args.max_requests,
         no_format_filter=args.no_format_filter,
         title_contains=title_contains,
+        user_alts=user_alts_param,
     )
     print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
 
@@ -295,6 +313,7 @@ def main():
         no_format_filter=args.no_format_filter,
         max_replay_fetches=args.max_replay_fetches,
         title_contains=title_contains,
+        user_alts=user_alts_param,
     )
 
     # Print summary at the end

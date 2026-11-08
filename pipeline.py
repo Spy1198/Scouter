@@ -113,6 +113,7 @@ def estimate_pipeline_requests(
     max_requests: Optional[int] = None,
     no_format_filter: bool = False,
     title_contains: Optional[List[str]] = None,
+    user_alts: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Estimates the number of HTTP requests the pipeline would make.
 
@@ -122,6 +123,11 @@ def estimate_pipeline_requests(
     if db:
         for alt in db.get_player_alts(player):
             known_alts[to_id(alt)] = alt
+    if user_alts:
+        for ua in user_alts:
+            ua_clean = str(ua).strip()
+            if ua_clean:
+                known_alts[to_id(ua_clean)] = ua_clean
 
     # Showdown search requests: estimate ~1-2 requests per known alt
     est_search_requests = max(1, len(known_alts))
@@ -185,6 +191,7 @@ def run_pipeline(
     no_format_filter: bool = False,
     max_replay_fetches: Optional[int] = 25,
     title_contains: Optional[List[str]] = None,
+    user_alts: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -211,11 +218,21 @@ def run_pipeline(
     for alt in db.get_player_alts(player):
         discovered_alts[to_id(alt)] = alt
 
+    user_alt_ids = set()
+    if user_alts:
+        for ua in user_alts:
+            ua_clean = str(ua).strip()
+            ua_id = to_id(ua_clean)
+            if ua_id:
+                user_alt_ids.add(ua_id)
+                discovered_alts[ua_id] = ua_clean
+
     # -------------------------------------------------------------
     # Step 1: Smogon Forum Crawling (Only if crawl_approved is True)
     # -------------------------------------------------------------
     forum_posts: List[Dict[str, Any]] = []
     threads_map: Dict[str, Any] = {}
+    forum_search_names = [name for cid, name in discovered_alts.items() if cid not in user_alt_ids]
 
     if subforums and crawl_approved:
         logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
@@ -243,10 +260,10 @@ def run_pipeline(
         threads_map = crawl_results.get("threads", {})
 
         # Load posts matching player or known alts from DB or crawl
-        forum_posts = db.find_posts_for_player(list(discovered_alts.values()))
+        forum_posts = db.find_posts_for_player(forum_search_names)
     else:
         # Check if DB has existing cached posts for this player
-        cached_player_posts = db.find_posts_for_player(list(discovered_alts.values()))
+        cached_player_posts = db.find_posts_for_player(forum_search_names)
         if cached_player_posts:
             forum_posts = cached_player_posts
 
@@ -316,6 +333,7 @@ def run_pipeline(
             db=db,
             known_alts=list(discovered_alts.values()),
             target_format=format_tier,
+            user_alts=user_alts,
         )
         if forum_posts:
             classifier.process_forum_posts(forum_posts, threads_map=threads_map)
@@ -417,6 +435,7 @@ def run_pipeline(
         db=db,
         known_alts=list(discovered_alts.values()),
         target_format=format_tier,
+        user_alts=user_alts,
     )
     if forum_posts:
         final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
@@ -435,6 +454,20 @@ def run_pipeline(
     alts_map = final_classifier.get_scouted_alts()
     alts_list = sorted(list(alts_map.values()))
     showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
+
+    user_alt_ids = {to_id(ua) for ua in user_alts} if user_alts else set()
+    target_id = to_id(player)
+    if user_alts:
+        scouted_alts_out = [
+            {
+                "name": a,
+                "alt": a,
+                "source": "user" if to_id(a) in user_alt_ids else ("primary" if to_id(a) == target_id else "inferred"),
+            }
+            for a in alts_list
+        ]
+    else:
+        scouted_alts_out = alts_list
 
     for m in confirmed:
         t_title = m.get("thread_title")
@@ -460,7 +493,7 @@ def run_pipeline(
         "format": format_tier,
         "since": str(since),
         "since_timestamp": since_timestamp,
-        "scouted_alts": alts_list,
+        "scouted_alts": scouted_alts_out,
         "scouted_alts_map": alts_map,
         "showdown_names_used": showdown_names_used,
         "confirmed": confirmed,

@@ -1389,5 +1389,173 @@ class TestReplayFetchControl(unittest.TestCase):
         self.assertTrue(any("Replay log fetches needed: 4 (cap: 3, will fetch 3)" in line for line in output_lines))
 
 
+class TestUserAssertedAlts(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_cli_alt_parsing(self):
+        """CLI correctly parses repeatable and comma-separated --alt arguments."""
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--alt", "Alt1,Alt2", "--alt", "Alt3"]):
+            args = scout.parse_args()
+            self.assertEqual(args.alt, ["Alt1,Alt2", "Alt3"])
+
+    @patch("scout.run_pipeline")
+    @patch("sys.stdout")
+    def test_cli_passes_parsed_alts_to_pipeline(self, mock_stdout, mock_run):
+        """CLI cleans and deduplicates repeatable/comma-separated alts and forwards to pipeline."""
+        mock_run.return_value = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": ["Alice"],
+            "showdown_names_used": ["Alice"],
+            "confirmed": [],
+            "unconfirmed": [],
+            "stats": {},
+        }
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--alt", "Alt1, Alt2", "--alt", "Alt2, Alt3", "--dry-run"]):
+            ret = scout.main()
+            self.assertEqual(ret, 0)
+            mock_run.assert_called_once()
+            self.assertEqual(mock_run.call_args[1].get("user_alts"), ["Alt1", "Alt2", "Alt3"])
+
+    def test_alt_searched_in_discovery_loop(self):
+        """Rule 1: Each --alt name is added to Showdown names searched in the discovery loop."""
+        searched_names = []
+
+        def mock_search(player, format_tier, since_timestamp=0, delay=0):
+            searched_names.append(player)
+            return []
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=["UserAlt1", "UserAlt2"],
+            search_fetcher=mock_search,
+        )
+
+        self.assertIn("Alice", searched_names)
+        self.assertIn("UserAlt1", searched_names)
+        self.assertIn("UserAlt2", searched_names)
+
+    def test_user_asserted_alt_only_adds_games_where_name_is_player(self):
+        """Rule 5(a): An --alt name only adds games where that name is a player in the replay."""
+        # gen9ou-1 has UserAlt1 as player
+        log1 = _make_mock_replay_log(p1="UserAlt1", p2="Bob", winner="UserAlt1")
+        self.db.save_replay("gen9ou-1", "gen9ou", 1775000000, ["UserAlt1", "Bob"], "UserAlt1", log1)
+
+        # gen9ou-2 returned in search for UserAlt1 but players are ThirdParty1 vs ThirdParty2
+        log2 = _make_mock_replay_log(p1="ThirdParty1", p2="ThirdParty2", winner="ThirdParty1")
+        self.db.save_replay("gen9ou-2", "gen9ou", 1775000100, ["ThirdParty1", "ThirdParty2"], "ThirdParty1", log2)
+
+        def mock_search(player, format_tier, since_timestamp=0, delay=0):
+            if player == "UserAlt1":
+                return [
+                    {"id": "gen9ou-1", "uploadtime": 1775000000},
+                    {"id": "gen9ou-2", "uploadtime": 1775000100},
+                ]
+            return []
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=["UserAlt1"],
+            search_fetcher=mock_search,
+        )
+
+        confirmed = res["confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(confirmed[0]["replay_id"], "gen9ou-1")
+        self.assertEqual(confirmed[0]["player"], "UserAlt1")
+        # Rule 2: alt_source="user" and why_it_counts mentions "user-asserted alt UserAlt1"
+        self.assertEqual(confirmed[0].get("alt_source"), "user")
+        self.assertIn("user-asserted alt UserAlt1", confirmed[0].get("why_it_counts", ""))
+
+        # gen9ou-2 must NOT be confirmed
+        unconfirmed = res["unconfirmed"]
+        unconfirmed_rids = [m["replay_id"] for m in unconfirmed]
+        self.assertIn("gen9ou-2", unconfirmed_rids)
+
+    def test_opponent_of_alt_is_never_added_as_alt(self):
+        """Rule 5(b) & Rule 3: An opponent of the alt is never added as an alt, nor does alt discover other alts."""
+        # UserAlt1 plays against EnemyBob
+        log1 = _make_mock_replay_log(p1="UserAlt1", p2="EnemyBob", winner="UserAlt1")
+        self.db.save_replay("gen9ou-1", "gen9ou", 1775000000, ["UserAlt1", "EnemyBob"], "UserAlt1", log1)
+
+        # Post mentioning UserAlt1 vs EnemyBob
+        self.db.save_post(
+            post_id="post-alt-opp",
+            thread_id="thread-alt-opp",
+            author="UserAlt1",
+            date="2026-04-01",
+            content="won vs EnemyBob in 2 ggs, playing as ThirdPartyCandidate",
+            replay_links=["https://replay.pokemonshowdown.com/gen9ou-1"],
+            round_label="Round 1",
+            post_url="https://smogon.com/post-alt-opp",
+        )
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=["UserAlt1"],
+            search_fetcher=lambda **kwargs: [{"id": "gen9ou-1", "uploadtime": 1775000000}],
+        )
+
+        scouted_alts_names = [a["name"] if isinstance(a, dict) else a for a in res["scouted_alts"]]
+        scouted_alts_ids = {to_id(name) for name in scouted_alts_names}
+
+        # Opponent EnemyBob must NEVER be an alt
+        self.assertNotIn(to_id("EnemyBob"), scouted_alts_ids)
+        # Author UserAlt1 must NOT discover third-party inferred alts (Rule 3)
+        self.assertNotIn(to_id("ThirdPartyCandidate"), scouted_alts_ids)
+
+    def test_without_alt_output_is_identical(self):
+        """Rule 5(c): Without --alt, output structure and types are 100% identical to current behavior."""
+        log1 = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+        self.db.save_replay("gen9ou-1", "gen9ou", 1775000000, ["Alice", "Bob"], "Alice", log1)
+
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=None,
+            search_fetcher=lambda **kwargs: [{"id": "gen9ou-1", "uploadtime": 1775000000}],
+        )
+
+        # scouted_alts must be a list of strings when user_alts is not passed
+        self.assertIsInstance(res["scouted_alts"], list)
+        for alt in res["scouted_alts"]:
+            self.assertIsInstance(alt, str)
+
+        confirmed = res["confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        self.assertIsNone(confirmed[0].get("alt_source"))
+        self.assertNotIn("user-asserted alt", confirmed[0].get("why_it_counts", ""))
+
+    def test_rule_4_scouted_alts_source_marked_user(self):
+        """Rule 4: With --alt, scouted_alts JSON marks source as 'user'."""
+        res = run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            db=self.db,
+            user_alts=["UserAlt1"],
+            search_fetcher=lambda **kwargs: [],
+        )
+
+        scouted = res["scouted_alts"]
+        self.assertIsInstance(scouted, list)
+        alt_entry = next((item for item in scouted if item.get("name") == "UserAlt1"), None)
+        self.assertIsNotNone(alt_entry)
+        self.assertEqual(alt_entry.get("source"), "user")
+
+
 if __name__ == "__main__":
     unittest.main()

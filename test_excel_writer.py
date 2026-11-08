@@ -2001,6 +2001,43 @@ class TestExcelWriter(unittest.TestCase):
         self.assertEqual(ws.cell(row=3, column=2).value, "MissingNo")
         self.assertEqual(ws.cell(row=2, column=13).value, "Ghost / MissingNo")
 
+    @patch("excel_writer.get_sprite_path")
+    def test_player_resume_scouted_alts_dict_list(self, mock_sprite_path):
+        """Verifies Player Resume Scouted Alts cell formats dicts with 'name' and appends ' (user-asserted)' when source is 'user'."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": [
+                {"name": "AliceUser", "source": "user"},
+                {"name": "AliceInferred", "source": "inferred"},
+                {"name": "AlicePrimary", "source": "primary"},
+            ],
+            "confirmed": [],
+        }
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Resume"]
+        self.assertEqual(
+            ws.cell(row=2, column=3).value,
+            "AliceUser (user-asserted), AliceInferred, AlicePrimary",
+        )
+
+    @patch("excel_writer.get_sprite_path")
+    def test_player_resume_scouted_alts_string_list(self, mock_sprite_path):
+        """Verifies Player Resume Scouted Alts cell accepts a plain string list."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": ["Alice", "Alt1", "Alt2"],
+            "confirmed": [],
+        }
+        out_path = build_workbook(results, out_dir=self.temp_dir)
+        wb = openpyxl.load_workbook(out_path)
+        ws = wb["Player Resume"]
+        self.assertEqual(ws.cell(row=2, column=3).value, "Alice, Alt1, Alt2")
+
 
 if __name__ == "__main__":
     unittest.main()
