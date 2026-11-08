@@ -1009,6 +1009,13 @@ class TestSubforumsConfig(unittest.TestCase):
         self.assertIn("old-gen-metagames-circuits", entry["url"])
         self.assertEqual(entry["name"], "Old Gen Metagames Circuits")
 
+    def test_ps_tournaments_in_config(self):
+        candidates = get_candidate_subforums(db=self.db)
+        ids = [c["id"] for c in candidates]
+        self.assertIn("698", ids)
+        entry = next(c for c in candidates if c["id"] == "698")
+        self.assertIn("ps-tournaments", entry["url"])
+
 
 class TestSubforumValidation(unittest.TestCase):
     @patch("sys.stderr")
