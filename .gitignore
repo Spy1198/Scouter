@@ -13,3 +13,5 @@ sapling_*.json
 scout.db.bak
 subforums.json.bak
 subforums.json.manual-backup
+crawl_summary.json
+*_run*.json

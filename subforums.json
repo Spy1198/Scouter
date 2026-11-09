@@ -1,18 +1,394 @@
-[
-  "/forums/forums/official-smogon-tournament.463/",
-  "/forums/forums/official-ladder-tournament.465/",
-  "/forums/forums/smogon-premier-league.130/",
-  "/forums/forums/world-cup-of-pokemon.234/",
-  "/forums/forums/smogon-tour.49/",
-  "/forums/forums/smogon-classic.334/",
-  "/forums/forums/smogon-grand-slam.208/",
-  "/forums/forums/smogon-champions-league.453/",
-  "/forums/forums/circuit-tournaments.351/",
-  "/forums/forums/old-gen-metagames-circuits.475/",
-  "/forums/forums/smogon-masters.864/",
-  "/forums/forums/deutsche.959/",
-  "/forums/forums/ss.739/",
-  "/forums/forums/smogon-metagames-circuits.474/",
-  "/forums/forums/ps-tournaments.698/",
-  "/forums/forums/gen-9-ou-archive.841/"
-]
+{
+  "header": {
+    "generated_at": "2026-11-09T20:47:19.123938+00:00",
+    "source_url": "https://www.smogon.com/forums/",
+    "count": 53
+  },
+  "subforums": [
+    {
+      "id": "34",
+      "name": "Tournaments",
+      "url": "/forums/forums/tournaments.34/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "49",
+      "name": "Smogon Tour",
+      "url": "/forums/forums/smogon-tour.49/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "81",
+      "name": "Wi-Fi Tournaments",
+      "url": "/forums/forums/wi-fi-tournaments.81/",
+      "category": "Casual Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "130",
+      "name": "Smogon Premier League",
+      "url": "/forums/forums/smogon-premier-league.130/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "184",
+      "name": "2011 - 2013 Local Tournaments",
+      "url": "/forums/forums/2011-2013-local-tournaments.184/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "208",
+      "name": "Smogon Grand Slam",
+      "url": "/forums/forums/smogon-grand-slam.208/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "234",
+      "name": "World Cup of Pokemon",
+      "url": "/forums/forums/world-cup-of-pokemon.234/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "313",
+      "name": "Tournament Arena",
+      "url": "/forums/forums/tournament-arena.313/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "318",
+      "name": "2014 - 2018 Local Tournaments",
+      "url": "/forums/forums/2014-2018-local-tournaments.318/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "334",
+      "name": "Smogon Classic",
+      "url": "/forums/forums/smogon-classic.334/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "351",
+      "name": "Circuit Tournaments",
+      "url": "/forums/forums/circuit-tournaments.351/",
+      "category": "Competitive Play",
+      "needs_title_filter": true,
+      "manual": true
+    },
+    {
+      "id": "453",
+      "name": "Smogon Champions League",
+      "url": "/forums/forums/smogon-champions-league.453/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "463",
+      "name": "Official Smogon Tournament",
+      "url": "/forums/forums/official-smogon-tournament.463/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "465",
+      "name": "Official Ladder Tournament",
+      "url": "/forums/forums/official-ladder-tournament.465/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "468",
+      "name": "Unofficial Team Tournaments",
+      "url": "/forums/forums/unofficial-team-tournaments.468/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "469",
+      "name": "Tournament Policy",
+      "url": "/forums/forums/tournament-policy.469/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "473",
+      "name": "Other Circuits",
+      "url": "/forums/forums/other-circuits.473/",
+      "category": "Competitive Play",
+      "needs_title_filter": true
+    },
+    {
+      "id": "474",
+      "name": "Smogon Metagames Circuits",
+      "url": "/forums/forums/smogon-metagames-circuits.474/",
+      "category": "Competitive Play",
+      "needs_title_filter": true,
+      "manual": true
+    },
+    {
+      "id": "475",
+      "name": "Old Gen Metagames Circuits",
+      "url": "/forums/forums/old-gen-metagames-circuits.475/",
+      "category": "Competitive Play",
+      "needs_title_filter": true,
+      "manual": true
+    },
+    {
+      "id": "637",
+      "name": "Gen 8 OU Archive",
+      "url": "/forums/forums/gen-8-ou-archive.637/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "663",
+      "name": "Official Smogon Doubles Tournament",
+      "url": "/forums/forums/official-smogon-doubles-tournament.663/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "665",
+      "name": "Unofficial Circuits",
+      "url": "/forums/forums/unofficial-circuits.665/",
+      "category": "Competitive Play",
+      "needs_title_filter": true
+    },
+    {
+      "id": "666",
+      "name": "Unofficial Tournaments",
+      "url": "/forums/forums/unofficial-tournaments.666/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "678",
+      "name": "Gen 8 UU Archive",
+      "url": "/forums/forums/gen-8-uu-archive.678/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "679",
+      "name": "Smogon VGC Tournaments",
+      "url": "/forums/forums/smogon-vgc-tournaments.679/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "698",
+      "name": "PS! Tournaments",
+      "url": "/forums/forums/ps-tournaments.698/",
+      "category": "Competitive Play",
+      "needs_title_filter": true,
+      "manual": true
+    },
+    {
+      "id": "700",
+      "name": "Gen 8 RU Archive",
+      "url": "/forums/forums/gen-8-ru-archive.700/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "706",
+      "name": "National Dex Archive",
+      "url": "/forums/forums/national-dex-archive.706/",
+      "category": "Cold Storage",
+      "needs_title_filter": false
+    },
+    {
+      "id": "739",
+      "name": "",
+      "url": "/forums/forums/ss.739/",
+      "manual": true
+    },
+    {
+      "id": "812",
+      "name": "Gen 9 UU Archive",
+      "url": "/forums/forums/gen-9-uu-archive.812/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "813",
+      "name": "National Dex Archive",
+      "url": "/forums/forums/national-dex-archive.813/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "816",
+      "name": "Gen 9 RU Archive",
+      "url": "/forums/forums/gen-9-ru-archive.816/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "826",
+      "name": "National Dex UU Archive",
+      "url": "/forums/forums/national-dex-uu-archive.826/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "827",
+      "name": "National Dex Monotype Archive",
+      "url": "/forums/forums/national-dex-monotype-archive.827/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "831",
+      "name": "NatDex Other Tiers Archive",
+      "url": "/forums/forums/natdex-other-tiers-archive.831/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "838",
+      "name": "Smogon BSS Tournaments",
+      "url": "/forums/forums/smogon-bss-tournaments.838/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "841",
+      "name": "Gen 9 OU Archive",
+      "url": "/forums/forums/gen-9-ou-archive.841/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "864",
+      "name": "Smogon Masters",
+      "url": "/forums/forums/smogon-masters.864/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
+      "id": "868",
+      "name": "Tournament Archive",
+      "url": "/forums/forums/tournament-archive.868/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "891",
+      "name": "National Dex Ubers Archive",
+      "url": "/forums/forums/national-dex-ubers-archive.891/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "892",
+      "name": "Tournament Policy Archive",
+      "url": "/forums/forums/tournament-policy-archive.892/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "893",
+      "name": "Tournament Archive",
+      "url": "/forums/forums/tournament-archive.893/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "905",
+      "name": "NatDex AMs Archives",
+      "url": "/forums/forums/natdex-ams-archives.905/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "906",
+      "name": "National Dex Doubles Archive",
+      "url": "/forums/forums/national-dex-doubles-archive.906/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "910",
+      "name": "NatDex AMs Tournaments",
+      "url": "/forums/forums/natdex-ams-tournaments.910/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "913",
+      "name": "Tournament Archive",
+      "url": "/forums/forums/tournament-archive.913/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "940",
+      "name": "Tournaments Archive",
+      "url": "/forums/forums/tournaments-archive.940/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "945",
+      "name": "RoA Spotlight Tournaments",
+      "url": "/forums/forums/roa-spotlight-tournaments.945/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "959",
+      "name": "Deutsche",
+      "url": "/forums/forums/deutsche.959/",
+      "category": "Competitive Play",
+      "needs_title_filter": true,
+      "manual": true
+    },
+    {
+      "id": "988",
+      "name": "SS NatDex Archive",
+      "url": "/forums/forums/ss-natdex-archive.988/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "1025",
+      "name": "ORAS Tournament Archive",
+      "url": "/forums/forums/oras-tournament-archive.1025/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "1053",
+      "name": "Gen 9 Ubers Archive",
+      "url": "/forums/forums/gen-9-ubers-archive.1053/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    },
+    {
+      "id": "1060",
+      "name": "ADV Tournament Archive",
+      "url": "/forums/forums/adv-tournament-archive.1060/",
+      "category": "Competitive Play",
+      "needs_title_filter": false
+    }
+  ]
+}
