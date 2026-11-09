@@ -59,33 +59,43 @@ def get_candidate_subforums(
 
     Returns a list of dictionaries with subforum id, title/name, url, and cache status.
     """
-    subforum_urls = []
+    raw_entries = []
     cfg = config_path or SUBFORUMS_CONFIG_FILE
 
     if cfg and os.path.isfile(cfg):
         try:
             with open(cfg, "r", encoding="utf-8") as f:
-                subforum_urls = json.load(f)
+                data = json.load(f)
+                if isinstance(data, dict):
+                    raw_entries = data.get("subforums", [])
+                elif isinstance(data, list):
+                    raw_entries = data
         except Exception as e:
             logger.warning(f"Could not load subforums from {cfg}: {e}")
 
-    if not subforum_urls:
-        subforum_urls = list(DEFAULT_TOURNAMENT_SUBFORUMS)
+    if not raw_entries:
+        raw_entries = list(DEFAULT_TOURNAMENT_SUBFORUMS)
 
     candidates = []
-    for url in subforum_urls:
-        url_clean = url.strip()
-        # Extract ID (e.g. "463" from "...official-smogon-tournament.463/")
-        id_match = re.search(r"\.(\d+)/?$", url_clean)
-        subforum_id = id_match.group(1) if id_match else url_clean
-
-        # Generate a clean display name from URL slug
-        slug_match = re.search(r"/forums/forums/([^/.]+)", url_clean)
-        if slug_match:
-            slug = slug_match.group(1)
-            name = slug.replace("-", " ").title()
+    for item in raw_entries:
+        if isinstance(item, dict):
+            url_clean = item.get("url", "").strip()
+            subforum_id = str(item.get("id", ""))
+            name = item.get("name") or f"Subforum {subforum_id}"
+            needs_title_filter = item.get("needs_title_filter", False)
+            category = item.get("category", "")
         else:
-            name = f"Subforum {subforum_id}"
+            url_clean = str(item).strip()
+            id_match = re.search(r"\.(\d+)/?$", url_clean)
+            subforum_id = id_match.group(1) if id_match else url_clean
+            slug_match = re.search(r"/forums/(?:forums/)?([^/.]+)", url_clean)
+            if slug_match:
+                slug = slug_match.group(1)
+                name = slug.replace("-", " ").title()
+            else:
+                name = f"Subforum {subforum_id}"
+            needs_title_filter = False
+            category = ""
 
         # Check if DB has any cached pages or threads
         is_cached = False
@@ -94,12 +104,17 @@ def get_candidate_subforums(
             if cached_page:
                 is_cached = True
 
-        candidates.append({
+        candidate_dict = {
             "id": subforum_id,
             "name": name,
             "url": url_clean,
             "cached": is_cached,
-        })
+        }
+        if needs_title_filter:
+            candidate_dict["needs_title_filter"] = True
+        if category:
+            candidate_dict["category"] = category
+        candidates.append(candidate_dict)
 
     return candidates
 

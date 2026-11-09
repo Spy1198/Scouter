@@ -21,14 +21,14 @@ import json
 import argparse
 import logging
 
-from config import DEFAULT_DB_PATH
+from config import DEFAULT_DB_PATH, SUBFORUMS_CONFIG_FILE
 from db import ScoutingDB
 from pipeline import (
     get_candidate_subforums,
     estimate_pipeline_requests,
     run_pipeline,
 )
-from crawler import SmogonCrawler, parse_since_timestamp
+from crawler import SmogonCrawler, parse_since_timestamp, discover_subforums
 from excel_writer import build_workbook
 
 
@@ -70,6 +70,11 @@ def parse_args():
         "--list-subforums",
         action="store_true",
         help="List candidate tournament subforums from config/cache and exit",
+    )
+    parser.add_argument(
+        "--discover-subforums",
+        action="store_true",
+        help="Discover candidate tournament and archive subforums from Smogon forum index",
     )
     parser.add_argument(
         "--crawl-only",
@@ -213,12 +218,36 @@ def main():
         print_candidate_subforums(candidates)
         return 0
 
+    # Handle --discover-subforums
+    if args.discover_subforums:
+        crawler = SmogonCrawler(
+            db=db,
+            delay=args.delay,
+            dry_run=args.dry_run,
+            max_requests=args.max_requests,
+        )
+        cached_index = db.get_cached_page("https://www.smogon.com/forums/")
+        if args.dry_run and not (cached_index and cached_index.get("content")):
+            print("would fetch https://www.smogon.com/forums/ (1 request)")
+            return 0
+
+        discovered = discover_subforums(
+            crawler,
+            save_to_file=not args.dry_run,
+            output_path=SUBFORUMS_CONFIG_FILE,
+        )
+        if args.dry_run:
+            print(f"[DRY RUN] Discovered {len(discovered)} subforums from cache with zero requests.")
+        else:
+            print(f"Discovered {len(discovered)} subforums. Saved to {SUBFORUMS_CONFIG_FILE}.")
+        return 0
+
     if args.crawl_only:
         if not args.subforums or not args.subforums.strip():
             print("Error: --subforums is required when using --crawl-only.", file=sys.stderr)
             return 1
     elif not args.player:
-        print("Error: --player is required (unless using --list-subforums or --crawl-only)", file=sys.stderr)
+        print("Error: --player is required (unless using --list-subforums, --discover-subforums, or --crawl-only)", file=sys.stderr)
         return 1
 
     since_ts = parse_since_timestamp(args.since)
@@ -242,6 +271,13 @@ def main():
     if args.subforums:
         raw_selections = [s.strip() for s in args.subforums.split(",")]
         if "all" in [s.lower() for s in raw_selections]:
+            if not os.path.isfile(SUBFORUMS_CONFIG_FILE):
+                print(
+                    f"Error: subforums configuration file '{SUBFORUMS_CONFIG_FILE}' is missing. "
+                    "Cannot resolve '--subforums all'. Run with --discover-subforums first or specify explicit subforum IDs.",
+                    file=sys.stderr,
+                )
+                return 1
             selected_subforum_urls = [c["url"] for c in candidates]
         else:
             for s in raw_selections:

@@ -37,6 +37,11 @@ from config import (
     SUBFORUMS_CONFIG_FILE,
 )
 from db import ScoutingDB
+from discovery import (
+    discover_subforums,
+    DISCOVERY_CRITERIA,
+    NEEDS_TITLE_FILTER_RULES,
+)
 
 logger = logging.getLogger("scout.crawler")
 
@@ -1048,7 +1053,11 @@ def load_subforums_from_config(config_path: str = SUBFORUMS_CONFIG_FILE) -> list
             with open(config_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
-                    return data
+                    return [item if isinstance(item, str) else item.get("url", "") for item in data]
+                elif isinstance(data, dict):
+                    entries = data.get("subforums", [])
+                    urls = [item.get("url", "") if isinstance(item, dict) else item for item in entries]
+                    return [u for u in urls if u]
         except Exception as e:
             logger.warning(f"Error loading {config_path}: {e}")
     return DEFAULT_TOURNAMENT_SUBFORUMS
