@@ -1101,6 +1101,13 @@ class TestSubforumsConfig(unittest.TestCase):
         entry = next(c for c in candidates if c["id"] == "698")
         self.assertIn("ps-tournaments", entry["url"])
 
+    def test_gen_9_ou_archive_in_config(self):
+        candidates = get_candidate_subforums(db=self.db)
+        ids = [c["id"] for c in candidates]
+        self.assertIn("841", ids)
+        entry = next(c for c in candidates if c["id"] == "841")
+        self.assertIn("gen-9-ou-archive", entry["url"])
+
 
 class TestSubforumValidation(unittest.TestCase):
     @patch("sys.stderr")
