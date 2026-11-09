@@ -28,7 +28,7 @@ from pipeline import (
     estimate_pipeline_requests,
     run_pipeline,
 )
-from crawler import parse_since_timestamp
+from crawler import SmogonCrawler, parse_since_timestamp
 from excel_writer import build_workbook
 
 
@@ -70,6 +70,11 @@ def parse_args():
         "--list-subforums",
         action="store_true",
         help="List candidate tournament subforums from config/cache and exit",
+    )
+    parser.add_argument(
+        "--crawl-only",
+        action="store_true",
+        help="Run Smogon forum crawl only without player, Showdown, or replay processing",
     )
     parser.add_argument(
         "--crawl-approved",
@@ -208,8 +213,12 @@ def main():
         print_candidate_subforums(candidates)
         return 0
 
-    if not args.player:
-        print("Error: --player is required (unless using --list-subforums)", file=sys.stderr)
+    if args.crawl_only:
+        if not args.subforums or not args.subforums.strip():
+            print("Error: --subforums is required when using --crawl-only.", file=sys.stderr)
+            return 1
+    elif not args.player:
+        print("Error: --player is required (unless using --list-subforums or --crawl-only)", file=sys.stderr)
         return 1
 
     since_ts = parse_since_timestamp(args.since)
@@ -264,6 +273,96 @@ def main():
                     for c in candidates:
                         print(f"  {c['id']:>5}  {c['name']:<40} {c['url']}", file=sys.stderr)
                     return 1
+
+    # Handle --crawl-only mode
+    if args.crawl_only:
+        if not selected_subforum_urls:
+            print("Error: --subforums must specify at least one valid subforum.", file=sys.stderr)
+            return 1
+
+        crawler = SmogonCrawler(
+            db=db,
+            delay=args.delay,
+            dry_run=args.dry_run,
+            max_requests=args.max_requests,
+            target_format=args.format,
+            no_format_filter=args.no_format_filter,
+            title_contains=title_contains,
+            refresh_listings=False,
+            cap_dry_run=True,
+        )
+
+        crawl_kwargs = {"since_timestamp": since_ts}
+        if args.no_format_filter:
+            crawl_kwargs["no_format_filter"] = args.no_format_filter
+        if title_contains:
+            crawl_kwargs["title_contains"] = title_contains
+
+        crawl_results = crawler.crawl(selected_subforum_urls, **crawl_kwargs)
+
+        if args.dry_run:
+            print("\n" + "=" * 70)
+            print("[DRY-RUN ESTIMATION (CRAWL-ONLY)]")
+            print(f"Format Tier:   {args.format}")
+            print(f"Since:         {args.since}")
+            print(f"Subforums:     {', '.join(selected_subforum_urls)}")
+            print("-" * 70)
+            print("Estimated HTTP Requests:")
+            est_reqs = crawl_results.get("total_requests_used", crawler.dry_run_request_count)
+            print(f"  - Smogon Forum Crawl:     ~{est_reqs} requests")
+            print(f"  - TOTAL ESTIMATED:        ~{est_reqs} requests")
+            print("=" * 70 + "\n")
+
+        output_path = args.output if args.output else "crawl_summary.json"
+        subforum_entries = []
+        for s in crawl_results.get("subforum_details", []):
+            subforum_entries.append({
+                "subforum_id": s.get("subforum_id"),
+                "subforum": s.get("subforum"),
+                "requests_used": s.get("requests_used", 0),
+                "threads_crawled": s.get("threads_crawled", 0),
+                "threads_incomplete": s.get("threads_incomplete", 0),
+                "stopped_reason": s.get("stopped_reason", "done"),
+            })
+
+        summary = {
+            "arguments": {
+                "crawl_only": True,
+                "format": args.format,
+                "since": args.since,
+                "subforums": args.subforums,
+                "max_requests": args.max_requests,
+                "dry_run": args.dry_run,
+                "no_format_filter": args.no_format_filter,
+                "title_contains": args.title_contains,
+                "delay": args.delay,
+                "output": output_path,
+            },
+            "total_requests_used": crawl_results.get("total_requests_used", 0),
+            "requests_used": crawl_results.get("requests_used", 0),
+            "subforums": subforum_entries,
+            "subforum_details": subforum_entries,
+        }
+
+        try:
+            with open(output_path, "w", encoding="utf-8") as f:
+                json.dump(summary, f, indent=2)
+            print(f"Crawl summary saved to {output_path}")
+        except Exception as e:
+            print(f"Error writing crawl summary to {output_path}: {e}", file=sys.stderr)
+
+        print("\n" + "=" * 70)
+        print("[CRAWL-ONLY SUMMARY]")
+        print("=" * 70)
+        print(f"Subforums Crawled:   {len(selected_subforum_urls)}")
+        print(f"Total Requests Used: {crawl_results.get('total_requests_used', 0)}")
+        print(f"Threads Crawled:     {crawl_results.get('threads_crawled', 0)}")
+        print(f"Posts Saved:         {crawl_results.get('posts_saved', 0)}")
+        for sf in subforum_entries:
+            print(f"  - Subforum {sf['subforum_id']}: {sf['requests_used']} requests, {sf['threads_crawled']} threads ({sf['stopped_reason']})")
+        print("=" * 70 + "\n")
+
+        return 0
 
     # Check crawl approval
     crawl_approved = args.crawl_approved

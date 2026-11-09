@@ -535,6 +535,7 @@ class SmogonCrawler:
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
         refresh_listings: bool = False,
+        cap_dry_run: bool = False,
     ):
         self.db = db or ScoutingDB(db_path)
         self.user_agent = user_agent
@@ -547,6 +548,7 @@ class SmogonCrawler:
         self.no_format_filter = no_format_filter
         self.title_contains = title_contains
         self.refresh_listings = refresh_listings
+        self.cap_dry_run = cap_dry_run
         self._in_crawl = False
 
         self.session = session or requests.Session()
@@ -561,6 +563,8 @@ class SmogonCrawler:
 
     def load_robots_txt(self, force_network: bool = False) -> bool:
         """Fetches and parses robots.txt respecting cache."""
+        if self.robots_checker.loaded and not force_network:
+            return True
         logger.info(f"Checking robots.txt: {ROBOTS_TXT_URL}")
         content, _ = self.fetch_url(ROBOTS_TXT_URL, check_robots=False, force_network=force_network)
         if content:
@@ -689,6 +693,7 @@ class SmogonCrawler:
         Crawls a single thread, parsing all posts and pagination pages.
         Caches pages and saves posts to db.
         """
+        self._last_thread_incomplete = False
         # Extract thread_id if missing
         if not thread_id:
             id_match = re.search(r'\.(\d+)/?$', thread_url) or re.search(r'/threads/(?:[^/]+\.)?(\d+)/?$', thread_url)
@@ -769,10 +774,12 @@ class SmogonCrawler:
             )
 
         if missing_pages > 0:
+            self._last_thread_incomplete = True
             logger.warning(
                 f"thread {thread_id} incomplete: {missing_pages} page(s) not fetched; will be retried"
             )
         else:
+            self._last_thread_incomplete = False
             if last_post_date:
                 self.db.save_thread(thread_id, thread_title, thread_url, last_post_date)
             logger.info(f"Crawled thread {thread_id} ('{thread_title}'): {len(all_posts)} posts stored")
@@ -808,8 +815,12 @@ class SmogonCrawler:
         if effective_no_format and not getattr(self, "_in_crawl", False):
             logger.info("format filter disabled for forum crawl")
         full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
+        id_match = re.search(r"\.(\d+)/?$", subforum_url)
+        subforum_id = id_match.group(1) if id_match else subforum_url
         stats = {
             "subforum": full_subforum_url,
+            "subforum_id": subforum_id,
+            "requests_used": 0,
             "threads_found": 0,
             "threads_eligible": 0,
             "threads_crawled": 0,
@@ -817,12 +828,16 @@ class SmogonCrawler:
             "threads_skipped_since": 0,
             "threads_skipped_format": 0,
             "threads_skipped_title": 0,
+            "threads_incomplete": 0,
             "posts_saved": 0,
+            "stopped_reason": "done",
         }
 
+        req_start = self.dry_run_request_count if self.dry_run else self.request_count
         current_page_url = full_subforum_url
         visited_pages = set()
         is_first_page = True
+        stopped_reason = "done"
 
         while current_page_url:
             if current_page_url in visited_pages:
@@ -831,14 +846,21 @@ class SmogonCrawler:
             visited_pages.add(current_page_url)
 
             # Check max requests before fetching listing page
-            if self.max_requests is not None and self.request_count >= self.max_requests:
+            req_for_cap = self.dry_run_request_count if (self.dry_run and self.cap_dry_run) else self.request_count
+            if self.max_requests is not None and req_for_cap >= self.max_requests:
                 logger.info("Reached --max-requests limit. Stopping subforum crawl.")
+                stopped_reason = "max-requests reached"
                 break
 
             force_listing = (self.refresh_listings and is_first_page)
             content, _ = self.fetch_url(current_page_url, force_network=force_listing)
             is_first_page = False
             if not content:
+                req_for_cap = self.dry_run_request_count if (self.dry_run and self.cap_dry_run) else self.request_count
+                if self.max_requests is not None and req_for_cap >= self.max_requests:
+                    stopped_reason = "max-requests reached"
+                else:
+                    stopped_reason = "fetch failed"
                 break
 
             threads = extract_threads_from_subforum(content, base_url=self.base_url)
@@ -886,14 +908,20 @@ class SmogonCrawler:
                 )
                 stats["threads_crawled"] += 1
                 stats["posts_saved"] += len(posts)
+                if getattr(self, "_last_thread_incomplete", False):
+                    stats["threads_incomplete"] += 1
 
                 # Check if max requests reached
-                if self.max_requests is not None and self.request_count >= self.max_requests:
+                req_for_cap = self.dry_run_request_count if (self.dry_run and self.cap_dry_run) else self.request_count
+                if self.max_requests is not None and req_for_cap >= self.max_requests:
                     logger.info("Max requests reached during subforum crawl.")
+                    stopped_reason = "max-requests reached"
                     break
 
             # If max requests reached, stop pagination
-            if self.max_requests is not None and self.request_count >= self.max_requests:
+            req_for_cap = self.dry_run_request_count if (self.dry_run and self.cap_dry_run) else self.request_count
+            if self.max_requests is not None and req_for_cap >= self.max_requests:
+                stopped_reason = "max-requests reached"
                 break
 
             # Stop when every thread on a listing page has a last-post date older than --since
@@ -906,6 +934,7 @@ class SmogonCrawler:
                 logger.info(
                     "All threads on listing page are older than since cutoff; stopping subforum pagination."
                 )
+                stopped_reason = "older than since cutoff"
                 break
 
             # Follow pagination links found in the page HTML, not guessed URLs
@@ -916,6 +945,9 @@ class SmogonCrawler:
                 break
             current_page_url = next_page_url
 
+        req_end = self.dry_run_request_count if self.dry_run else self.request_count
+        stats["requests_used"] = req_end - req_start
+        stats["stopped_reason"] = stopped_reason
         return stats
 
     def crawl(
@@ -947,18 +979,43 @@ class SmogonCrawler:
 
         overall_stats = {
             "requests_made": 0,
+            "requests_used": 0,
+            "total_requests_used": 0,
             "subforums_crawled": len(subforums),
             "threads_found": 0,
             "threads_crawled": 0,
             "threads_skipped_unchanged": 0,
             "threads_skipped_format": 0,
             "threads_skipped_title": 0,
+            "threads_incomplete": 0,
             "posts_saved": 0,
             "subforum_details": [],
         }
 
         try:
             for subforum in subforums:
+                req_for_cap = self.dry_run_request_count if (self.dry_run and self.cap_dry_run) else self.request_count
+                if self.max_requests is not None and req_for_cap >= self.max_requests:
+                    logger.info("Reached --max-requests limit. Stopping subforum crawl.")
+                    id_match = re.search(r"\.(\d+)/?$", subforum)
+                    sub_id = id_match.group(1) if id_match else subforum
+                    overall_stats["subforum_details"].append({
+                        "subforum": urllib.parse.urljoin(self.base_url, subforum),
+                        "subforum_id": sub_id,
+                        "requests_used": 0,
+                        "threads_found": 0,
+                        "threads_eligible": 0,
+                        "threads_crawled": 0,
+                        "threads_skipped_unchanged": 0,
+                        "threads_skipped_since": 0,
+                        "threads_skipped_format": 0,
+                        "threads_skipped_title": 0,
+                        "threads_incomplete": 0,
+                        "posts_saved": 0,
+                        "stopped_reason": "max-requests reached",
+                    })
+                    continue
+
                 subforum_stats = self.crawl_subforum(
                     subforum,
                     since_timestamp=since_timestamp,
@@ -971,16 +1028,16 @@ class SmogonCrawler:
                 overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
                 overall_stats["threads_skipped_format"] += subforum_stats.get("threads_skipped_format", 0)
                 overall_stats["threads_skipped_title"] += subforum_stats.get("threads_skipped_title", 0)
+                overall_stats["threads_incomplete"] += subforum_stats.get("threads_incomplete", 0)
                 overall_stats["posts_saved"] += subforum_stats["posts_saved"]
                 overall_stats["subforum_details"].append(subforum_stats)
-
-                if self.max_requests is not None and self.request_count >= self.max_requests:
-                    logger.info("Reached --max-requests limit. Stopping subforum crawl.")
-                    break
         finally:
+            req_used = self.dry_run_request_count if self.dry_run else self.request_count
+            overall_stats["requests_made"] = self.request_count
+            overall_stats["requests_used"] = req_used
+            overall_stats["total_requests_used"] = req_used
             self._in_crawl = False
 
-        overall_stats["requests_made"] = self.request_count
         return overall_stats
 
 
