@@ -1138,5 +1138,271 @@ class TestCrawlerWorkflows(unittest.TestCase):
         self.assertEqual(stats["threads_crawled"], 3)
 
 
+class TestListingPageCacheAndThreadRecheck(unittest.TestCase):
+    def setUp(self):
+        self.test_db_path = "test_recheck_listing.db"
+        if os.path.exists(self.test_db_path):
+            os.remove(self.test_db_path)
+        self.db = ScoutingDB(self.test_db_path)
+
+    def tearDown(self):
+        if os.path.exists(self.test_db_path):
+            os.remove(self.test_db_path)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_subforum_page_1_refetched_even_when_cached(self, mock_get, mock_sleep):
+        """(1) Page 1 of subforum listing is re-fetched with force_network=True even when cached."""
+        p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page1_html = make_subforum_page_html([("101", "Tournament R1", 2000)], next_url=None)
+        self.db.save_cached_page(p1_url, page1_html)
+        self.db.save_thread("101", "Tournament R1", "https://www.smogon.com/forums/threads/101/", 2000)
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+        resp.text = page1_html
+        mock_get.return_value = resp
+
+        crawler = SmogonCrawler(db=self.db, refresh_listings=True, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/")
+
+        self.assertEqual(crawler.request_count, 1)
+        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args[0][0], p1_url)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_subforum_page_2_is_not_refetched_when_cached(self, mock_get, mock_sleep):
+        """(2) Page 2 of subforum listing uses cache and is NOT re-fetched."""
+        p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        p2_url = "https://www.smogon.com/forums/forums/tournament.475/page-2"
+        page1_html = make_subforum_page_html([("101", "Tournament R1", 2000)], next_url="/forums/forums/tournament.475/page-2")
+        page2_html = make_subforum_page_html([("102", "Tournament R2", 1900)], next_url=None)
+
+        self.db.save_cached_page(p1_url, page1_html)
+        self.db.save_cached_page(p2_url, page2_html)
+        self.db.save_thread("101", "Tournament R1", "https://www.smogon.com/forums/threads/101/", 2000)
+        self.db.save_thread("102", "Tournament R2", "https://www.smogon.com/forums/threads/102/", 1900)
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+        resp.text = page1_html
+        mock_get.return_value = resp
+
+        crawler = SmogonCrawler(db=self.db, refresh_listings=True, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/")
+
+        # Only page 1 hit network; page 2 was served from cache
+        self.assertEqual(crawler.request_count, 1)
+        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args[0][0], p1_url)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_unchanged_thread_causes_no_thread_request(self, mock_get, mock_sleep):
+        """(3) An unchanged thread whose last_post_date is unchanged causes no thread request."""
+        p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page1_html = make_subforum_page_html([("101", "Tournament R1", 2000)], next_url=None)
+        self.db.save_thread("101", "Tournament R1", "https://www.smogon.com/forums/threads/101/", 2000)
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+        resp.text = page1_html
+        mock_get.return_value = resp
+
+        crawler = SmogonCrawler(db=self.db, refresh_listings=True, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/")
+
+        self.assertEqual(crawler.request_count, 1)
+        self.assertEqual(stats["threads_skipped_unchanged"], 1)
+        self.assertEqual(stats["threads_crawled"], 0)
+        called_urls = [call[0][0] for call in mock_get.call_args_list]
+        self.assertNotIn("https://www.smogon.com/forums/threads/101/", called_urls)
+
+    @patch("crawler.requests.Session.get")
+    def test_dry_run_makes_no_network_requests(self, mock_get):
+        """(4) Dry run makes zero network requests and counts in estimate."""
+        p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        page1_html = make_subforum_page_html([("101", "Tournament R1", 2000)], next_url=None)
+        self.db.save_cached_page(p1_url, page1_html)
+
+        crawler = SmogonCrawler(db=self.db, dry_run=True, refresh_listings=True, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        stats = crawler.crawl_subforum("/forums/forums/tournament.475/")
+
+        self.assertEqual(crawler.request_count, 0)
+        self.assertGreater(crawler.dry_run_request_count, 0)
+        mock_get.assert_not_called()
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_thread_recheck_multipage_forces_last_page_only(self, mock_get, mock_sleep):
+        """Thread needing recheck keeps page 1 cached and forces network for last page only."""
+        thread_url = "https://www.smogon.com/forums/threads/101/"
+        p2_url = "https://www.smogon.com/forums/threads/101/page-2"
+        p1_html = (
+            "<html><body>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "</ul>"
+            "<article class='message message--post' id='post-1'><div class='message-body'>Old post</div></article>"
+            "</body></html>"
+        )
+        p2_html_cached = "<html><body><article class='message message--post' id='post-2'><div class='message-body'>Old p2</div></article></body></html>"
+        p2_html_fresh = "<html><body><article class='message message--post' id='post-2'><div class='message-body'>New p2</div></article></body></html>"
+
+        self.db.save_cached_page(thread_url, p1_html)
+        self.db.save_cached_page(p2_url, p2_html_cached)
+        self.db.save_thread("101", "Tournament R1", thread_url, 1000)
+
+        requested_urls = []
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.text = p2_html_fresh
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, refresh_listings=True, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        posts = crawler.crawl_thread(thread_url, "Tournament R1", "101", last_post_date=2000)
+
+        self.assertNotIn(thread_url, requested_urls)
+        self.assertIn(p2_url, requested_urls)
+        self.assertEqual(crawler.request_count, 1)
+
+    @patch("crawler.requests.Session.get")
+    def test_dry_run_with_refresh_listings_reports_thread_requests_on_cached_forum(self, mock_get):
+        """Dry run with refresh_listings=True on a cached 2-page forum still reports thread requests."""
+        p1_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        p2_url = "https://www.smogon.com/forums/forums/tournament.475/page-2"
+        # Page 1 has unchanged thread 101; Page 2 has thread 102 that needs recheck
+        page1_html = make_subforum_page_html([("101", "Tournament R1", 2000)], next_url="/forums/forums/tournament.475/page-2")
+        page2_html = make_subforum_page_html([("102", "Tournament R2", 2000)], next_url=None)
+
+        self.db.save_cached_page(p1_url, page1_html)
+        self.db.save_cached_page(p2_url, page2_html)
+        self.db.save_thread("101", "Tournament R1", "https://www.smogon.com/forums/threads/101/", 2000)
+        self.db.save_thread("102", "Tournament R2", "https://www.smogon.com/forums/threads/102/", 1000)
+
+        # Baseline crawler without refresh_listings
+        crawler_base = SmogonCrawler(db=self.db, dry_run=True, refresh_listings=False, delay=0.0)
+        crawler_base.robots_checker.loaded = True
+        stats_base = crawler_base.crawl_subforum("/forums/forums/tournament.475/")
+
+        # Crawler with refresh_listings=True
+        crawler_refresh = SmogonCrawler(db=self.db, dry_run=True, refresh_listings=True, delay=0.0)
+        crawler_refresh.robots_checker.loaded = True
+        stats_refresh = crawler_refresh.crawl_subforum("/forums/forums/tournament.475/")
+
+        # Both report the same thread crawl results
+        self.assertEqual(stats_refresh["threads_crawled"], stats_base["threads_crawled"])
+        self.assertEqual(stats_refresh["threads_crawled"], 1)
+        self.assertEqual(stats_refresh["threads_skipped_unchanged"], 1)
+        self.assertEqual(crawler_refresh.request_count, 0)
+        mock_get.assert_not_called()
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_thread_gained_a_page_fetches_new_page(self, mock_get, mock_sleep):
+        """After fetching last known page fresh, discovers new page via pagination and fetches it."""
+        thread_url = "https://www.smogon.com/forums/threads/101/"
+        p2_url = "https://www.smogon.com/forums/threads/101/page-2"
+        p3_url = "https://www.smogon.com/forums/threads/101/page-3"
+
+        p1_html = (
+            "<html><body>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "</ul>"
+            "<article class='message message--post' id='post-1'><div class='message-body'>Post 1</div></article>"
+            "</body></html>"
+        )
+        p2_cached_html = (
+            "<html><body>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "</ul>"
+            "<article class='message message--post' id='post-2-old'><div class='message-body'>Old Post 2</div></article>"
+            "</body></html>"
+        )
+        p2_fresh_html = (
+            "<html><body>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "</ul>"
+            "<article class='message message--post' id='post-2-new'><div class='message-body'>New Post 2</div></article>"
+            "</body></html>"
+        )
+        p3_fresh_html = (
+            "<html><body>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "</ul>"
+            "<article class='message message--post' id='post-3'><div class='message-body'>Post 3</div></article>"
+            "</body></html>"
+        )
+
+        self.db.save_cached_page(thread_url, p1_html)
+        self.db.save_cached_page(p2_url, p2_cached_html)
+        self.db.save_thread("101", "Tournament R1", thread_url, 1000)
+
+        requested_urls = []
+        def mock_fetch(url, *args, **kwargs):
+            requested_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if url == p2_url:
+                resp.text = p2_fresh_html
+            elif url == p3_url:
+                resp.text = p3_fresh_html
+            else:
+                resp.text = "<html></html>"
+            return resp
+
+        mock_get.side_effect = mock_fetch
+
+        crawler = SmogonCrawler(db=self.db, refresh_listings=True, delay=0.0)
+        crawler.robots_checker.loaded = True
+
+        posts = crawler.crawl_thread(thread_url, "Tournament R1", "101", last_post_date=2000)
+
+        # Page 1 remained cached
+        self.assertNotIn(thread_url, requested_urls)
+        # Page 2 was refreshed
+        self.assertIn(p2_url, requested_urls)
+        # Page 3 was discovered and fetched
+        self.assertIn(p3_url, requested_urls)
+        self.assertEqual(len(requested_urls), 2)
+        self.assertEqual(crawler.request_count, 2)
+
+        post_ids = [p["post_id"] for p in posts]
+        self.assertIn("post-1", post_ids)
+        self.assertIn("post-2-new", post_ids)
+        self.assertIn("post-3", post_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

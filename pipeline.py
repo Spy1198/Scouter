@@ -249,6 +249,7 @@ def run_pipeline(
             if title_contains:
                 crawler_kwargs["title_contains"] = title_contains
             crawler = SmogonCrawler(**crawler_kwargs)
+            crawler.refresh_listings = True
         if getattr(crawler, "target_format", None) is None:
             crawler.target_format = format_tier
 

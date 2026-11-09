@@ -534,6 +534,7 @@ class SmogonCrawler:
         target_format: str | None = None,
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
+        refresh_listings: bool = False,
     ):
         self.db = db or ScoutingDB(db_path)
         self.user_agent = user_agent
@@ -545,6 +546,7 @@ class SmogonCrawler:
         self.target_format = target_format
         self.no_format_filter = no_format_filter
         self.title_contains = title_contains
+        self.refresh_listings = refresh_listings
         self._in_crawl = False
 
         self.session = session or requests.Session()
@@ -588,6 +590,10 @@ class SmogonCrawler:
         if self.dry_run:
             self.dry_run_request_count += 1
             logger.info(f"[DRY RUN] Would request ({self.dry_run_request_count}): {url}")
+            if force_network:
+                cached = self.db.get_cached_page(url)
+                if cached and cached.get("content"):
+                    return cached["content"], False
             return None, False
 
         # 3. Robots.txt check
@@ -693,7 +699,19 @@ class SmogonCrawler:
 
         all_posts = []
         missing_pages = 0
-        content, _ = self.fetch_url(thread_url)
+
+        # Check if thread is cached and has pagination; if so, thread_url is an earlier page (stays cached).
+        # Otherwise thread_url is currently the last (or only) page, so force_network=True if refresh_listings.
+        cached = self.db.get_cached_page(thread_url)
+        has_cached_pages = False
+        if cached and cached.get("content"):
+            cached_page_urls = extract_thread_pagination(cached["content"], base_url=self.base_url)
+            cached_page_urls = [u for u in cached_page_urls if u.rstrip("/") != thread_url.rstrip("/")]
+            if cached_page_urls:
+                has_cached_pages = True
+
+        force_p1 = (not has_cached_pages) if self.refresh_listings else False
+        content, _ = self.fetch_url(thread_url, force_network=force_p1)
         if not content:
             missing_pages += 1
         else:
@@ -709,12 +727,30 @@ class SmogonCrawler:
             all_posts.extend(page1_posts)
 
             # Check for pagination
+            seen_pages = {thread_url.rstrip("/")}
             page_urls = extract_thread_pagination(content, base_url=self.base_url)
-            for page_url in page_urls[:max_pages - 1]:
-                page_content, _ = self.fetch_url(page_url)
+            target_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages][:max_pages - 1]
+            for u in target_pages:
+                seen_pages.add(u.rstrip("/"))
+
+            for idx, page_url in enumerate(target_pages):
+                is_last_page = (idx == len(target_pages) - 1)
+                force_net = (self.refresh_listings and is_last_page)
+                page_content, _ = self.fetch_url(page_url, force_network=force_net)
                 if page_content:
                     extra_posts = extract_posts_from_thread(page_content, thread_id, thread_title)
                     all_posts.extend(extra_posts)
+                    if self.refresh_listings and is_last_page:
+                        # Re-run extract_thread_pagination on fresh content to find new pages
+                        fresh_page_urls = extract_thread_pagination(page_content, base_url=self.base_url)
+                        for fresh_url in fresh_page_urls:
+                            if fresh_url.rstrip("/") not in seen_pages and len(seen_pages) < max_pages:
+                                seen_pages.add(fresh_url.rstrip("/"))
+                                new_content, _ = self.fetch_url(fresh_url, force_network=True)
+                                if new_content:
+                                    all_posts.extend(extract_posts_from_thread(new_content, thread_id, thread_title))
+                                else:
+                                    missing_pages += 1
                 else:
                     missing_pages += 1
 
@@ -786,6 +822,7 @@ class SmogonCrawler:
 
         current_page_url = full_subforum_url
         visited_pages = set()
+        is_first_page = True
 
         while current_page_url:
             if current_page_url in visited_pages:
@@ -798,7 +835,9 @@ class SmogonCrawler:
                 logger.info("Reached --max-requests limit. Stopping subforum crawl.")
                 break
 
-            content, _ = self.fetch_url(current_page_url)
+            force_listing = (self.refresh_listings and is_first_page)
+            content, _ = self.fetch_url(current_page_url, force_network=force_listing)
+            is_first_page = False
             if not content:
                 break
 
