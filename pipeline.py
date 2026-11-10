@@ -510,18 +510,27 @@ def run_pipeline(
 
     posts_by_id = {}
     pairings_by_thread = {}
+    post_pairings = []
     for p in all_pairing_posts:
         pid = p.get("post_id")
         if pid:
             posts_by_id[str(pid)] = p
             posts_by_id[pid] = p
         tid = str(p.get("thread_id") or "")
+        pairs = []
         if tid:
             text = p.get("text_raw") or p.get("content") or ""
             if text:
                 pairs = extract_pairings_from_text(text)
                 if pairs:
                     pairings_by_thread.setdefault(tid, []).extend(pairs)
+        if pid:
+            post_pairings.append({
+                "post_id": pid,
+                "round_label": p.get("round_label"),
+                "thread_id": tid,
+                "pairs": pairs or [],
+            })
 
     for tid, tinfo in (threads_map or {}).items():
         if isinstance(tinfo, dict):
@@ -543,6 +552,7 @@ def run_pipeline(
         unconfirmed=unconfirmed,
         posts_by_id=posts_by_id,
         pairings_by_thread=pairings_by_thread,
+        post_pairings=post_pairings,
     )
 
     user_alt_ids = {to_id(ua) for ua in user_alts} if user_alts else set()

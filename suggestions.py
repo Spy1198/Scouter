@@ -101,12 +101,68 @@ def extract_pair_sides(pairing: Any) -> Tuple[List[str], List[str]]:
     return [], []
 
 
+def _normalize_post_pairings(
+    post_pairings: Iterable[Any],
+    posts_by_id: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Normalize post_pairings records (tuples, lists, or dicts) into standard dicts."""
+    normalized: List[Dict[str, Any]] = []
+    for item in post_pairings:
+        if isinstance(item, dict):
+            pid = item.get("post_id")
+            rlabel = item.get("round_label")
+            pairs = item.get("pairs") or []
+            tid = item.get("thread_id")
+        elif isinstance(item, (list, tuple)):
+            pid = item[0] if len(item) > 0 else None
+            rlabel = item[1] if len(item) > 1 else None
+            pairs = item[2] if len(item) > 2 else []
+            tid = item[3] if len(item) > 3 else None
+        else:
+            continue
+
+        p_obj = None
+        if posts_by_id and pid is not None:
+            p_obj = posts_by_id.get(pid) or posts_by_id.get(str(pid))
+            if not isinstance(p_obj, dict):
+                p_obj = None
+
+        if tid is None and p_obj:
+            tid = p_obj.get("thread_id")
+        if rlabel is None and p_obj:
+            rlabel = p_obj.get("round_label")
+
+        pid_str = str(pid).strip() if pid is not None else None
+        rl_clean = None
+        if rlabel is not None:
+            s = str(rlabel).strip()
+            if s and s.lower() != "none":
+                rl_clean = s
+
+        tid_clean = None
+        if tid is not None:
+            s = str(tid).strip()
+            if s:
+                tid_clean = s
+
+        normalized.append(
+            {
+                "post_id": pid_str,
+                "round_label": rl_clean,
+                "thread_id": tid_clean,
+                "pairs": list(pairs) if pairs else [],
+            }
+        )
+    return normalized
+
+
 def suggest_alts(
     target: str,
     known_alts: Optional[Iterable[Any]] = None,
     unconfirmed: Optional[List[Dict[str, Any]]] = None,
     posts_by_id: Optional[Dict[str, Any]] = None,
     pairings_by_thread: Optional[Dict[str, Any]] = None,
+    post_pairings: Optional[Iterable[Any]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Suggest Showdown alts for a target player without applying them.
 
@@ -123,6 +179,10 @@ def suggest_alts(
 
     if not unconfirmed:
         return {"strong": strong_dict, "weak": weak_dict}
+
+    normalized_post_pairings: Optional[List[Dict[str, Any]]] = None
+    if post_pairings is not None:
+        normalized_post_pairings = _normalize_post_pairings(post_pairings, posts_by_id)
 
     # Normalize target and known alts using exact to_id(strip_clan_tag(x))
     target_id = to_id(strip_clan_tag(target or ""))
@@ -170,41 +230,97 @@ def suggest_alts(
         if post and not post_url:
             post_url = post.get("post_url") or ""
 
-        # --- Signal (b): pairings in SAME thread ---
+        # --- Signal (b): tournament pairings ---
         opps: Set[str] = set()
         opp_ids: Set[str] = set()
-        tid_str = str(thread_id) if thread_id is not None else ""
-        if tid_str and pairings_by_thread:
-            thread_pairs = (
-                pairings_by_thread.get(tid_str)
-                or pairings_by_thread.get(thread_id)
-                or []
+
+        pairs_to_evaluate: List[Any] = []
+        if post_pairings is None:
+            # Legacy fallback: pool all pairings across thread from pairings_by_thread
+            tid_str = str(thread_id) if thread_id is not None else ""
+            if tid_str and pairings_by_thread:
+                thread_pairs = (
+                    pairings_by_thread.get(tid_str)
+                    or pairings_by_thread.get(thread_id)
+                    or []
+                )
+                if not thread_pairs and tid_str.isdigit():
+                    thread_pairs = pairings_by_thread.get(int(tid_str)) or []
+                pairs_to_evaluate = thread_pairs
+        else:
+            # Scoped: only pairings from post P itself or matching round posts in same thread
+            p_id_str = str(post_id).strip() if post_id is not None else ""
+            p_round_label = None
+            if post:
+                p_round_label = post.get("round_label")
+            if not p_round_label:
+                p_round_label = row.get("round_label")
+
+            p_tid_clean = (
+                str(thread_id).strip()
+                if thread_id is not None and str(thread_id).strip()
+                else None
             )
-            if not thread_pairs and tid_str.isdigit():
-                thread_pairs = pairings_by_thread.get(int(tid_str)) or []
 
-            for pairing in thread_pairs:
-                p1_cands, p2_cands = extract_pair_sides(pairing)
-                p1_is_target = any(
-                    to_id(strip_clan_tag(p)) in target_and_known_ids for p in p1_cands
-                )
-                p2_is_target = any(
-                    to_id(strip_clan_tag(p)) in target_and_known_ids for p in p2_cands
-                )
+            if p_id_str and normalized_post_pairings:
+                for entry in normalized_post_pairings:
+                    if entry["post_id"] == p_id_str:
+                        if not p_round_label:
+                            p_round_label = entry["round_label"]
+                        if not p_tid_clean:
+                            p_tid_clean = entry["thread_id"]
+                        break
 
-                # Must name target/known alt on exactly one side
-                if p1_is_target and not p2_is_target:
-                    for p in p2_cands:
-                        oid = to_id(strip_clan_tag(p))
-                        if oid and oid not in target_and_known_ids:
-                            opps.add(p)
-                            opp_ids.add(oid)
-                elif p2_is_target and not p1_is_target:
-                    for p in p1_cands:
-                        oid = to_id(strip_clan_tag(p))
-                        if oid and oid not in target_and_known_ids:
-                            opps.add(p)
-                            opp_ids.add(oid)
+            p_rl_clean = None
+            if p_round_label is not None:
+                s = str(p_round_label).strip()
+                if s and s.lower() != "none":
+                    p_rl_clean = s
+
+            if p_id_str and normalized_post_pairings:
+                for entry in normalized_post_pairings:
+                    q_pid_str = entry["post_id"]
+                    q_pairs = entry["pairs"]
+                    if not q_pairs:
+                        continue
+
+                    # Condition (i): post P itself
+                    if q_pid_str == p_id_str:
+                        pairs_to_evaluate.extend(q_pairs)
+                    # Condition (ii): another post in same thread whose round_label equals P's round_label (not None)
+                    elif p_rl_clean is not None:
+                        q_rl = entry["round_label"]
+                        if q_rl and q_rl.lower() == p_rl_clean.lower():
+                            same_thread = bool(
+                                p_tid_clean
+                                and entry["thread_id"]
+                                and p_tid_clean == entry["thread_id"]
+                            )
+                            if same_thread:
+                                pairs_to_evaluate.extend(q_pairs)
+
+        for pairing in pairs_to_evaluate:
+            p1_cands, p2_cands = extract_pair_sides(pairing)
+            p1_is_target = any(
+                to_id(strip_clan_tag(p)) in target_and_known_ids for p in p1_cands
+            )
+            p2_is_target = any(
+                to_id(strip_clan_tag(p)) in target_and_known_ids for p in p2_cands
+            )
+
+            # Must name target/known alt on exactly one side
+            if p1_is_target and not p2_is_target:
+                for p in p2_cands:
+                    oid = to_id(strip_clan_tag(p))
+                    if oid and oid not in target_and_known_ids:
+                        opps.add(p)
+                        opp_ids.add(oid)
+            elif p2_is_target and not p1_is_target:
+                for p in p1_cands:
+                    oid = to_id(strip_clan_tag(p))
+                    if oid and oid not in target_and_known_ids:
+                        opps.add(p)
+                        opp_ids.add(oid)
 
         cand_b = None
         matched_X = None
