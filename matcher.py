@@ -486,6 +486,8 @@ class MatchClassifier:
 
     def add_alt(self, alt_name: str, persist: bool = True):
         """Register an alt for the target player."""
+        if not alt_name or re.search(r"\s+vs\.?$", alt_name.strip(), re.IGNORECASE):
+            return
         alt_id = to_id(alt_name)
         if not alt_id:
             return
