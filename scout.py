@@ -203,6 +203,33 @@ def print_summary(results):
     print("=" * 70 + "\n")
 
 
+def print_suggested_alts(suggested_alts):
+    if not suggested_alts:
+        return
+    strong = suggested_alts.get("strong", {})
+    weak = suggested_alts.get("weak", {})
+    if not strong and not weak:
+        return
+    print("=" * 70)
+    print("Suggested alts (not applied):")
+    print("=" * 70)
+    for category, items in [("strong", strong), ("weak", weak)]:
+        if not items:
+            continue
+        print(f"[{category.upper()}]")
+        for cand, info in items.items():
+            disp_cand = info.get("candidate", cand)
+            replays = info.get("replay_ids", [])
+            replays_str = ", ".join(replays) if replays else "N/A"
+            thread = info.get("thread_id") or "N/A"
+            post_url = info.get("post_url") or "N/A"
+            print(f"  - Candidate: {disp_cand} ({category})")
+            print(f"    Replays:   {replays_str}")
+            print(f"    Thread:    {thread}")
+            print(f"    Post URL:  {post_url}")
+    print("=" * 70 + "\n")
+
+
 def main():
     args = parse_args()
 
@@ -453,6 +480,7 @@ def main():
 
     # Print summary at the end
     print_summary(results)
+    print_suggested_alts(results.get("suggested_alts"))
 
     # Save output if requested
     if args.output:

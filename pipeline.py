@@ -29,6 +29,7 @@ from matcher import (
     MatchClassifier,
     resolve_player_matches,
 )
+from suggestions import suggest_alts
 
 logger = logging.getLogger("scout.pipeline")
 
@@ -507,11 +508,42 @@ def run_pipeline(
         all_pairing_posts = forum_posts
     final_classifier.label_pairing_matches(posts=all_pairing_posts, threads_map=threads_map)
 
+    posts_by_id = {}
+    pairings_by_thread = {}
+    for p in all_pairing_posts:
+        pid = p.get("post_id")
+        if pid:
+            posts_by_id[str(pid)] = p
+            posts_by_id[pid] = p
+        tid = str(p.get("thread_id") or "")
+        if tid:
+            text = p.get("text_raw") or p.get("content") or ""
+            if text:
+                pairs = extract_pairings_from_text(text)
+                if pairs:
+                    pairings_by_thread.setdefault(tid, []).extend(pairs)
+
+    for tid, tinfo in (threads_map or {}).items():
+        if isinstance(tinfo, dict):
+            title = tinfo.get("title") or ""
+            if title and str(tid):
+                pairs = extract_pairings_from_text(title)
+                if pairs:
+                    pairings_by_thread.setdefault(str(tid), []).extend(pairs)
+
     confirmed = final_classifier.get_confirmed_matches()
     unconfirmed = final_classifier.get_unconfirmed_matches()
     alts_map = final_classifier.get_scouted_alts()
     alts_list = sorted(list(alts_map.values()))
     showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
+
+    suggested_alts = suggest_alts(
+        target=player,
+        known_alts=alts_list,
+        unconfirmed=unconfirmed,
+        posts_by_id=posts_by_id,
+        pairings_by_thread=pairings_by_thread,
+    )
 
     user_alt_ids = {to_id(ua) for ua in user_alts} if user_alts else set()
     target_id = to_id(player)
@@ -556,6 +588,7 @@ def run_pipeline(
         "showdown_names_used": showdown_names_used,
         "confirmed": confirmed,
         "unconfirmed": unconfirmed,
+        "suggested_alts": suggested_alts,
         "stats": {
             "total_games": len(confirmed),
             "total_replays": len(confirmed) + len(unconfirmed),
