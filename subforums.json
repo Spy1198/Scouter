@@ -277,6 +277,14 @@
       "manual": true
     },
     {
+      "id": "726",
+      "name": "OverUsed",
+      "url": "/forums/forums/overused.726/",
+      "category": "Competitive Play",
+      "needs_title_filter": false,
+      "manual": true
+    },
+    {
       "id": "864",
       "name": "Smogon Masters",
       "url": "/forums/forums/smogon-masters.864/",
