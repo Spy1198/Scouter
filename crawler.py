@@ -557,6 +557,9 @@ class SmogonCrawler:
         self.cap_dry_run = cap_dry_run
         self.max_thread_pages = max_thread_pages
         self._in_crawl = False
+        self._last_thread_incomplete = False
+        self._last_thread_truncated = False
+        self._last_thread_truncated_info = None
 
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": self.user_agent})
@@ -702,6 +705,8 @@ class SmogonCrawler:
         Caches pages and saves posts to db.
         """
         self._last_thread_incomplete = False
+        self._last_thread_truncated = False
+        self._last_thread_truncated_info = None
         effective_max_pages = (
             max_thread_pages
             if max_thread_pages != 5
@@ -719,6 +724,7 @@ class SmogonCrawler:
 
         all_posts = []
         missing_pages = 0
+        more_pages_exist = False
 
         # Check if thread is cached and has pagination; if so, thread_url is an earlier page (stays cached).
         # Otherwise thread_url is currently the last (or only) page, so force_network=True if refresh_listings.
@@ -749,7 +755,10 @@ class SmogonCrawler:
             # Check for pagination
             seen_pages = {thread_url.rstrip("/")}
             page_urls = extract_thread_pagination(content, base_url=self.base_url)
-            target_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages][:effective_max_pages - 1]
+            all_pagination_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages]
+            target_pages = all_pagination_pages[:effective_max_pages - 1]
+            if len(all_pagination_pages) > len(target_pages):
+                more_pages_exist = True
             for u in target_pages:
                 seen_pages.add(u.rstrip("/"))
 
@@ -764,13 +773,16 @@ class SmogonCrawler:
                         # Re-run extract_thread_pagination on fresh content to find new pages
                         fresh_page_urls = extract_thread_pagination(page_content, base_url=self.base_url)
                         for fresh_url in fresh_page_urls:
-                            if fresh_url.rstrip("/") not in seen_pages and len(seen_pages) < effective_max_pages:
-                                seen_pages.add(fresh_url.rstrip("/"))
-                                new_content, _ = self.fetch_url(fresh_url, force_network=True)
-                                if new_content:
-                                    all_posts.extend(extract_posts_from_thread(new_content, thread_id, thread_title))
+                            if fresh_url.rstrip("/") not in seen_pages:
+                                if len(seen_pages) < effective_max_pages:
+                                    seen_pages.add(fresh_url.rstrip("/"))
+                                    new_content, _ = self.fetch_url(fresh_url, force_network=True)
+                                    if new_content:
+                                        all_posts.extend(extract_posts_from_thread(new_content, thread_id, thread_title))
+                                    else:
+                                        missing_pages += 1
                                 else:
-                                    missing_pages += 1
+                                    more_pages_exist = True
                 else:
                     missing_pages += 1
 
@@ -795,6 +807,13 @@ class SmogonCrawler:
             )
         else:
             self._last_thread_incomplete = False
+            if more_pages_exist:
+                self._last_thread_truncated = True
+                self._last_thread_truncated_info = {
+                    "thread_id": str(thread_id),
+                    "title": thread_title,
+                    "url": thread_url,
+                }
             if last_post_date:
                 self.db.save_thread(thread_id, thread_title, thread_url, last_post_date)
             logger.info(f"Crawled thread {thread_id} ('{thread_title}'): {len(all_posts)} posts stored")
@@ -933,6 +952,13 @@ class SmogonCrawler:
                 stats["posts_saved"] += len(posts)
                 if getattr(self, "_last_thread_incomplete", False):
                     stats["threads_incomplete"] += 1
+                if getattr(self, "_last_thread_truncated", False):
+                    trunc_info = getattr(self, "_last_thread_truncated_info", None) or {
+                        "thread_id": str(thread_id),
+                        "title": title,
+                        "url": url,
+                    }
+                    stats.setdefault("truncated_threads", []).append(trunc_info)
 
                 # Check if max requests reached
                 req_for_cap = self.dry_run_request_count if (self.dry_run and self.cap_dry_run) else self.request_count
@@ -1060,6 +1086,8 @@ class SmogonCrawler:
                 overall_stats["threads_skipped_title"] += subforum_stats.get("threads_skipped_title", 0)
                 overall_stats["threads_incomplete"] += subforum_stats.get("threads_incomplete", 0)
                 overall_stats["posts_saved"] += subforum_stats["posts_saved"]
+                if subforum_stats.get("truncated_threads"):
+                    overall_stats.setdefault("truncated_threads", []).extend(subforum_stats["truncated_threads"])
                 overall_stats["subforum_details"].append(subforum_stats)
         finally:
             req_used = self.dry_run_request_count if self.dry_run else self.request_count

@@ -274,6 +274,7 @@ def run_pipeline(
     forum_posts: List[Dict[str, Any]] = []
     threads_map: Dict[str, Any] = {}
     forum_search_names = [name for cid, name in discovered_alts.items() if cid not in user_alt_ids]
+    crawl_results: Dict[str, Any] = {}
 
     if subforums and crawl_approved:
         logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
@@ -689,4 +690,7 @@ def run_pipeline(
     }
     if auto_alts:
         res["auto_alts"] = auto_res
+    truncated_threads = crawl_results.get("truncated_threads", [])
+    if truncated_threads:
+        res["truncated_threads"] = truncated_threads
     return res

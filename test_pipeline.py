@@ -2145,6 +2145,261 @@ class TestMaxThreadPages(unittest.TestCase):
             self.assertEqual(kwargs.get("max_thread_pages"), 2)
             self.assertEqual(kwargs.get("max_pages"), 2)
 
+    @patch("crawler.requests.Session.get")
+    def test_pipeline_reports_truncated_thread_when_cap_hit(self, mock_get):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        thread_url = "https://www.smogon.com/forums/threads/101/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        thread_p1_html = (
+            "<html><body>"
+            "<h1 class='p-title-value'>SV OU Tournament Round 1</h1>"
+            "<article class='message' data-content='post-1'><div class='bbWrapper'>Post 1</div></article>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "</ul>"
+            "</body></html>"
+        )
+        thread_p2_html = (
+            "<html><body>"
+            "<h1 class='p-title-value'>SV OU Tournament Round 1</h1>"
+            "<article class='message' data-content='post-2'><div class='bbWrapper'>Post 2</div></article>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "</ul>"
+            "</body></html>"
+        )
+        self.db.save_cached_page(subforum_url, sf_html)
+        self.db.save_cached_page(thread_url, thread_p1_html)
+        self.db.save_cached_page(thread_url + "page-2", thread_p2_html)
+
+        def mock_get_dispatch(url, *args, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if "page-2" in url:
+                resp.text = thread_p2_html
+            elif "threads/101" in url:
+                resp.text = thread_p1_html
+            else:
+                resp.text = sf_html
+            return resp
+        mock_get.side_effect = mock_get_dispatch
+
+        with patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                subforums=[subforum_url],
+                crawl_approved=True,
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                max_thread_pages=2,
+                delay=0.0,
+            )
+
+        self.assertIn("truncated_threads", res)
+        self.assertEqual(len(res["truncated_threads"]), 1)
+        self.assertEqual(res["truncated_threads"][0]["thread_id"], "101")
+        self.assertEqual(res["truncated_threads"][0]["title"], "SV OU Tournament Round 1")
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            scout.print_summary(res)
+            output = mock_stdout.getvalue()
+
+        self.assertIn("Truncated Threads:  101 ('SV OU Tournament Round 1')", output)
+        self.assertIn(
+            "  Note: already-stored threads are re-crawled only after a new post; raising --max-thread-pages alone will not re-fetch them.",
+            output,
+        )
+
+    @patch("crawler.requests.Session.get")
+    def test_pipeline_no_truncated_key_when_pages_within_cap(self, mock_get):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        thread_url = "https://www.smogon.com/forums/threads/101/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        thread_p1_html = (
+            "<html><body>"
+            "<h1 class='p-title-value'>SV OU Tournament Round 1</h1>"
+            "<article class='message' data-content='post-1'><div class='bbWrapper'>Post 1</div></article>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "</ul>"
+            "</body></html>"
+        )
+        thread_p2_html = (
+            "<html><body>"
+            "<h1 class='p-title-value'>SV OU Tournament Round 1</h1>"
+            "<article class='message' data-content='post-2'><div class='bbWrapper'>Post 2</div></article>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "</ul>"
+            "</body></html>"
+        )
+        self.db.save_cached_page(subforum_url, sf_html)
+        self.db.save_cached_page(thread_url, thread_p1_html)
+        self.db.save_cached_page(thread_url + "page-2", thread_p2_html)
+
+        def mock_get_dispatch(url, *args, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if "page-2" in url:
+                resp.text = thread_p2_html
+            elif "threads/101" in url:
+                resp.text = thread_p1_html
+            else:
+                resp.text = sf_html
+            return resp
+        mock_get.side_effect = mock_get_dispatch
+
+        with patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                subforums=[subforum_url],
+                crawl_approved=True,
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                max_thread_pages=2,
+                delay=0.0,
+            )
+
+        self.assertNotIn("truncated_threads", res)
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            scout.print_summary(res)
+            output = mock_stdout.getvalue()
+
+        self.assertNotIn("Truncated Threads", output)
+        self.assertNotIn("already-stored threads are re-crawled only after a new post", output)
+
+    def test_print_summary_truncation_display_limit(self):
+        truncated_list = [
+            {"thread_id": str(i), "title": f"Tournament Thread {i}"}
+            for i in range(1, 8)
+        ]
+        res = {
+            "target_player": "Alice",
+            "format": "gen9ou",
+            "scouted_alts": ["Alice"],
+            "stats": {"total_games": 0, "unconfirmed_count": 0},
+            "truncated_threads": truncated_list,
+        }
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            scout.print_summary(res)
+            output = mock_stdout.getvalue()
+
+        expected_line = (
+            "Truncated Threads:  1 ('Tournament Thread 1'), 2 ('Tournament Thread 2'), "
+            "3 ('Tournament Thread 3'), 4 ('Tournament Thread 4'), 5 ('Tournament Thread 5'), +2 more"
+        )
+        self.assertIn(expected_line, output)
+        expected_note = (
+            "  Note: already-stored threads are re-crawled only after a new post; "
+            "raising --max-thread-pages alone will not re-fetch them."
+        )
+        self.assertIn(expected_note, output)
+        self.assertNotIn("Tournament Thread 6", output)
+        self.assertNotIn("Tournament Thread 7", output)
+
+    @patch("crawler.requests.Session.get")
+    def test_crawl_only_summary_prints_truncated_threads(self, mock_get):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        thread_url = "https://www.smogon.com/forums/threads/101/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        thread_p1_html = (
+            "<html><body>"
+            "<h1 class='p-title-value'>SV OU Tournament Round 1</h1>"
+            "<article class='message' data-content='post-1'><div class='bbWrapper'>Post 1</div></article>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "</ul>"
+            "</body></html>"
+        )
+        thread_p2_html = (
+            "<html><body>"
+            "<h1 class='p-title-value'>SV OU Tournament Round 1</h1>"
+            "<article class='message' data-content='post-2'><div class='bbWrapper'>Post 2</div></article>"
+            "<ul class='pageNav-pages'>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "</ul>"
+            "</body></html>"
+        )
+        self.db.save_cached_page(subforum_url, sf_html)
+        self.db.save_cached_page(thread_url, thread_p1_html)
+        self.db.save_cached_page(thread_url + "page-2", thread_p2_html)
+
+        def mock_get_dispatch(url, *args, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if "page-2" in url:
+                resp.text = thread_p2_html
+            elif "threads/101" in url:
+                resp.text = thread_p1_html
+            else:
+                resp.text = sf_html
+            return resp
+        mock_get.side_effect = mock_get_dispatch
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_json = os.path.join(tmp_dir, "crawl_out.json")
+            cli_args = [
+                "scout.py",
+                "--crawl-only",
+                "--subforums", "463",
+                "--max-thread-pages", "2",
+                "--db", TEST_DB_PATH,
+                "--delay", "0.0",
+                "--output", out_json,
+            ]
+            with patch("sys.argv", cli_args), \
+                 patch("sys.stdout", new_callable=io.StringIO) as mock_stdout, \
+                 patch("sys.stderr"), \
+                 patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+                exit_code = scout.main()
+                output = mock_stdout.getvalue()
+
+            self.assertEqual(exit_code, 0)
+            self.assertIn("Truncated Threads:   101 ('SV OU Tournament Round 1')", output)
+            self.assertIn(
+                "  Note: already-stored threads are re-crawled only after a new post; raising --max-thread-pages alone will not re-fetch them.",
+                output,
+            )
+            self.assertTrue(os.path.exists(out_json))
+            with open(out_json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertIn("truncated_threads", data)
+            self.assertEqual(len(data["truncated_threads"]), 1)
+            self.assertEqual(data["truncated_threads"][0]["thread_id"], "101")
+
 
 if __name__ == "__main__":
     unittest.main()

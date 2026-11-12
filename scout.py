@@ -215,6 +215,17 @@ def print_summary(results):
     if names_used:
         print(f"Showdown Names:     {', '.join(names_used)}")
     print(f"Unconfirmed Count:  {stats.get('unconfirmed_count', 0)}")
+    truncated = results.get("truncated_threads", [])
+    if truncated:
+        first_5 = truncated[:5]
+        details = ", ".join(
+            f"{t.get('thread_id')} ('{t.get('title')}')" if t.get("title") else str(t.get("thread_id"))
+            for t in first_5
+        )
+        if len(truncated) > 5:
+            details += f", +{len(truncated) - 5} more"
+        print(f"Truncated Threads:  {details}")
+        print("  Note: already-stored threads are re-crawled only after a new post; raising --max-thread-pages alone will not re-fetch them.")
     print("=" * 70 + "\n")
 
 
@@ -475,6 +486,8 @@ def main():
             "subforums": subforum_entries,
             "subforum_details": subforum_entries,
         }
+        if "truncated_threads" in crawl_results:
+            summary["truncated_threads"] = crawl_results["truncated_threads"]
 
         try:
             with open(output_path, "w", encoding="utf-8") as f:
@@ -492,6 +505,17 @@ def main():
         print(f"Posts Saved:         {crawl_results.get('posts_saved', 0)}")
         for sf in subforum_entries:
             print(f"  - Subforum {sf['subforum_id']}: {sf['requests_used']} requests, {sf['threads_crawled']} threads ({sf['stopped_reason']})")
+        truncated = crawl_results.get("truncated_threads", [])
+        if truncated:
+            first_5 = truncated[:5]
+            details = ", ".join(
+                f"{t.get('thread_id')} ('{t.get('title')}')" if t.get("title") else str(t.get("thread_id"))
+                for t in first_5
+            )
+            if len(truncated) > 5:
+                details += f", +{len(truncated) - 5} more"
+            print(f"Truncated Threads:   {details}")
+            print("  Note: already-stored threads are re-crawled only after a new post; raising --max-thread-pages alone will not re-fetch them.")
         print("=" * 70 + "\n")
 
         return 0
