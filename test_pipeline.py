@@ -14,6 +14,7 @@ Tests verify:
 """
 
 import os
+import io
 import json
 import tempfile
 import unittest
@@ -1654,6 +1655,326 @@ class TestUserAssertedAlts(unittest.TestCase):
         alt_entry = next((item for item in scouted if item.get("name") == "UserAlt1"), None)
         self.assertIsNotNone(alt_entry)
         self.assertEqual(alt_entry.get("source"), "user")
+
+
+class TestPipelineAutoAlts(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def _setup_lulikumu_scenario(self):
+        rid = "smogtours-gen9ou-990627"
+        raw_log = _make_mock_replay_log(p1="Wi Fihec Tuceg", p2="aasu hug", winner="Wi Fihec Tuceg")
+        self.db.save_replay(
+            replay_id=rid,
+            format_tier="gen9ou",
+            uploadtime=1775000000,
+            players=["Wi Fihec Tuceg", "aasu hug"],
+            winner="Wi Fihec Tuceg",
+            log_data=raw_log,
+        )
+        self.db.save_thread(
+            thread_id="3790739",
+            title="Smogon Tour 37 - Round 1",
+            url="https://www.smogon.com/forums/threads/3790739/",
+            last_post_date=1775000000,
+        )
+        self.db.save_post(
+            post_id="11189000",
+            thread_id="3790739",
+            author="Host",
+            date="2026-04-01",
+            content="Round 1:\nWi Fihec Tuceg vs lulikumu",
+            replay_links=[],
+            round_label="Round 1",
+            text_raw="Round 1:\nWi Fihec Tuceg vs lulikumu",
+        )
+        self.db.save_post(
+            post_id="11189066",
+            thread_id="3790739",
+            author="lulikumu",
+            date="2026-04-01",
+            content=(
+                "won ggs\n\n"
+                "https://replay.pokemonshowdown.com/smogtours-gen9ou-990627?p2\n"
+            ),
+            replay_links=["https://replay.pokemonshowdown.com/smogtours-gen9ou-990627?p2"],
+            round_label="Round 1",
+            post_url="https://www.smogon.com/forums/posts/11189066/",
+            text_raw=(
+                "won ggs\n\n"
+                "https://replay.pokemonshowdown.com/smogtours-gen9ou-990627?p2\n"
+            ),
+        )
+
+    def test_auto_alts_changes_unconfirmed_to_confirmed_real_db(self):
+        """When auto_alts=True, discovered strong alt changes replay from unconfirmed to confirmed."""
+        self._setup_lulikumu_scenario()
+
+        # Run 1: auto_alts=False (default behavior)
+        res_off = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+            auto_alts=False,
+        )
+        self.assertEqual(len(res_off["confirmed"]), 0)
+        self.assertEqual(len(res_off["unconfirmed"]), 1)
+        self.assertEqual(res_off["unconfirmed"][0]["replay_id"], "smogtours-gen9ou-990627")
+        self.assertNotIn("aasu hug", res_off["scouted_alts"])
+
+        # Run 2: auto_alts=True (discovers 'aasu hug' as strong alt ahead of classification)
+        res_on = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+            auto_alts=True,
+        )
+        self.assertEqual(len(res_on["confirmed"]), 1)
+        self.assertEqual(len(res_on["unconfirmed"]), 0)
+        self.assertEqual(res_on["confirmed"][0]["replay_id"], "smogtours-gen9ou-990627")
+        self.assertEqual(res_on["confirmed"][0]["player"], "aasu hug")
+        self.assertIn("aasu hug", res_on["scouted_alts"])
+
+    def test_auto_alts_dry_run_zero_db_writes(self):
+        """In dry-run mode, discovered alt IS in scouted_alts while player_alts has 0 new rows."""
+        self._setup_lulikumu_scenario()
+        initial_alts = set(self.db.get_player_alts("lulikumu"))
+
+        res = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+            auto_alts=True,
+            dry_run=True,
+        )
+        self.assertIn("aasu hug", res["scouted_alts"])
+        final_alts = set(self.db.get_player_alts("lulikumu"))
+        self.assertNotIn("aasu hug", final_alts)
+        new_alts = [a for a in final_alts - initial_alts if to_id(a) != to_id("lulikumu")]
+        self.assertEqual(len(new_alts), 0)
+
+    def test_search_fetcher_called_for_alt_when_auto_alts_true(self):
+        """When auto_alts=True, discovered strong alt is queried on Showdown via search_fetcher."""
+        self._setup_lulikumu_scenario()
+        searched_users = []
+
+        def mock_search(player=None, **kwargs):
+            searched_users.append(player)
+            return []
+
+        res = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=mock_search,
+            auto_confirm=True,
+            auto_alts=True,
+        )
+        self.assertIn("aasu hug", searched_users)
+        self.assertIn("aasu hug", res["scouted_alts"])
+
+    def test_search_fetcher_not_called_for_alt_when_auto_alts_false(self):
+        """When auto_alts=False, auto-discovered alt is NOT queried on Showdown via search_fetcher."""
+        self._setup_lulikumu_scenario()
+        searched_users = []
+
+        def mock_search(player=None, **kwargs):
+            searched_users.append(player)
+            return []
+
+        res = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=mock_search,
+            auto_confirm=True,
+            auto_alts=False,
+        )
+        self.assertNotIn("aasu hug", searched_users)
+        self.assertNotIn("aasu hug", res["scouted_alts"])
+
+    def test_auto_alts_flag_off_result_dict_has_no_auto_alts_key(self):
+        """When auto_alts=False, returned dict does not have 'auto_alts' key; when True, it does."""
+        self._setup_lulikumu_scenario()
+
+        res_off = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+            auto_alts=False,
+        )
+        self.assertNotIn("auto_alts", res_off)
+
+        res_on = run_pipeline(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+            auto_alts=True,
+        )
+        self.assertIn("auto_alts", res_on)
+        self.assertIn("strong", res_on["auto_alts"])
+
+    def test_auto_alts_dry_run_prints_line_and_writes_nothing(self):
+        """In dry-run, prints dry-run status line and writes nothing to player_alts."""
+        self._setup_lulikumu_scenario()
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            res = run_pipeline(
+                player="lulikumu",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                auto_alts=True,
+                dry_run=True,
+            )
+            output = mock_stdout.getvalue()
+
+        expected_line = "[AUTO-ALTS] Dry-run: 'aasu hug' applied in-memory only (not persisted to player_alts)"
+        self.assertIn(expected_line, output)
+        self.assertNotIn("[AUTO-ALTS] Saved new alt", output)
+        self.assertNotIn("aasu hug", self.db.get_player_alts("lulikumu"))
+        self.assertIn("aasu hug", res["scouted_alts"])
+
+    def test_auto_alts_real_run_persists_to_player_alts_and_prints(self):
+        """In a real run, prints saved status line and persists alt to player_alts."""
+        self._setup_lulikumu_scenario()
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            res = run_pipeline(
+                player="lulikumu",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                auto_alts=True,
+                dry_run=False,
+            )
+            output = mock_stdout.getvalue()
+
+        expected_line = "[AUTO-ALTS] Saved new alt 'aasu hug' to player_alts for 'lulikumu' (persisted for future runs)"
+        self.assertIn(expected_line, output)
+        self.assertNotIn("[AUTO-ALTS] Dry-run:", output)
+        self.assertIn("aasu hug", self.db.get_player_alts("lulikumu"))
+        self.assertIn("aasu hug", res["scouted_alts"])
+
+    def test_auto_alts_user_alts_collision_no_saved_line(self):
+        """When discovered alt is already provided in user_alts, no Saved line is printed."""
+        self._setup_lulikumu_scenario()
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            res = run_pipeline(
+                player="lulikumu",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                auto_alts=True,
+                user_alts=["aasu hug"],
+                dry_run=False,
+            )
+            output = mock_stdout.getvalue()
+
+        self.assertNotIn("[AUTO-ALTS] Saved new alt", output)
+        self.assertNotIn("[AUTO-ALTS] Dry-run:", output)
+
+    def test_auto_alts_already_in_db_no_saved_line(self):
+        """When discovered alt was already saved in player_alts before the run, no Saved line is printed."""
+        self._setup_lulikumu_scenario()
+        self.db.save_player_alt("lulikumu", "aasu hug")
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            res = run_pipeline(
+                player="lulikumu",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                auto_alts=True,
+                dry_run=False,
+            )
+            output = mock_stdout.getvalue()
+
+        self.assertNotIn("[AUTO-ALTS] Saved new alt", output)
+        self.assertNotIn("[AUTO-ALTS] Dry-run:", output)
+
+    def test_estimate_pipeline_requests_with_auto_alts(self):
+        """Request estimation counts strong alts when auto_alts=True in a strictly read-only manner."""
+        self._setup_lulikumu_scenario()
+
+        est_off = estimate_pipeline_requests(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            auto_alts=False,
+        )
+        self.assertEqual(est_off["known_alts_count"], 1)
+        self.assertEqual(est_off["search_requests"], 1)
+
+        est_on = estimate_pipeline_requests(
+            player="lulikumu",
+            format_tier="gen9ou",
+            db=self.db,
+            auto_alts=True,
+        )
+        self.assertEqual(est_on["known_alts_count"], 2)
+        self.assertEqual(est_on["search_requests"], 2)
+
+        # Confirm strictly read-only: no writes to player_alts
+        self.assertEqual(self.db.get_player_alts("lulikumu"), [])
+
+    @patch("pipeline.discover_auto_alts")
+    def test_auto_alts_vs_guard_rejection_no_print(self, mock_discover):
+        """Candidate alt ending with ' vs' is rejected and prints nothing in real run or dry-run."""
+        mock_discover.return_value = {
+            "strong": {
+                "someonevs": {
+                    "name": "Someone vs",
+                    "signals": ["A_PERSPECTIVE", "B_PAIRING"],
+                }
+            },
+            "weak": {},
+        }
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            res = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                auto_alts=True,
+                dry_run=False,
+            )
+            output_real = mock_stdout.getvalue()
+
+        self.assertNotIn("[AUTO-ALTS]", output_real)
+        self.assertNotIn("Someone vs", self.db.get_player_alts("Alice"))
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
+            res_dry = run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                auto_alts=True,
+                dry_run=True,
+            )
+            output_dry = mock_stdout.getvalue()
+
+        self.assertNotIn("[AUTO-ALTS]", output_dry)
 
 
 if __name__ == "__main__":

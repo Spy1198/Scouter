@@ -56,6 +56,12 @@ def parse_args():
         help="User-asserted Showdown alt name for target player (repeatable, comma-separated)",
     )
     parser.add_argument(
+        "--auto-alts",
+        action="store_true",
+        default=False,
+        help="Find Showdown alts automatically from Smogon forum evidence already in the database (STRONG alts only are searched and saved; use --dry-run to avoid saving)",
+    )
+    parser.add_argument(
         "--since",
         type=str,
         default="0",
@@ -228,6 +234,56 @@ def print_suggested_alts(suggested_alts):
             print(f"    Thread:    {thread}")
             print(f"    Post URL:  {post_url}")
     print("=" * 70 + "\n")
+
+
+def print_auto_discovered_alts(result, dry_run=False):
+    if not isinstance(result, dict) or "auto_alts" not in result:
+        return
+    auto_data = result.get("auto_alts") or {}
+    strong = auto_data.get("strong") or {}
+    weak = auto_data.get("weak") or {}
+
+    print("[AUTO-DISCOVERED ALTS (--auto-alts)]")
+    if not strong and not weak:
+        print("(none found)")
+        return
+
+    status = (
+        "dry-run: applied in memory only, NOT saved"
+        if dry_run
+        else "applied to Showdown search and saved"
+    )
+    for cand_id, cand_info in strong.items():
+        name = cand_info.get("name") or cand_id
+        signals = cand_info.get("signals") or []
+        evidence = cand_info.get("evidence") or {}
+        print(f"[STRONG] {name} ({cand_id}) - {status}")
+        print(
+            f"  A_PERSPECTIVE: link={evidence.get('link', '')}, "
+            f"post_id={evidence.get('post_id', '')}, "
+            f"side={evidence.get('side', '')}, "
+            f"resolved player={name}"
+        )
+        print(
+            f"  B_PAIRING (replay players): pairing={evidence.get('pairing', '')}, "
+            f"opponent={evidence.get('opponent', '')}, "
+            f"combatants={evidence.get('combatants', [])}"
+        )
+        if "C_RECURRENCE" in signals:
+            print(f"  C_RECURRENCE: recurrence_count={evidence.get('recurrence_count', 0)}")
+        d_res = evidence.get("d_result", "none")
+        if d_res == "not evaluated":
+            d_res_str = "not evaluated"
+        elif d_res == "none":
+            d_res_str = "no result claim"
+        else:
+            d_res_str = str(d_res)
+        print(f"  D_RESULT: {d_res_str}")
+
+    for cand_id, cand_info in weak.items():
+        name = cand_info.get("name") or cand_id
+        reason = cand_info.get("reason", "")
+        print(f"[WEAK] Suggested (not applied): {name} - {reason}")
 
 
 def main():
@@ -457,6 +513,7 @@ def main():
         no_format_filter=args.no_format_filter,
         title_contains=title_contains,
         user_alts=user_alts_param,
+        auto_alts=args.auto_alts,
     )
     print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
 
@@ -476,11 +533,13 @@ def main():
         max_replay_fetches=args.max_replay_fetches,
         title_contains=title_contains,
         user_alts=user_alts_param,
+        auto_alts=args.auto_alts,
     )
 
     # Print summary at the end
     print_summary(results)
     print_suggested_alts(results.get("suggested_alts"))
+    print_auto_discovered_alts(results, args.dry_run)
 
     # Save output if requested
     if args.output:

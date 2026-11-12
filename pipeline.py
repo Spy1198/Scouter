@@ -30,6 +30,7 @@ from matcher import (
     resolve_player_matches,
 )
 from suggestions import suggest_alts
+from auto_alts import discover_auto_alts
 
 logger = logging.getLogger("scout.pipeline")
 
@@ -131,6 +132,7 @@ def estimate_pipeline_requests(
     no_format_filter: bool = False,
     title_contains: Optional[List[str]] = None,
     user_alts: Optional[List[str]] = None,
+    auto_alts: bool = False,
 ) -> Dict[str, Any]:
     """Estimates the number of HTTP requests the pipeline would make.
 
@@ -145,6 +147,21 @@ def estimate_pipeline_requests(
             ua_clean = str(ua).strip()
             if ua_clean:
                 known_alts[to_id(ua_clean)] = ua_clean
+
+    if auto_alts and db:
+        cached_posts = db.get_all_posts()
+        if cached_posts:
+            auto_res = discover_auto_alts(
+                target=player,
+                db_or_rows=db,
+                forum_posts=cached_posts,
+                known_alt_ids=list(known_alts.keys()),
+            )
+            for cand_id, cand_info in auto_res.get("strong", {}).items():
+                cand_name = cand_info.get("name")
+                if cand_name and not re.search(r"\s+vs\.?$", cand_name.strip(), re.IGNORECASE) and to_id(cand_name):
+                    cand_cid = to_id(cand_name)
+                    known_alts[cand_cid] = cand_name
 
     # Showdown search requests: estimate ~1-2 requests per known alt
     est_search_requests = max(1, len(known_alts))
@@ -209,6 +226,7 @@ def run_pipeline(
     max_replay_fetches: Optional[int] = 25,
     title_contains: Optional[List[str]] = None,
     user_alts: Optional[List[str]] = None,
+    auto_alts: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -334,6 +352,30 @@ def run_pipeline(
             if t:
                 threads_map[tid] = t
 
+    all_pairing_posts = []
+    if db:
+        all_pairing_posts = db.get_all_posts()
+    if not all_pairing_posts and forum_posts:
+        all_pairing_posts = forum_posts
+
+    auto_res = None
+    auto_alt_ids: set[str] = set()
+    if auto_alts:
+        auto_res = discover_auto_alts(
+            target=player,
+            db_or_rows=db,
+            forum_posts=all_pairing_posts,
+            known_alt_ids=list(discovered_alts.keys()),
+        )
+        for cand_id, cand_info in auto_res.get("strong", {}).items():
+            cand_name = cand_info.get("name")
+            if not cand_name or re.search(r"\s+vs\.?$", cand_name.strip(), re.IGNORECASE):
+                continue
+            cand_cid = to_id(cand_name)
+            if cand_cid:
+                discovered_alts[cand_cid] = cand_name
+                auto_alt_ids.add(cand_cid)
+
     # -------------------------------------------------------------
     # Step 2: Alt Discovery Loop & Showdown Search
     # -------------------------------------------------------------
@@ -387,13 +429,18 @@ def run_pipeline(
                     seen_replay_ids.add(rid)
 
         # Run intermediate classification pass to discover new alts
+        classifier_known = [name for cid, name in discovered_alts.items() if cid not in auto_alt_ids]
         classifier = MatchClassifier(
             target_player=player,
             db=db,
-            known_alts=list(discovered_alts.values()),
+            known_alts=classifier_known,
             target_format=format_tier,
             user_alts=user_alts,
         )
+        for aid in auto_alt_ids:
+            if aid in discovered_alts:
+                classifier.add_alt(discovered_alts[aid], persist=False)
+
         if forum_posts:
             classifier.process_forum_posts(forum_posts, threads_map=threads_map)
         if all_search_replays:
@@ -489,23 +536,36 @@ def run_pipeline(
     # -------------------------------------------------------------
     # Step 3: Final Classification & Output Assembly
     # -------------------------------------------------------------
+    classifier_known = [name for cid, name in discovered_alts.items() if cid not in auto_alt_ids]
     final_classifier = MatchClassifier(
         target_player=player,
         db=db,
-        known_alts=list(discovered_alts.values()),
+        known_alts=classifier_known,
         target_format=format_tier,
         user_alts=user_alts,
     )
+
+    if auto_alts and auto_res:
+        for cand_id, cand_info in auto_res.get("strong", {}).items():
+            cand_name = cand_info.get("name")
+            if cand_name:
+                cand_cid = to_id(cand_name)
+                already_in_db = (cand_cid in {to_id(a) for a in db.get_player_alts(player)}) if db else False
+                final_classifier.add_alt(cand_name, persist=not dry_run)
+                if not dry_run:
+                    if db:
+                        now_in_db = cand_cid in {to_id(a) for a in db.get_player_alts(player)}
+                        if now_in_db and not already_in_db:
+                            print(f"[AUTO-ALTS] Saved new alt '{cand_name}' to player_alts for '{player}' (persisted for future runs)")
+                else:
+                    if cand_cid in final_classifier.scouted_alts and cand_cid not in final_classifier.user_alts:
+                        print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
+
     if forum_posts:
         final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
     if all_search_replays:
         final_classifier.process_search_replays(all_search_replays)
 
-    all_pairing_posts = []
-    if db:
-        all_pairing_posts = db.get_all_posts()
-    if not all_pairing_posts and forum_posts:
-        all_pairing_posts = forum_posts
     final_classifier.label_pairing_matches(posts=all_pairing_posts, threads_map=threads_map)
 
     posts_by_id = {}
@@ -588,7 +648,7 @@ def run_pipeline(
     unknown = sum(1 for m in unconfirmed if m.get("result") == "UNKNOWN")
     missing_log = sum(1 for m in unconfirmed if m.get("why_not_counted") in ("Replay log missing or empty", "replay log missing"))
 
-    return {
+    res = {
         "target_player": player,
         "format": format_tier,
         "since": str(since),
@@ -613,3 +673,6 @@ def run_pipeline(
             "alts": len(alts_list),
         },
     }
+    if auto_alts:
+        res["auto_alts"] = auto_res
+    return res
