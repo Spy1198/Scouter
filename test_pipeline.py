@@ -23,6 +23,7 @@ from unittest.mock import patch, MagicMock
 import openpyxl
 
 from config import DEFAULT_TOURNAMENT_SUBFORUMS
+from crawler import matches_title_exclude
 from db import ScoutingDB
 from matcher import to_id
 from pipeline import (
@@ -2399,6 +2400,174 @@ class TestMaxThreadPages(unittest.TestCase):
             self.assertIn("truncated_threads", data)
             self.assertEqual(len(data["truncated_threads"]), 1)
             self.assertEqual(data["truncated_threads"][0]["thread_id"], "101")
+
+
+class TestTitleExclude(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+        self.db.save_cached_page("https://www.smogon.com/robots.txt", "User-agent: *\nAllow: /\n")
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_matches_title_exclude_unit(self):
+        """Unit test for matches_title_exclude().
+
+        Verifies title_exclude=[] and None behave identically (nothing excluded).
+        """
+        # None and [] behave identically: nothing excluded
+        self.assertFalse(matches_title_exclude("OU Playoffs - Round 1", None))
+        self.assertFalse(matches_title_exclude("OU Playoffs - Round 1", []))
+        self.assertEqual(
+            matches_title_exclude("OU Playoffs - Round 1", None),
+            matches_title_exclude("OU Playoffs - Round 1", []),
+        )
+
+        # Match single and multiple terms
+        self.assertTrue(matches_title_exclude("OU Playoffs - Round 1", ["playoffs"]))
+        self.assertFalse(matches_title_exclude("OU Regular Season - Round 1", ["playoffs"]))
+        self.assertTrue(matches_title_exclude("OU Regular Season - Round 1", ["signups", "regular"]))
+
+        # Case insensitivity
+        self.assertTrue(matches_title_exclude("ou playoffs - round 1", ["PLAYOFFS"]))
+        self.assertTrue(matches_title_exclude("OU PLAYOFFS - ROUND 1", ["playoffs"]))
+        self.assertTrue(matches_title_exclude("Ou PlAyOfFs - Round 1", ["pLaYoFfS"]))
+
+        # None or empty title with terms
+        self.assertFalse(matches_title_exclude(None, ["playoffs"]))
+        self.assertFalse(matches_title_exclude("", ["playoffs"]))
+
+    def test_cli_title_exclude_default_none(self):
+        """When --title-exclude is omitted, args.title_exclude defaults to None."""
+        with patch("sys.argv", ["scout.py", "--player", "Alice"]):
+            args = scout.parse_args()
+            self.assertIsNone(args.title_exclude)
+
+    def test_cli_title_exclude_parsed_as_list(self):
+        """CLI parses comma-separated terms into a sanitized lowercase list."""
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--title-exclude", "playoffs, signups"]):
+            args = scout.parse_args()
+            self.assertEqual(args.title_exclude, "playoffs, signups")
+            parsed = [t.strip().lower() for t in args.title_exclude.split(",") if t.strip()]
+            self.assertEqual(parsed, ["playoffs", "signups"])
+
+    def test_cli_title_exclude_empty_and_whitespace_tokens(self):
+        """Empty tokens and whitespace-only terms are stripped, and all-empty input yields []."""
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--title-exclude", "playoffs,, ,signups,"]):
+            args = scout.parse_args()
+            parsed = [t.strip().lower() for t in args.title_exclude.split(",") if t.strip()]
+            self.assertEqual(parsed, ["playoffs", "signups"])
+
+        # All-empty input produces [] which behaves identically to None (nothing excluded)
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--title-exclude", ",, "]):
+            args = scout.parse_args()
+            parsed = [t.strip().lower() for t in args.title_exclude.split(",") if t.strip()]
+            self.assertEqual(parsed, [])
+            self.assertFalse(matches_title_exclude("Any Thread Title", parsed))
+            self.assertEqual(
+                matches_title_exclude("Any Thread Title", parsed),
+                matches_title_exclude("Any Thread Title", None),
+            )
+
+    @patch("pipeline.SmogonCrawler")
+    def test_estimate_pipeline_requests_with_title_exclude(self, mock_crawler_cls):
+        """Asserts title_exclude is passed through estimate_pipeline_requests to SmogonCrawler and crawl()."""
+        mock_inst = MagicMock()
+        mock_crawler_cls.return_value = mock_inst
+        mock_inst.dry_run_request_count = 0
+
+        estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["https://www.smogon.com/forums/forums/tournament.475/"],
+            crawl_approved=True,
+            db=self.db,
+            title_exclude=["playoffs", "signups"],
+        )
+
+        _, kwargs = mock_crawler_cls.call_args
+        self.assertEqual(kwargs.get("title_exclude"), ["playoffs", "signups"])
+
+        mock_inst.crawl.assert_called_once()
+        _, crawl_kwargs = mock_inst.crawl.call_args
+        self.assertEqual(crawl_kwargs.get("title_exclude"), ["playoffs", "signups"])
+
+    @patch("pipeline.SmogonCrawler")
+    def test_run_pipeline_propagates_title_exclude_to_crawler(self, mock_crawler_cls):
+        """Asserts title_exclude is passed through run_pipeline to SmogonCrawler and crawl()."""
+        mock_inst = MagicMock()
+        mock_crawler_cls.return_value = mock_inst
+        mock_inst.crawl.return_value = {"threads": {}}
+
+        run_pipeline(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=["https://www.smogon.com/forums/forums/tournament.475/"],
+            crawl_approved=True,
+            db=self.db,
+            search_fetcher=lambda **kwargs: [],
+            auto_confirm=True,
+            title_exclude=["playoffs"],
+            delay=0.0,
+        )
+
+        _, kwargs = mock_crawler_cls.call_args
+        self.assertEqual(kwargs.get("title_exclude"), ["playoffs"])
+
+        mock_inst.crawl.assert_called_once()
+        _, crawl_kwargs = mock_inst.crawl.call_args
+        self.assertEqual(crawl_kwargs.get("title_exclude"), ["playoffs"])
+
+    @patch("crawler.requests.Session.get")
+    @patch("crawler.SmogonCrawler.crawl_thread", return_value=[])
+    def test_pipeline_title_contains_and_exclude_combined(self, mock_crawl_thread, mock_get):
+        """Combined test: thread must match title_contains AND must not match title_exclude."""
+        subforum_url = "https://www.smogon.com/forums/forums/tournament.475/"
+        sf_html = (
+            "<html><body>"
+            "<div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tour - Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div>"
+            "<div class='structItem structItem--thread js-inlineModContainer js-threadListItem-102'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/102/'>SV OU Tour Playoffs - Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div>"
+            "<div class='structItem structItem--thread js-inlineModContainer js-threadListItem-103'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/103/'>SV LC Seasonal - Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div>"
+            "</body></html>"
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = sf_html
+        mock_resp.raise_for_status = MagicMock()
+        mock_get.return_value = mock_resp
+
+        with patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+            run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                subforums=[subforum_url],
+                crawl_approved=True,
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                title_contains=["tour"],
+                title_exclude=["playoffs"],
+                no_format_filter=True,
+                delay=0.0,
+            )
+            # Only thread 101 should be crawled.
+            # Thread 102 matches title_contains but is excluded by title_exclude.
+            # Thread 103 does not match title_contains.
+            self.assertEqual(mock_crawl_thread.call_count, 1)
+            _, kwargs = mock_crawl_thread.call_args
+            self.assertIn("101", kwargs.get("thread_url", ""))
 
 
 if __name__ == "__main__":

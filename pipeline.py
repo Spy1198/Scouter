@@ -131,6 +131,7 @@ def estimate_pipeline_requests(
     max_requests: Optional[int] = None,
     no_format_filter: bool = False,
     title_contains: Optional[List[str]] = None,
+    title_exclude: Optional[List[str]] = None,
     user_alts: Optional[List[str]] = None,
     auto_alts: bool = False,
     max_thread_pages: int = 5,
@@ -180,6 +181,8 @@ def estimate_pipeline_requests(
             crawler_kwargs["no_format_filter"] = no_format_filter
         if title_contains:
             crawler_kwargs["title_contains"] = title_contains
+        if title_exclude:
+            crawler_kwargs["title_exclude"] = title_exclude
         crawler = SmogonCrawler(**crawler_kwargs)
         crawler.target_format = format_tier
         crawler.robots_checker.loaded = True
@@ -192,6 +195,8 @@ def estimate_pipeline_requests(
             crawl_kwargs["no_format_filter"] = no_format_filter
         if title_contains:
             crawl_kwargs["title_contains"] = title_contains
+        if title_exclude:
+            crawl_kwargs["title_exclude"] = title_exclude
         crawler.crawl(subforums, **crawl_kwargs)
         est_forum_requests = crawler.dry_run_request_count
 
@@ -230,6 +235,7 @@ def run_pipeline(
     no_format_filter: bool = False,
     max_replay_fetches: Optional[int] = 25,
     title_contains: Optional[List[str]] = None,
+    title_exclude: Optional[List[str]] = None,
     user_alts: Optional[List[str]] = None,
     auto_alts: bool = False,
     max_thread_pages: int = 5,
@@ -289,6 +295,8 @@ def run_pipeline(
                 crawler_kwargs["no_format_filter"] = no_format_filter
             if title_contains:
                 crawler_kwargs["title_contains"] = title_contains
+            if title_exclude:
+                crawler_kwargs["title_exclude"] = title_exclude
             if max_thread_pages != 5:
                 crawler_kwargs["max_thread_pages"] = max_thread_pages
             crawler = SmogonCrawler(**crawler_kwargs)
@@ -305,6 +313,8 @@ def run_pipeline(
             crawl_kwargs["no_format_filter"] = no_format_filter
         if title_contains:
             crawl_kwargs["title_contains"] = title_contains
+        if title_exclude:
+            crawl_kwargs["title_exclude"] = title_exclude
         if max_thread_pages != 5:
             crawl_kwargs["max_thread_pages"] = max_thread_pages
         crawl_results = crawler.crawl(subforums, **crawl_kwargs)

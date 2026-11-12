@@ -499,6 +499,18 @@ def matches_title_contains(title: str | None, terms: list[str] | None) -> bool:
     return any(term.lower() in title_lower for term in terms)
 
 
+def matches_title_exclude(title: str | None, terms: list[str] | None) -> bool:
+    """
+    Checks if a thread title contains any of the given excluded terms.
+    If terms is empty or None, returns False (no exclusion).
+    Matching is case-insensitive.
+    """
+    if not terms:
+        return False
+    title_lower = (title or "").lower()
+    return any(term.lower() in title_lower for term in terms)
+
+
 class SmogonRobotsChecker:
     """Manages fetching and checking robots.txt rules for smogon.com."""
 
@@ -539,6 +551,7 @@ class SmogonCrawler:
         target_format: str | None = None,
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
+        title_exclude: list[str] | None = None,
         refresh_listings: bool = False,
         cap_dry_run: bool = False,
         max_thread_pages: int = 5,
@@ -553,6 +566,7 @@ class SmogonCrawler:
         self.target_format = target_format
         self.no_format_filter = no_format_filter
         self.title_contains = title_contains
+        self.title_exclude = title_exclude
         self.refresh_listings = refresh_listings
         self.cap_dry_run = cap_dry_run
         self.max_thread_pages = max_thread_pages
@@ -828,6 +842,7 @@ class SmogonCrawler:
         format_tier: str | None = None,
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
+        title_exclude: list[str] | None = None,
         max_thread_pages: int = 5,
     ) -> dict:
         """
@@ -846,6 +861,11 @@ class SmogonCrawler:
             title_contains
             if title_contains is not None
             else getattr(self, "title_contains", None)
+        )
+        effective_title_exclude = (
+            title_exclude
+            if title_exclude is not None
+            else getattr(self, "title_exclude", None)
         )
         effective_thread_pages = (
             max_thread_pages
@@ -923,6 +943,12 @@ class SmogonCrawler:
                 if not matches_title_contains(title, effective_title_contains):
                     stats["threads_skipped_title"] += 1
                     logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match title_contains {effective_title_contains}")
+                    continue
+
+                # Optional title exclude filter
+                if matches_title_exclude(title, effective_title_exclude):
+                    stats["threads_skipped_title"] += 1
+                    logger.debug(f"Skipping thread {thread_id} ('{title}'): title matches title_exclude {effective_title_exclude}")
                     continue
 
                 # Filter by "since" date
@@ -1007,6 +1033,7 @@ class SmogonCrawler:
         format_tier: str | None = None,
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
+        title_exclude: list[str] | None = None,
         max_thread_pages: int = 5,
     ) -> dict:
         """
@@ -1022,6 +1049,11 @@ class SmogonCrawler:
             title_contains
             if title_contains is not None
             else getattr(self, "title_contains", None)
+        )
+        effective_title_exclude = (
+            title_exclude
+            if title_exclude is not None
+            else getattr(self, "title_exclude", None)
         )
         effective_thread_pages = (
             max_thread_pages
@@ -1077,6 +1109,7 @@ class SmogonCrawler:
                     target_format=effective_format,
                     no_format_filter=effective_no_format,
                     title_contains=effective_title_contains,
+                    title_exclude=effective_title_exclude,
                     max_thread_pages=effective_thread_pages,
                 )
                 overall_stats["threads_found"] += subforum_stats["threads_found"]

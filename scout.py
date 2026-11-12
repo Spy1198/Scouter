@@ -104,6 +104,12 @@ def parse_args():
         help="Filter threads whose title contains any of these comma-separated terms (case-insensitive)",
     )
     parser.add_argument(
+        "--title-exclude",
+        type=str,
+        default=None,
+        help="Skip threads whose title contains any of these comma-separated terms (case-insensitive)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Simulate execution making zero network requests and show request estimate",
@@ -359,6 +365,11 @@ def main():
         if args.title_contains
         else None
     )
+    title_exclude = (
+        [t.strip().lower() for t in args.title_exclude.split(",") if t.strip()]
+        if args.title_exclude
+        else None
+    )
 
     user_alts = []
     if args.alt:
@@ -427,6 +438,7 @@ def main():
             target_format=args.format,
             no_format_filter=args.no_format_filter,
             title_contains=title_contains,
+            title_exclude=title_exclude,
             refresh_listings=False,
             cap_dry_run=True,
             max_thread_pages=args.max_thread_pages,
@@ -440,6 +452,8 @@ def main():
             crawl_kwargs["no_format_filter"] = args.no_format_filter
         if title_contains:
             crawl_kwargs["title_contains"] = title_contains
+        if title_exclude:
+            crawl_kwargs["title_exclude"] = title_exclude
 
         crawl_results = crawler.crawl(selected_subforum_urls, **crawl_kwargs)
 
@@ -478,6 +492,7 @@ def main():
                 "dry_run": args.dry_run,
                 "no_format_filter": args.no_format_filter,
                 "title_contains": args.title_contains,
+                "title_exclude": args.title_exclude,
                 "delay": args.delay,
                 "output": output_path,
             },
@@ -549,6 +564,7 @@ def main():
         max_requests=args.max_requests,
         no_format_filter=args.no_format_filter,
         title_contains=title_contains,
+        title_exclude=title_exclude,
         user_alts=user_alts_param,
         auto_alts=args.auto_alts,
         max_thread_pages=args.max_thread_pages,
@@ -570,6 +586,7 @@ def main():
         no_format_filter=args.no_format_filter,
         max_replay_fetches=args.max_replay_fetches,
         title_contains=title_contains,
+        title_exclude=title_exclude,
         user_alts=user_alts_param,
         auto_alts=args.auto_alts,
         max_thread_pages=args.max_thread_pages,
