@@ -95,3 +95,16 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 - Sonnet audit.
 - Optional suggest-only alt printout.
 - More Embery forums, on approval.
+
+
+## 2026-11-12 update: auto-alts, page cap, truncation marker, title-exclude
+
+- Commit 2cb430b: --auto-alts promotes STRONG Showdown alts from forum perspective and pairing evidence. Default off.
+- Commit 34a2c73: --max-thread-pages (default 5, behavior unchanged).
+- Commit fe15b5b: threads that hit the page cap are marked (truncated_threads in the output JSON and a "Truncated Threads" line in the summary). Not shown when no thread hit the cap.
+- Commit 7717941: --title-exclude skips forum threads whose title contains any excluded term. It is applied after --title-contains. Default off.
+- 372 tests OK. All four commits are local and not pushed.
+- Flag-OFF baselines after the changes, unchanged: lulikumu (alt "aasu hug", gen9ou) 44 games, 24W 20L, 8 unconfirmed, missing_log 0, other_format 53, alts 2. Wi Fihec Tuceg (subforum 726, "OUPL X - Week 3", since 2026-11-01) 17 games, 12W 5L, 3 unconfirmed, missing_log 0, other_format 20, alts 1.
+- Replay 987582: closed. It already has label Week 2 via the forum rule (see 2026-11-09 update). No code fix needed.
+- Discord bot and team picker: design only, after the scout test.
+
