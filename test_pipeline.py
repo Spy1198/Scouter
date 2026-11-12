@@ -1977,5 +1977,174 @@ class TestPipelineAutoAlts(unittest.TestCase):
         self.assertNotIn("[AUTO-ALTS]", output_dry)
 
 
+class TestMaxThreadPages(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+        self.db.save_cached_page("https://www.smogon.com/robots.txt", "User-agent: *\nAllow: /\n")
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def test_parse_args_rejects_zero_and_negative(self):
+        with patch("sys.stderr"):
+            with patch("sys.argv", ["scout.py", "--player", "Alice", "--max-thread-pages", "0"]):
+                with self.assertRaises(SystemExit) as cm:
+                    scout.parse_args()
+                self.assertEqual(cm.exception.code, 2)
+
+            with patch("sys.argv", ["scout.py", "--player", "Alice", "--max-thread-pages", "-1"]):
+                with self.assertRaises(SystemExit) as cm:
+                    scout.parse_args()
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_parse_args_default_and_custom(self):
+        with patch("sys.argv", ["scout.py", "--player", "Alice"]):
+            args = scout.parse_args()
+            self.assertEqual(args.max_thread_pages, 5)
+
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--max-thread-pages", "2"]):
+            args = scout.parse_args()
+            self.assertEqual(args.max_thread_pages, 2)
+
+    @patch("crawler.requests.Session.get")
+    @patch("crawler.SmogonCrawler.crawl_thread", return_value=[])
+    def test_default_five_reaches_crawl_thread_unchanged(self, mock_crawl_thread, mock_get):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = sf_html
+        mock_resp.raise_for_status = MagicMock()
+        mock_get.return_value = mock_resp
+
+        with patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+            run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                subforums=[subforum_url],
+                crawl_approved=True,
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                delay=0.0,
+            )
+            mock_crawl_thread.assert_called_once()
+            _, kwargs = mock_crawl_thread.call_args
+            self.assertEqual(kwargs.get("max_thread_pages"), 5)
+            self.assertEqual(kwargs.get("max_pages"), 5)
+
+    @patch("crawler.requests.Session.get")
+    @patch("crawler.SmogonCrawler.crawl_thread", return_value=[])
+    def test_max_thread_pages_two_reaches_crawl_thread_as_two(self, mock_crawl_thread, mock_get):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = sf_html
+        mock_resp.raise_for_status = MagicMock()
+        mock_get.return_value = mock_resp
+
+        with patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+            run_pipeline(
+                player="Alice",
+                format_tier="gen9ou",
+                subforums=[subforum_url],
+                crawl_approved=True,
+                db=self.db,
+                search_fetcher=lambda **kwargs: [],
+                auto_confirm=True,
+                max_thread_pages=2,
+                delay=0.0,
+            )
+            mock_crawl_thread.assert_called_once()
+            _, kwargs = mock_crawl_thread.call_args
+            self.assertEqual(kwargs.get("max_thread_pages"), 2)
+            self.assertEqual(kwargs.get("max_pages"), 2)
+
+    def test_estimate_uses_passed_value_when_page_count_dependent(self):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        self.db.save_cached_page(subforum_url, sf_html)
+        thread_url = "https://www.smogon.com/forums/threads/101/"
+        thread_p1_html = (
+            "<html><body><ul class='pageNav-pages'>"
+            "<li class='pageNav-page pageNav-page--current'><a href='/forums/threads/101/'>1</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-2'>2</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-3'>3</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-4'>4</a></li>"
+            "<li class='pageNav-page'><a href='/forums/threads/101/page-5'>5</a></li>"
+            "</ul><article class='message' data-content='post-1'><div class='bbWrapper'>Post 1</div></article></body></html>"
+        )
+        self.db.save_cached_page(thread_url, thread_p1_html)
+        est_default = estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=[subforum_url],
+            crawl_approved=True,
+            db=self.db,
+        )
+        est_2 = estimate_pipeline_requests(
+            player="Alice",
+            format_tier="gen9ou",
+            subforums=[subforum_url],
+            crawl_approved=True,
+            db=self.db,
+            max_thread_pages=2,
+        )
+        self.assertEqual(est_default["forum_requests"], 4)
+        self.assertEqual(est_2["forum_requests"], 1)
+        self.assertGreater(est_default["total_estimated_requests"], est_2["total_estimated_requests"])
+
+    @patch("crawler.requests.Session.get")
+    @patch("crawler.SmogonCrawler.crawl_thread", return_value=[])
+    def test_cli_max_thread_pages_reaches_crawl_thread(self, mock_crawl_thread, mock_get):
+        subforum_url = "https://www.smogon.com/forums/forums/official-smogon-tournament.463/"
+        sf_html = (
+            "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
+            "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "</div></body></html>"
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = sf_html
+        mock_resp.raise_for_status = MagicMock()
+        mock_get.return_value = mock_resp
+
+        cli_args = [
+            "scout.py",
+            "--crawl-only",
+            "--subforums", "463",
+            "--max-thread-pages", "2",
+            "--db", TEST_DB_PATH,
+            "--delay", "0.0",
+        ]
+        with patch("sys.argv", cli_args), patch("sys.stdout"), patch("sys.stderr"), patch("crawler.SmogonRobotsChecker.can_fetch", return_value=True):
+            exit_code = scout.main()
+            self.assertEqual(exit_code, 0)
+            mock_crawl_thread.assert_called_once()
+            _, kwargs = mock_crawl_thread.call_args
+            self.assertEqual(kwargs.get("max_thread_pages"), 2)
+            self.assertEqual(kwargs.get("max_pages"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -142,6 +142,12 @@ def parse_args():
         help="Maximum number of HTTP requests for Smogon forum crawling",
     )
     parser.add_argument(
+        "--max-thread-pages",
+        type=int,
+        default=5,
+        help="Maximum pages to crawl per forum thread (default: 5)",
+    )
+    parser.add_argument(
         "--max-replay-fetches",
         type=int,
         default=25,
@@ -152,7 +158,10 @@ def parse_args():
         action="store_true",
         help="Skip confirmation prompts (auto-approve replay log fetching)",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.max_thread_pages < 1:
+        parser.error("--max-thread-pages must be at least 1")
+    return args
 
 
 def print_candidate_subforums(candidates):
@@ -409,9 +418,13 @@ def main():
             title_contains=title_contains,
             refresh_listings=False,
             cap_dry_run=True,
+            max_thread_pages=args.max_thread_pages,
         )
 
-        crawl_kwargs = {"since_timestamp": since_ts}
+        crawl_kwargs = {
+            "since_timestamp": since_ts,
+            "max_thread_pages": args.max_thread_pages,
+        }
         if args.no_format_filter:
             crawl_kwargs["no_format_filter"] = args.no_format_filter
         if title_contains:
@@ -514,6 +527,7 @@ def main():
         title_contains=title_contains,
         user_alts=user_alts_param,
         auto_alts=args.auto_alts,
+        max_thread_pages=args.max_thread_pages,
     )
     print_dry_run_estimate(args.player, args.format, args.since, estimate, selected_subforum_urls)
 
@@ -534,6 +548,7 @@ def main():
         title_contains=title_contains,
         user_alts=user_alts_param,
         auto_alts=args.auto_alts,
+        max_thread_pages=args.max_thread_pages,
     )
 
     # Print summary at the end

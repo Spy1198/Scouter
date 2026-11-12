@@ -541,6 +541,7 @@ class SmogonCrawler:
         title_contains: list[str] | None = None,
         refresh_listings: bool = False,
         cap_dry_run: bool = False,
+        max_thread_pages: int = 5,
     ):
         self.db = db or ScoutingDB(db_path)
         self.user_agent = user_agent
@@ -554,6 +555,7 @@ class SmogonCrawler:
         self.title_contains = title_contains
         self.refresh_listings = refresh_listings
         self.cap_dry_run = cap_dry_run
+        self.max_thread_pages = max_thread_pages
         self._in_crawl = False
 
         self.session = session or requests.Session()
@@ -693,12 +695,20 @@ class SmogonCrawler:
         thread_id: str = "",
         last_post_date: int = 0,
         max_pages: int = 5,
+        max_thread_pages: int = 5,
     ) -> list[dict]:
         """
         Crawls a single thread, parsing all posts and pagination pages.
         Caches pages and saves posts to db.
         """
         self._last_thread_incomplete = False
+        effective_max_pages = (
+            max_thread_pages
+            if max_thread_pages != 5
+            else max_pages
+            if max_pages != 5
+            else getattr(self, "max_thread_pages", 5)
+        )
         # Extract thread_id if missing
         if not thread_id:
             id_match = re.search(r'\.(\d+)/?$', thread_url) or re.search(r'/threads/(?:[^/]+\.)?(\d+)/?$', thread_url)
@@ -739,7 +749,7 @@ class SmogonCrawler:
             # Check for pagination
             seen_pages = {thread_url.rstrip("/")}
             page_urls = extract_thread_pagination(content, base_url=self.base_url)
-            target_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages][:max_pages - 1]
+            target_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages][:effective_max_pages - 1]
             for u in target_pages:
                 seen_pages.add(u.rstrip("/"))
 
@@ -754,7 +764,7 @@ class SmogonCrawler:
                         # Re-run extract_thread_pagination on fresh content to find new pages
                         fresh_page_urls = extract_thread_pagination(page_content, base_url=self.base_url)
                         for fresh_url in fresh_page_urls:
-                            if fresh_url.rstrip("/") not in seen_pages and len(seen_pages) < max_pages:
+                            if fresh_url.rstrip("/") not in seen_pages and len(seen_pages) < effective_max_pages:
                                 seen_pages.add(fresh_url.rstrip("/"))
                                 new_content, _ = self.fetch_url(fresh_url, force_network=True)
                                 if new_content:
@@ -799,6 +809,7 @@ class SmogonCrawler:
         format_tier: str | None = None,
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
+        max_thread_pages: int = 5,
     ) -> dict:
         """
         Crawls a tournament subforum:
@@ -816,6 +827,11 @@ class SmogonCrawler:
             title_contains
             if title_contains is not None
             else getattr(self, "title_contains", None)
+        )
+        effective_thread_pages = (
+            max_thread_pages
+            if max_thread_pages != 5
+            else getattr(self, "max_thread_pages", 5)
         )
         if effective_no_format and not getattr(self, "_in_crawl", False):
             logger.info("format filter disabled for forum crawl")
@@ -910,6 +926,8 @@ class SmogonCrawler:
                     thread_title=title,
                     thread_id=thread_id,
                     last_post_date=last_post_date,
+                    max_pages=effective_thread_pages,
+                    max_thread_pages=effective_thread_pages,
                 )
                 stats["threads_crawled"] += 1
                 stats["posts_saved"] += len(posts)
@@ -963,6 +981,7 @@ class SmogonCrawler:
         format_tier: str | None = None,
         no_format_filter: bool = False,
         title_contains: list[str] | None = None,
+        max_thread_pages: int = 5,
     ) -> dict:
         """
         Main entry point for crawling a list of tournament subforums.
@@ -977,6 +996,11 @@ class SmogonCrawler:
             title_contains
             if title_contains is not None
             else getattr(self, "title_contains", None)
+        )
+        effective_thread_pages = (
+            max_thread_pages
+            if max_thread_pages != 5
+            else getattr(self, "max_thread_pages", 5)
         )
         if effective_no_format:
             logger.info("format filter disabled for forum crawl")
@@ -1027,6 +1051,7 @@ class SmogonCrawler:
                     target_format=effective_format,
                     no_format_filter=effective_no_format,
                     title_contains=effective_title_contains,
+                    max_thread_pages=effective_thread_pages,
                 )
                 overall_stats["threads_found"] += subforum_stats["threads_found"]
                 overall_stats["threads_crawled"] += subforum_stats["threads_crawled"]

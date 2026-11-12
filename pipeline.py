@@ -133,6 +133,7 @@ def estimate_pipeline_requests(
     title_contains: Optional[List[str]] = None,
     user_alts: Optional[List[str]] = None,
     auto_alts: bool = False,
+    max_thread_pages: int = 5,
 ) -> Dict[str, Any]:
     """Estimates the number of HTTP requests the pipeline would make.
 
@@ -173,6 +174,7 @@ def estimate_pipeline_requests(
             "db": db,
             "dry_run": True,
             "max_requests": max_requests,
+            "max_thread_pages": max_thread_pages,
         }
         if no_format_filter:
             crawler_kwargs["no_format_filter"] = no_format_filter
@@ -182,7 +184,10 @@ def estimate_pipeline_requests(
         crawler.target_format = format_tier
         crawler.robots_checker.loaded = True
 
-        crawl_kwargs: Dict[str, Any] = {"since_timestamp": since_timestamp}
+        crawl_kwargs: Dict[str, Any] = {
+            "since_timestamp": since_timestamp,
+            "max_thread_pages": max_thread_pages,
+        }
         if no_format_filter:
             crawl_kwargs["no_format_filter"] = no_format_filter
         if title_contains:
@@ -227,6 +232,7 @@ def run_pipeline(
     title_contains: Optional[List[str]] = None,
     user_alts: Optional[List[str]] = None,
     auto_alts: bool = False,
+    max_thread_pages: int = 5,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -282,8 +288,14 @@ def run_pipeline(
                 crawler_kwargs["no_format_filter"] = no_format_filter
             if title_contains:
                 crawler_kwargs["title_contains"] = title_contains
+            if max_thread_pages != 5:
+                crawler_kwargs["max_thread_pages"] = max_thread_pages
             crawler = SmogonCrawler(**crawler_kwargs)
             crawler.refresh_listings = True
+            crawler.max_thread_pages = max_thread_pages
+        else:
+            if hasattr(crawler, "max_thread_pages"):
+                crawler.max_thread_pages = max_thread_pages
         if getattr(crawler, "target_format", None) is None:
             crawler.target_format = format_tier
 
@@ -292,6 +304,8 @@ def run_pipeline(
             crawl_kwargs["no_format_filter"] = no_format_filter
         if title_contains:
             crawl_kwargs["title_contains"] = title_contains
+        if max_thread_pages != 5:
+            crawl_kwargs["max_thread_pages"] = max_thread_pages
         crawl_results = crawler.crawl(subforums, **crawl_kwargs)
         threads_map = crawl_results.get("threads", {})
 
