@@ -1,0 +1,413 @@
+# Discord Bot `/scout` — Design (revised 5)
+
+## Context
+
+The Scouter CLI (`scout.py`) produces a 9-sheet Excel workbook for a given player. The goal is a Discord bot with a `/scout <player>` slash command that (a) posts the xlsx as an attachment with a text summary, and (b) lets the user pick sheets to view as PNG images via a dropdown. This document is design only — no code, no edits, no git.
+
+---
+
+## Real Sheet Names
+
+Defined at `excel_writer.py:1142-1152`, passed verbatim to `wb.create_sheet()` at line 1172:
+
+| # | Sheet name |
+|---|---|
+| 1 | `Player Resume` |
+| 2 | `Replay Summary` |
+| 3 | `Replay Links` |
+| 4 | `Teams Used` |
+| 5 | `Teams Details` |
+| 6 | `Opponent Teams Details` |
+| 7 | `Player Usage Stats` |
+| 8 | `Opponent Usage Stats` |
+| 9 | `Unconfirmed` |
+
+---
+
+## 1. Slash Command Shape
+
+```
+/scout player:<str>  [format:<str>=gen9ou]  [tour:<str>]  [since:<str>=2026-01-01]  [format_filter:<bool>=off]
+```
+
+- `player` — required. `scout.py:41-44`.
+- `format` — optional, default `gen9ou`. `scout.py:46-50`.
+- `tour` — optional. Maps to `--subforums`. See §6.
+- `since` — optional, default `2026-01-01`. Maps to `--since`. `scout.py:65-69`.
+- `format_filter` — optional boolean, default off (i.e. `--no-format-filter` is passed by default). See §5.
+
+**Allow-list**: Only approved Discord user IDs (or a configured role ID) may invoke `/scout`. Checked at the top of the command handler before `defer()`. Unapproved users receive an ephemeral "Not authorised." response. Store the allow-list in a config file or env var.
+
+**Input sanitisation**: Strip `player` and reject strings containing `;|&&><` or backtick. Use `subprocess.run([...])` list form — never `shell=True`.
+
+---
+
+## 2. How the Bot Calls Scout
+
+**Method: CLI subprocess with `--output` JSON.**
+
+Calling `main()` directly is unsafe because argparse reads `sys.argv` (`scout.py:35`), `logging.basicConfig()` is called unconditionally (`scout.py:320`), and in-process DB connections can collide with the subprocess writer.
+
+**Command the bot invokes** (cwd = Scouter project dir):
+
+```
+.venv/bin/python scout.py \
+  --player <player> \
+  --format <format> \
+  --subforums <ids> \
+  --crawl-approved \
+  --no-format-filter \
+  --since <since> \
+  --max-requests <400|50> \
+  --max-replay-fetches <200|25> \
+  --yes \
+  --excel \
+  --output /tmp/scout_<jobid>.json \
+  --db scout.db
+```
+
+**Python-side note (not CLI flags):** the bot starts this command in list form with `cwd` = the Scouter directory, `stdin=subprocess.DEVNULL`, and both stdout and stderr captured. `stdin=subprocess.DEVNULL` is an argument of the Python `subprocess` call, not a scout.py option (see the paragraph below).
+
+**`--subforums` is always included.** When omitted, `selected_subforum_urls = []` and the crawl is silently skipped (`pipeline.py:285`: `if subforums and crawl_approved:`).
+
+**`--crawl-approved`**: the `input()` at `scout.py:545` is guarded by `sys.stdin.isatty()` at `scout.py:541`. A subprocess **inherits the bot's stdin by default** — if the bot is launched from a terminal, `isatty()` is True and that `input()` would block. Passing `--crawl-approved` prevents the prompt from ever being reached, so it is required regardless of the launch context.
+
+**`stdin=subprocess.DEVNULL` is required.** A subprocess inherits the parent's stdin. If the bot runs from a terminal, `sys.stdin.isatty()` returns True inside the subprocess, and any unguarded `input()` call would block until the 14-minute timeout fires. Redirecting stdin to `/dev/null` makes `isatty()` return False unconditionally. The replay-fetch `input()` at `pipeline.py:527` is guarded by `isatty()` at `pipeline.py:526`, so with `DEVNULL` the else branch fires:
+
+```python
+# pipeline.py:531-533
+else:
+    logger.warning("Non-interactive mode without --yes (or fetch count exceeds cap); skipping replay log fetch.")
+    missing_replay_ids = []
+```
+
+This warning is emitted via `logger.warning`. `scout.py:320` calls `logging.basicConfig(level=log_level, format=...)` with no `stream=` argument, so by Python's default it goes to stderr (inference: the default behaviour was not run here). Either way, the bot captures both stdout and stderr and searches the combined text for `skipping replay log fetch`. Note that the message wording says "without --yes (or fetch count exceeds cap)", even when `--yes` was passed.
+
+**`--yes` is essential.** With `--yes` and `len(missing) <= --max-replay-fetches`, `should_prompt` is False (`pipeline.py:522-523`), so no prompt is shown and the replay-log fetches run, whether or not stdin is a TTY. Without `--yes`, a non-TTY run (which `stdin=DEVNULL` guarantees) skips ALL replay-log fetches every time, however few are missing (`pipeline.py:531-533`). Only when `len(missing)` exceeds the cap is `should_prompt` forced True even with `--yes`; see §7.
+
+**Exit codes**: 0 on success, 1 on argument errors (`scout.py:357-425`). Excel/JSON write failures print to stderr but still exit 0 (`scout.py:613-614`). The bot checks both exit code and stderr.
+
+**xlsx path**: the subprocess prints `"Excel workbook written to: {excel_path}"` to stdout (`scout.py:612`). Parse this line for the actual path.
+
+**HTTP 403/429 handling**: `crawler.py:657-670` raises `RateLimitError` after 3 consecutive 403/429 responses (`MAX_CONSECUTIVE_RATE_LIMITS = 3`, `config.py:21`). The message text "Aborting crawl: hit N consecutive rate limit errors" is verified at `crawler.py:665`; the exit code of such a run is unverified (see §8). The bot checks both exit code and the combined stdout+stderr for `"RateLimitError"` or `"Aborting crawl"` and tells the user: "Smogon rate-limited the crawler. Try again later."
+
+---
+
+## 3. The 3-Second Discord Limit
+
+Discord requires an acknowledgement within 3 seconds. A scout run is 5 s (cached) to ~7 min (live crawl at 400 × 1 s/request).
+
+**Pattern: `defer()` + background task + `followup.send()`.**
+
+1. Within 3 s: `await interaction.response.defer()` → spinner, 15-minute followup window.
+2. `asyncio.Task` calling `run_in_executor(None, subprocess_blocking_call)`.
+3. After subprocess exits: parse JSON, send xlsx + summary, post select menu.
+4. `asyncio.wait_for(timeout=840)` (14 min) stays inside the 15-min window.
+
+**On timeout**: cancel the task, **kill the subprocess** (store the `Popen` handle), **release the semaphore in `finally`**, then `followup.send` an ephemeral error.
+
+---
+
+## 4. One-at-a-Time Queue
+
+`asyncio.Semaphore(1)` gates all scout jobs. This prevents:
+- Concurrent SQLite writers: WAL mode is not enabled (`db.py:22-69`); two simultaneous crawling subprocesses will produce `OperationalError: database is locked`.
+- Double-stacking HTTP traffic: two 400-request crawls simultaneously.
+
+Semaphore is always released in `finally`, including on timeout and crash. Post an ephemeral interim message after `defer()`: "Queued at position N."
+
+---
+
+## 5. Format Filter: Default Off (`--no-format-filter`)
+
+The real 77-game SorRel run used `--no-format-filter`. The reason: the default filter only matches thread titles containing `"SV OU"` (the `gen9ou` mapping at `crawler.py:440-471`), skipping OST, ADPL, and most tour threads.
+
+**Bot default**: always pass `--no-format-filter`. Expose an optional `format_filter=on` slash param for users who want strict title filtering.
+
+---
+
+## 6. `--subforums`: The 28-ID List vs "all"
+
+**"all" behaviour** (`scout.py:387`): the string `"all"` (case-insensitive) expands to all entries in `subforums.json`. The header at `subforums.json:5` says `"count": 60`; a programmatic count of the `"subforums"` array confirms **60 entries** (both match).
+
+**Note**: IDs 939, 943, 961, 971, 973, and 1039 (Français, Español, Português, Italiano, 中文, हिन्दी) were added to `subforums.json` by hand and the file has uncommitted changes (`subforums.json` appears as `M` in `git status`). A clean checkout of the repo may lack these 6 IDs. The bot's default list should not depend on the local uncommitted file state; either commit the file or embed the IDs explicitly in the bot's config.
+
+The real SorRel run passed these **28 explicit IDs**, all confirmed present in `subforums.json`:
+
+| ID | Name in subforums.json |
+|---|---|
+| 49 | Smogon Tour |
+| 130 | Smogon Premier League |
+| 208 | Smogon Grand Slam |
+| 234 | World Cup of Pokemon |
+| 334 | Smogon Classic |
+| 351 | Circuit Tournaments |
+| 453 | Smogon Champions League |
+| 463 | Official Smogon Tournament |
+| 465 | Official Ladder Tournament |
+| 468 | Unofficial Team Tournaments |
+| 473 | Other Circuits |
+| 474 | Smogon Metagames Circuits |
+| 475 | Old Gen Metagames Circuits |
+| 663 | Official Smogon Doubles Tournament |
+| 665 | Unofficial Circuits |
+| 666 | Unofficial Tournaments |
+| 698 | PS! Tournaments |
+| 726 | OverUsed |
+| 841 | Gen 9 OU Archive |
+| 864 | Smogon Masters |
+| 939 | Français (uncommitted — may not exist on a clean checkout) |
+| 940 | Tournaments Archive |
+| 943 | Español (uncommitted) |
+| 959 | Deutsche |
+| 961 | Português (uncommitted) |
+| 971 | Italiano (uncommitted) |
+| 973 | 中文 (uncommitted) |
+| 1039 | हिन्दी (uncommitted) |
+
+**Open question**: Should the bot default to this 28-ID list (the curated tournament scope from the SorRel run) or `--subforums all` (all 60, includes casual/cold-storage subforums, slower)? The 28-ID list is a reasonable starting default. Inspect the remaining 32 IDs before deciding.
+
+---
+
+## 7. `--max-requests` and `--max-replay-fetches` Values
+
+**`--max-requests`** caps HTTP requests for Smogon forum crawling (`scout.py:144-149`). Default is `None` (unlimited). HANDOFF.md line 25 (verbatim):
+> `python scout.py --player <target> --format <format> --since <date> --subforums <ids> --max-requests 25 --max-replay-fetches 25`
+
+The bot uses a tiered approach:
+
+| Run type | `--max-requests` | `--max-replay-fetches` | Rationale |
+|---|---|---|---|
+| Cached player (see §8) | `50` | `25` | Enough for new thread checks; run finishes in <1 min |
+| Cold player | `400` | `200` | ~6-7 min at 1 s/req; within 15-min window |
+| Hard ceiling | cap at `400` / `200` | — | Prevents runaway even if a user passes an optional param |
+
+**Critical: when `missing_replay_ids > --max-replay-fetches` in a non-TTY**, `should_prompt` is forced True (`pipeline.py:522-523`), `isatty()` is False (due to `DEVNULL`), and the else branch fires (`pipeline.py:531-533`): **all** fetches are skipped (`missing_replay_ids = []`), not just the extras. This is because the truncation path (`pipeline.py:535-540`) is only reached after a TTY confirmation of "y". A cold player with more missing replays than the cap (200) will get a report built from cached log data only, with only a `logger.warning` as the signal. The xlsx is still generated (`scout.py:609-614` guards on `--excel` and `--dry-run` only, not on fetch count).
+
+**Bot detection**: capture the logger output. If `"skipping replay log fetch"` appears in captured output, include a warning in the Discord summary: "Replay logs were not fetched (too many missing for the cap). The report may be incomplete — game count is a lower bound."
+
+**Open question — `--dry-run` pre-flight**: `print_dry_run_estimate` (`scout.py:185-201`) prints an estimated missing-replay-log count (`estimate['replay_log_requests']`, computed at `pipeline.py:205` as `est_search_requests * 5`). This is a heuristic estimate, not the real count of cache misses. A `--dry-run` pre-flight would not give a reliable cap-selection signal. Mark as low value; the tiered cap (200 for cold) is simpler and covers most cases.
+
+---
+
+## 8. Cache Detection and DB Sharing
+
+### replays.players holds opponents too — a hit ≠ scouted
+
+The `replays` table schema (`db.py:22-32`):
+```sql
+CREATE TABLE IF NOT EXISTS replays (
+    id TEXT PRIMARY KEY,
+    format TEXT,
+    uploadtime INTEGER,
+    players TEXT,       -- JSON list, e.g. ["SorRel", "cuj.ribaku"], original case
+    winner TEXT,
+    log_data TEXT,
+    fetched_at TIMESTAMP
+)
+```
+`players` stores both sides of the match. A query `lower(players) LIKE '%"sorrel"%'` will hit any replay where SorRel appeared as player or opponent. A hit does not prove SorRel was ever the scouted target.
+
+The `threads` and `posts` tables have no `target_player` column (`db.py:34-54`). There is no way to determine from the shared DB alone whether a specific player was ever the scouting target.
+
+### Recommended fix: per-player DBs
+
+Use `--db ./scout_<player_lower>.db`. If `./scout_<player_lower>.db` exists, use the cached path (`--max-requests 50`, `--max-replay-fetches 25`); if not, use the cold path.
+
+**Caveat**: the DB file may exist after a failed or timed-out first run, leaving a thin cache. A file-existence check would then take the 50-request tier on incomplete data.
+
+**Mitigation**: write a small marker file (e.g. `./scout_<player_lower>.done`) only after a CLEAN run, meaning all of: the subprocess exits 0; stdout contains the xlsx path; the combined stdout+stderr does NOT contain `skipping replay log fetch` (a run that skipped all fetches would otherwise get a marker and the thin cache would never fill); and it does NOT contain `Aborting crawl` or `RateLimitError`. The cache check uses the marker file, not the DB file. A failed or partial run leaves no marker; the next run takes the cold path.
+
+**Rate-limit handling (partly unverified)**: `RateLimitError` is raised at `crawler.py:664` with the text "Aborting crawl: hit N consecutive rate limit errors" and re-raised at `crawler.py:698`. A grep found no `except RateLimitError` in `scout.py` or `pipeline.py`, so an uncaught traceback with exit code 1 and no xlsx is likely (inference). Whether a generic `except Exception` elsewhere turns it into exit 0 with partial results is unverified (code not seen), which is why the marker rule also checks the output text.
+
+**Open question**: Shared `scout.db` vs per-player DBs. Shared DB gives cross-player cache benefits (opponent replays cached when scouting player A help player B). Per-player DBs make cache detection reliable and isolate state. The existing `scout_sorrel.db` file suggests per-player DBs have been used manually. Decide before implementation.
+
+---
+
+## 9. Summary Text
+
+`results["stats"]` (`pipeline.py:687-699`): `total_games`, `wins`, `losses`, `ties`, `unconfirmed_count`. `truncated_threads` at `results` top level (`pipeline.py:705`).
+
+**No `last_crawl_date` in the results dict** (`pipeline.py:676-706`). The bot derives:
+- **Crawl date**: parse the xlsx filename timestamp (`{player}_{fmt}_{YYYYMMDD_HHMMSS}.xlsx`, `excel_writer.py:1162`).
+- **Thread freshness**: `SELECT MAX(last_checked_at) FROM threads` on the DB, **read after the subprocess exits** (not before — the subprocess updates `last_checked_at` during the run). `last_checked_at` is a `TIMESTAMP` column in the `threads` table (`db.py:39`). On a shared DB this reflects the most recent check for any player; label it "threads last checked (this DB)."
+
+Summary template:
+```
+Scout results for **{player}** [{format}] since {since}
+Games: {total_games} ({wins}W / {losses}L)  |  Unconfirmed: {unconfirmed_count}
+Crawled: {crawl_date} UTC  |  Threads last checked (this DB): {max_last_checked_at}
+⚠ Longer threads lose middle pages (e.g. a 7-page thread loses pages 4 and 6 —
+  only pages 1, 2, 3, 5, 7 are cached), so the game count is a lower bound.
+```
+
+(Source: HANDOFF.md:130. No code constant defines the threshold; the HANDOFF gives a 7-page example.)
+
+If `truncated_threads` is non-empty: "N thread(s) hit the page cap and may be incomplete."
+
+If `"skipping replay log fetch"` appears in captured output: "Replay logs were not fetched (too many missing for the cap). Report may be incomplete."
+
+If using the cached path: "from cached data — stored threads are re-crawled only after a new post appears (`db.py:126-130`)."
+
+---
+
+## 10. Sheet Select Dropdown
+
+After posting the xlsx followup, post a second followup with a `discord.ui.View` containing a `discord.ui.Select` menu. 9 options, well within the 25-option limit.
+
+- `min_values=1`, `max_values=9`.
+- `timeout=300` (5-minute window; Discord auto-greys the menu on expiry).
+- Callback: `defer()` → iterate `self.values` → render PNG pipeline (§11) → `followup.send(file=discord.File(png))` for each page.
+- Select menu state is in-memory; non-functional after a bot restart. Acceptable for an internal tool.
+
+---
+
+## 11. Sheet-to-PNG Rendering
+
+### Installed tools (unverified — confirm at build step 0)
+
+The following were reported by the exploration agent but **must be re-confirmed at build time** by running `libreoffice --version; pdftoppm -v` on the target machine before committing to this rendering pipeline.
+
+| Tool | Reported status | Reported path/version |
+|---|---|---|
+| `openpyxl 3.1.5` | installed (venv) | `excel_writer.py:13` |
+| `Pillow 13.0.0` | installed (venv) | Tests only; available for post-processing |
+| `LibreOffice` | installed (system) — **unverified** | `/usr/bin/libreoffice`, reported 26.8.1 |
+| `pdftoppm` | installed (system) — **unverified** | `/usr/bin/pdftoppm` |
+| `gs` (Ghostscript) | installed (system) — **unverified** | `/usr/bin/gs` |
+| `convert` (ImageMagick) | installed (system) — **unverified** | `/usr/bin/convert` |
+| `mutool` | not installed | — |
+| `discord.py` | **needs install** | `pip install "discord.py[speed]"` — the only new venv package required |
+| `matplotlib` | system-level only, not in venv | Must not be used |
+| `playwright`, `selenium` | not installed | Would require Chromium download; skip |
+
+### Rendering pipeline: xlsx → PDF → PNG per page
+
+**Step 1 — Prepare a single-sheet workbook with print settings**
+
+Use openpyxl to load the full workbook. **Do not use `copy_worksheet()`** — it cannot copy between workbooks (`copier.py:31-32`: `ValueError('Cannot copy between worksheets from different workbooks')`) and even within the same workbook it silently drops embedded images (`copier.py:35-44` never touches `_images`).
+
+Instead: load the workbook, **delete all sheets except the target** (modifying in-place), set landscape orientation and fit-to-width (`ws.page_setup.orientation = "landscape"`, `ws.page_setup.fitToPage = True`, `ws.page_setup.fitToWidth = 1`, `ws.page_setup.fitToHeight = 0`), save to a temp file. This preserves `ws._images` because the sheet is modified in-place, not copied.
+
+**What happens to embedded sprites**: openpyxl embeds image bytes directly in the xlsx zip (`xl/media/`). LibreOffice reads these from the zip and renders them. This should work correctly, but **must be verified empirically before shipping** (build step 9).
+
+**Step 2 — LibreOffice headless: xlsx → PDF**
+
+```bash
+libreoffice --headless \
+  --convert-to pdf \
+  --infilter="Calc MS Excel 2007 XML" \
+  <tmp_sheet.xlsx> \
+  --outdir <tmp_dir>
+```
+
+Produces `<tmp_sheet.pdf>`.
+
+**Step 3 — PDF → PNG via `pdftoppm`**
+
+```bash
+pdftoppm -r 150 -png <tmp_sheet.pdf> <tmp_dir>/page
+```
+
+`-r 150` = 150 DPI. Produces one PNG per PDF page. If LibreOffice paginates a tall sheet, multiple PNGs are produced and each is posted as a separate Discord attachment (up to 10 per message).
+
+**Step 4 — Width-capping via Pillow**
+
+After `pdftoppm`, load each PNG with Pillow. If width > 1600 px, scale to 1600 px wide (preserve aspect ratio). Post each page as a separate `discord.File` attachment.
+
+For sheets with `ws.max_column > 15` (detected via openpyxl before export), increase DPI to 200.
+
+For sheets still illegible at 1600 px: post "This sheet is wide — download the xlsx for best readability."
+
+---
+
+## 12. File Sizes and Discord Upload Limit
+
+**Observed xlsx sizes** from `output/` directory:
+
+| Player / run | Size (ls -h) | Note |
+|---|---|---|
+| SorRel_gen9ou_20261114 (77 games, final run) | 16M | |
+| SorRel_gen9ou_20261112_195149 | 13M | |
+| SorRel_gen9ou_20261112_220120 | 7.2M | |
+| SorRel_gen9ou_20261112_224309 | 12M | |
+| Embery_gen9ou (large runs) | 7.4–8.0M | agent-reported |
+| Wi Fihec Tuceg_gen9ou (latest) | 4.5M | an earlier `ls` showed 4.5M for the two files dated 11 Nov; the earlier 4.3M was unverified |
+| sapling_gen8ou (large runs) | 13M | agent-reported |
+
+**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Mark as open question.**
+
+**Consequence**: the SorRel final xlsx at 16M may exceed the limit.
+
+**Root cause of large xlsx size — measured**: `SorRel_gen9ou_20261114_195606.xlsx` has 2498 zip entries, 2461 in `xl/media/`, only 85 unique by CRC, totalling 15.38 MB of the 16 MB. The sprite insertion code at `excel_writer.py:126-138` creates one new `OpenpyxlImage` object per cell (`excel_writer.py:133`: `img = OpenpyxlImage(path)`) with no deduplication, and `ws.add_image()` is called at 10 sites (`excel_writer.py:335, 354, 584, 750, 1011, 1052, 1053, 1090, 1091, 1092`). The same species PNG is embedded once per cell in which it appears across all sheets. **The cause (one openpyxl `Image` object per `add_image()` call writes a separate media entry even for the same source file) is confirmed by the zip analysis; the specific openpyxl internals are not read but the effect is unambiguous.**
+
+**Fallbacks if xlsx exceeds the upload limit**:
+1. Post the sheet PNGs instead of the xlsx (the PNG pipeline runs regardless; skip the xlsx attachment with a note: "Report is {size} MiB — too large to upload. PNGs are posted below; the file is on the host at `output/{filename}`.")
+2. **Open question**: Deduplicating the 2461 `xl/media/` entries down to 85 unique PNGs (via post-processing the xlsx zip with Python's `zipfile` module) could reduce the 16 MB to roughly 16 MB × (85/2461) ≈ 0.6 MB (inference: assumes all sprite PNGs are about the same size) — a dramatic reduction without changing `excel_writer.py`. This would require reading and rewriting the zip's internal references. Feasibility and correctness with LibreOffice rendering are unverified.
+
+---
+
+## 13. Risks and Open Questions
+
+### Risks
+
+| Risk | Severity | Mitigation |
+|---|---|---|
+| SorRel xlsx is 16M — may exceed Discord upload limit | High | Fallback: post PNGs only + on-disk path message |
+| **Cold player with missing replays > cap: ALL fetches skipped, xlsx built from cached data only, only a logger.warning** (`pipeline.py:531-533`) | **High** | Bot detects `"skipping replay log fetch"` in captured log output and flags it in the Discord summary |
+| Scout exits 0 even on xlsx/JSON write failure (`scout.py:613-614`) | Medium | Bot checks stderr in addition to exit code |
+| subprocess inherits bot's stdin — if bot runs from a terminal, `isatty()` is True and `input()` blocks | High | `stdin=subprocess.DEVNULL` is required (see §2) |
+| LibreOffice/pdftoppm presence unverified — build step 0 must confirm | Medium | Verify before committing to this rendering pipeline |
+| LibreOffice sprite rendering in modified-in-place xlsx — needs empirical test | Medium | Test with a real xlsx before shipping |
+| SQLite not in WAL mode; semaphore is the sole concurrency guard | Low | `Semaphore(1)` is sufficient; WAL mode easy to add to `db.py` if needed |
+| 15-min followup window for very long crawls | Medium | `asyncio.wait_for(timeout=840)` + subprocess `.kill()` + semaphore released in `finally` |
+| Per-player DB file exists after a failed run → thin cache treated as warm | Medium | Marker file written only after a clean run: exit 0, xlsx path in stdout, no `skipping replay log fetch`, no `Aborting crawl` (see §8) |
+| Temp file leakage on crash | Low | `tempfile.TemporaryDirectory()` as context manager |
+| Bot token exposure | High | Read from env var only; never log or commit |
+| Rate-limit errors after 3 consecutive 403/429 (`crawler.py:657-670`) | Medium | Detect in stderr, tell user "Try again later" |
+| 6 subforum IDs in `subforums.json` are uncommitted — a clean checkout may lack them | Medium | Embed the 28 IDs explicitly in bot config; do not rely on the local file |
+
+### Open Questions
+
+*Revised 5 notes, all unverified unless stated: (a) exit code of a rate-limited run (no `except RateLimitError` in scout.py/pipeline.py; a generic handler was not seen); (b) the warning stream is stderr only by Python's default (inference); (c) Wi Fihec Tuceg size 4.5M from an earlier `ls`; (d) the dedup estimate of about 0.6 MB is inference.*
+
+1. **Shared vs per-player DB**: `scout.db` (shared cache) or `--db ./scout_<player_lower>.db` (per-player, marker-file cache detection)? Shared is richer for cross-player cache; per-player is more reliable.
+2. **`--subforums` list**: use the 28-ID list as the bot default, or `--subforums all` (60 IDs, includes casual/cold-storage)? Inspect the remaining 32 IDs before deciding.
+3. **Discord upload limit**: actual limit for the server's boost level — verify once `discord.py` is installed.
+4. **Sprite deduplication via zip post-processing**: rewriting the xlsx zip's `xl/media/` to deduplicate 2461 entries down to 85 unique PNGs could cut the file from 16 MB to ~0.6 MB. Feasibility and LibreOffice compatibility are unverified.
+5. **`--since` default**: 2026-01-01 matches the SorRel run; confirm this is the right default for other players.
+6. **Guild-scoped vs global command registration**: guild-scoped for a private team tool (appears instantly).
+7. **Public vs ephemeral replies**: public is fine for a private team channel.
+8. **Allow-list storage**: env var, config file, or hardcoded?
+9. **`python-dotenv`**: not in venv. Use `os.environ` directly or add as a second small install.
+
+---
+
+## 14. Build Order with Time Estimates
+
+| Step | Work | Estimate |
+|---|---|---|
+| 0 | Verify installed tools: `libreoffice --version; pdftoppm -v; gs --version; convert --version`. Confirm all are present before proceeding with the rendering pipeline. | 0.25 h |
+| 1 | `pip install "discord.py[speed]"` in venv; `bot.py` skeleton with token from env var; allow-list check; register guild-scoped slash command; verify it appears in Discord. | 1 h |
+| 2 | Cache detection: marker-file existence check for `./scout_<player_lower>.done` (if per-player DBs chosen); tiered `--max-requests` / `--max-replay-fetches` selection. | 0.5 h |
+| 3 | `scout_command` handler: allow-list check → `defer()` + ephemeral queue-position message → semaphore gate → subprocess (list form, cwd=Scouter dir, `stdin=subprocess.DEVNULL`, capture stdout+stderr+log). | 2 h |
+| 4 | Parse `--output` JSON + stdout for xlsx path; build summary string with page-sampling caveat + cache-age note + skipped-fetch warning if detected; `followup.send` with `discord.File(xlsx)` or fallback message if over limit. | 1 h |
+| 5 | Timeout + kill: `asyncio.wait_for(timeout=840)` around the executor call; store `Popen` handle; `.kill()` on timeout; release semaphore in `finally`; write marker file only on success. | 1 h |
+| 6 | `SheetSelectView` / `SheetSelectMenu` with 9 options; post after xlsx followup. | 1 h |
+| 7 | `render_sheet_to_png`: load xlsx with openpyxl → delete other sheets in-place → set landscape/fit-to-width → save temp xlsx → LibreOffice `--convert-to pdf` → `pdftoppm -r 150 -png` → Pillow width-cap to 1600 px → return list of PNG paths. | 2.5 h |
+| 8 | Error handling: non-zero exit, rate-limit detection in stderr, skipped-fetch detection in log, LibreOffice failure, file-size limit fallback, temp file cleanup via `TemporaryDirectory`, ephemeral error messages. | 1.5 h |
+| 9 | Empirical tests: sprite rendering in PNG, xlsx file sizes vs limit, PNG file sizes, wide-sheet readability at 150 DPI and 200 DPI. | 1 h |
+| **Total** | | **11-12 h** |
+
+---
+
+## Critical Files
+
+- `scout.py` — CLI entry point, all flags, exit codes, TTY guards (`scout.py:541`), xlsx path print (`scout.py:612`), xlsx guard (`scout.py:609-614`)
+- `excel_writer.py` — `build_workbook()`, sheet names, xlsx filename convention (`excel_writer.py:1162`), `embed_sprite()` (`excel_writer.py:126-138`), all 10 `add_image` sites
+- `pipeline.py` — `run_pipeline()`, results dict (`pipeline.py:676-706`), replay-fetch prompt logic (`pipeline.py:522-533`)
+- `crawler.py` — format filter mapping (`crawler.py:440-471`), 403/429 handling (`crawler.py:657-670`)
+- `fetcher.py` — 429 handling on Showdown endpoints (`fetcher.py:29-32`, `fetcher.py:83-87`)
+- `db.py` — `ScoutingDB`, table schemas (`db.py:22-69`), `thread_needs_recheck` (`db.py:126-130`)
+- `config.py` — `DEFAULT_DB_PATH`, `MAX_CONSECUTIVE_RATE_LIMITS`
+- `subforums.json` — 60 subforum entries (6 uncommitted); source for `--subforums all`
