@@ -123,3 +123,14 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 - Matcher: label_pairing_matches in matcher.py compares the replay's opponent with forum pairings first, then applies a date window; the "(Signups)" text is the round label of the post (extract_round_label in crawler.py).
 - Still open: more Embery forums (on approval), optional suggest-only alt printout, Discord bot and team picker (design only).
 
+
+## 14 Nov 2026 (late): page-sampling follow-up and OST result
+
+- Correction: the OST XXII bullet above says its pages are "pages 1-3 plus the last two pages". That is wrong. Verified in cached_pages: the crawler only follows links in the XenForo page-nav bar, and only on page 1 and on the last fetched page, so a 7-page thread caches pages 1, 2, 3, 5 and 7 (4 and 6 missing). Gemini's code read-through (crawler.py extract_thread_pagination and crawl_thread, line numbers unverified) explains every gap pattern seen in the DB.
+- Gap survey of scout_sorrel.db (14 Nov): 3,119 threads have cached pages; 285 have gaps (3,558 missing pages); 125 round or week threads have gaps (438 pages); 38 gap threads mention "sorrel" in a stored post; 7 of those are plausibly gen9ou (11 missing pages).
+- Manual check of those 11 pages in the browser (14 Nov): only two hold SorRel text. OST XXII Round 1-B page 4: post #80 (27 Jan) "Jago5234 vs SorRel, yaculi subbed out"; post #89 (28 Jan) Jago5234 "Won vs SorRel, ggs", no replay link. OU Stour Tour Round 1 page 6: post #139 (15 May) loguw "won in 2 vs SorRel", no replay link. The other nine pages (Goblin Gauntlet p5, OST 1-B p6, OU Fall Seasonal R2 p5, OU Spring Seasonal R1 p4 and p6, Stour Tour p4, Masters IV R3 p4 and p6, Masters IV R4 p5) have no SorRel text. No new replay was found.
+- OST XXII: closed. He lost Round 1-B to Jago5234; the result post carries no replay link. This is not a scout bug. The Goblin Gauntlet Round 1 vs Aawip replay is still not found (it is not on page 5, which holds signup posts).
+- Re-run limits (Gemini, line numbers unverified): a stored thread is re-crawled only when a new post appears (thread_needs_recheck in db.py); there is no override flag; raising --max-thread-pages does not re-fetch stored threads; even after deleting its rows, a middle page that is not linked from page 1 or the last page is not discovered. The default gen9ou format filter needs "SV OU" in the title, so --subforums 463 needs --no-format-filter.
+- Possible fix, not built: fetch every page number up to a cap, and a flag to force a re-check of stored threads (both default OFF). Not needed for SorRel; keep for the Discord bot work.
+
+
