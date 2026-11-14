@@ -27,13 +27,13 @@ Defined at `excel_writer.py:1142-1152`, passed verbatim to `wb.create_sheet()` a
 ## 1. Slash Command Shape
 
 ```
-/scout player:<str>  [format:<str>=gen9ou]  [tour:<str>]  [since:<str>=2026-01-01]  [format_filter:<bool>=off]
+/scout player:<str>  [format:<str>=gen9ou]  [tour:<str>]  [since:<str>=last 12 months]  [format_filter:<bool>=off]
 ```
 
 - `player` — required. `scout.py:41-44`.
 - `format` — optional, default `gen9ou`. `scout.py:46-50`.
 - `tour` — optional. Maps to `--subforums`. See §6.
-- `since` — optional, default `2026-01-01`. Maps to `--since`. `scout.py:65-69`.
+- `since` — optional, default: the last 12 months, worked out as today's date minus 12 months each time the command runs (decided 15 Nov). Maps to `--since`. `scout.py:65-69`.
 - `format_filter` — optional boolean, default off (i.e. `--no-format-filter` is passed by default). See §5.
 
 **Allow-list**: Only approved Discord user IDs (or a configured role ID) may invoke `/scout`. Checked at the top of the command handler before `defer()`. Unapproved users receive an ephemeral "Not authorised." response. Store the allow-list in a config file or env var.
@@ -165,7 +165,7 @@ The real SorRel run passed these **28 explicit IDs**, all confirmed present in `
 | 973 | 中文 (uncommitted) |
 | 1039 | हिन्दी (uncommitted) |
 
-**Open question**: Should the bot default to this 28-ID list (the curated tournament scope from the SorRel run) or `--subforums all` (all 60, includes casual/cold-storage subforums, slower)? The 28-ID list is a reasonable starting default. Inspect the remaining 32 IDs before deciding.
+**Decided 15 Nov: the bot uses all 60 subforums (`--subforums all`), not the 28-ID list.** The extra requests are bounded by `--max-requests` (400 cold, 50 cached), so coverage per subforum may be thinner than in the SorRel run (inference). Because 6 of the 60 IDs exist only in the uncommitted `subforums.json`, the bot config must embed all 60 IDs explicitly.
 
 ---
 
@@ -212,15 +212,15 @@ The `threads` and `posts` tables have no `target_player` column (`db.py:34-54`).
 
 ### Recommended fix: per-player DBs
 
-Use `--db ./scout_<player_lower>.db`. If `./scout_<player_lower>.db` exists, use the cached path (`--max-requests 50`, `--max-replay-fetches 25`); if not, use the cold path.
+Use `--db scout.db` (one shared DB for all players, decided 15 Nov). Cache detection uses the per-player marker file `./scout_<player_lower>.done`, not the DB file. If that marker exists, use the cached path (`--max-requests 50`, `--max-replay-fetches 25`); if not, use the cold path.
 
 **Caveat**: the DB file may exist after a failed or timed-out first run, leaving a thin cache. A file-existence check would then take the 50-request tier on incomplete data.
 
 **Mitigation**: write a small marker file (e.g. `./scout_<player_lower>.done`) only after a CLEAN run, meaning all of: the subprocess exits 0; stdout contains the xlsx path; the combined stdout+stderr does NOT contain `skipping replay log fetch` (a run that skipped all fetches would otherwise get a marker and the thin cache would never fill); and it does NOT contain `Aborting crawl` or `RateLimitError`. The cache check uses the marker file, not the DB file. A failed or partial run leaves no marker; the next run takes the cold path.
 
-**Rate-limit handling (partly unverified)**: `RateLimitError` is raised at `crawler.py:664` with the text "Aborting crawl: hit N consecutive rate limit errors" and re-raised at `crawler.py:698`. A grep found no `except RateLimitError` in `scout.py` or `pipeline.py`, so an uncaught traceback with exit code 1 and no xlsx is likely (inference). Whether a generic `except Exception` elsewhere turns it into exit 0 with partial results is unverified (code not seen), which is why the marker rule also checks the output text.
+**Rate-limit handling (partly unverified)**: `RateLimitError` is raised at `crawler.py:664` with the text "Aborting crawl: hit N consecutive rate limit errors" and re-raised at `crawler.py:698`. A grep found no `except RateLimitError` in `scout.py` or `pipeline.py`, so an uncaught traceback with exit code 1 and no xlsx is likely (inference). Whether a generic `except Exception` elsewhere turns it into exit 0 with partial results is unverified (code not seen), which is why the marker rule also checks the output text. **Decided 15 Nov:** the bot does not depend on the exit code. A run is clean only if the exit code is 0, the xlsx path is in stdout, and the combined output contains none of `skipping replay log fetch`, `Aborting crawl`, `RateLimitError`. Anything else is a failed run: the bot posts a rate-limited or incomplete message, uploads no file and writes no marker. The real exit code is checked once during the build on a forced or real failed run, but nothing depends on it.
 
-**Open question**: Shared `scout.db` vs per-player DBs. Shared DB gives cross-player cache benefits (opponent replays cached when scouting player A help player B). Per-player DBs make cache detection reliable and isolate state. The existing `scout_sorrel.db` file suggests per-player DBs have been used manually. Decide before implementation.
+**Decided 15 Nov: shared `scout.db`.** Earlier question: shared `scout.db` vs per-player DBs. Shared DB gives cross-player cache benefits (opponent replays cached when scouting player A help player B). Per-player DBs make cache detection reliable and isolate state. The existing `scout_sorrel.db` file suggests per-player DBs have been used manually. Decided: shared DB, with cache detection on per-player marker files (see above).
 
 ---
 
@@ -335,15 +335,15 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 | Wi Fihec Tuceg_gen9ou (latest) | 4.5M | an earlier `ls` showed 4.5M for the two files dated 11 Nov; the earlier 4.3M was unverified |
 | sapling_gen8ou (large runs) | 13M | agent-reported |
 
-**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Mark as open question.**
+**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Decided 15 Nov: the xlsx is no longer attached to Discord.** After a clean run the bot uploads the xlsx to OneDrive with rclone, creates a share link and posts the link (rclone copy, then rclone link; inference, not yet tested). The PNG pages stay inside Discord (verify their sizes in build step 9). If the upload fails, the bot posts the PNGs only and says the file stays on the host at `output/{filename}`. rclone is not installed yet: it must be installed and logged in to OneDrive before the upload step. The link is open to anyone who has it. Credentials stay out of git.
 
 **Consequence**: the SorRel final xlsx at 16M may exceed the limit.
 
 **Root cause of large xlsx size — measured**: `SorRel_gen9ou_20261114_195606.xlsx` has 2498 zip entries, 2461 in `xl/media/`, only 85 unique by CRC, totalling 15.38 MB of the 16 MB. The sprite insertion code at `excel_writer.py:126-138` creates one new `OpenpyxlImage` object per cell (`excel_writer.py:133`: `img = OpenpyxlImage(path)`) with no deduplication, and `ws.add_image()` is called at 10 sites (`excel_writer.py:335, 354, 584, 750, 1011, 1052, 1053, 1090, 1091, 1092`). The same species PNG is embedded once per cell in which it appears across all sheets. **The cause (one openpyxl `Image` object per `add_image()` call writes a separate media entry even for the same source file) is confirmed by the zip analysis; the specific openpyxl internals are not read but the effect is unambiguous.**
 
-**Fallbacks if xlsx exceeds the upload limit**:
+**Fallback if the cloud upload fails** (this list was written for the Discord limit):
 1. Post the sheet PNGs instead of the xlsx (the PNG pipeline runs regardless; skip the xlsx attachment with a note: "Report is {size} MiB — too large to upload. PNGs are posted below; the file is on the host at `output/{filename}`.")
-2. **Open question**: Deduplicating the 2461 `xl/media/` entries down to 85 unique PNGs (via post-processing the xlsx zip with Python's `zipfile` module) could reduce the 16 MB to roughly 16 MB × (85/2461) ≈ 0.6 MB (inference: assumes all sprite PNGs are about the same size) — a dramatic reduction without changing `excel_writer.py`. This would require reading and rewriting the zip's internal references. Feasibility and correctness with LibreOffice rendering are unverified.
+2. **Dropped 15 Nov (not needed now that the xlsx goes out as a link)**: Deduplicating the 2461 `xl/media/` entries down to 85 unique PNGs (via post-processing the xlsx zip with Python's `zipfile` module) could reduce the 16 MB to roughly 16 MB × (85/2461) ≈ 0.6 MB (inference: assumes all sprite PNGs are about the same size) — a dramatic reduction without changing `excel_writer.py`. This would require reading and rewriting the zip's internal references. Feasibility and correctness with LibreOffice rendering are unverified.
 
 ---
 
@@ -353,7 +353,7 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| SorRel xlsx is 16M — may exceed Discord upload limit | High | Fallback: post PNGs only + on-disk path message |
+| SorRel xlsx is 16M — too big for a Discord attachment (now sent as a OneDrive link) | High | Fallback: post PNGs only + on-disk path message |
 | **Cold player with missing replays > cap: ALL fetches skipped, xlsx built from cached data only, only a logger.warning** (`pipeline.py:531-533`) | **High** | Bot detects `"skipping replay log fetch"` in captured log output and flags it in the Discord summary |
 | Scout exits 0 even on xlsx/JSON write failure (`scout.py:613-614`) | Medium | Bot checks stderr in addition to exit code |
 | subprocess inherits bot's stdin — if bot runs from a terminal, `isatty()` is True and `input()` blocks | High | `stdin=subprocess.DEVNULL` is required (see §2) |
@@ -361,21 +361,21 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 | LibreOffice sprite rendering in modified-in-place xlsx — needs empirical test | Medium | Test with a real xlsx before shipping |
 | SQLite not in WAL mode; semaphore is the sole concurrency guard | Low | `Semaphore(1)` is sufficient; WAL mode easy to add to `db.py` if needed |
 | 15-min followup window for very long crawls | Medium | `asyncio.wait_for(timeout=840)` + subprocess `.kill()` + semaphore released in `finally` |
-| Per-player DB file exists after a failed run → thin cache treated as warm | Medium | Marker file written only after a clean run: exit 0, xlsx path in stdout, no `skipping replay log fetch`, no `Aborting crawl` (see §8) |
+| Shared DB holds partial data for a player after a failed run → thin cache treated as warm | Medium | Marker file written only after a clean run: exit 0, xlsx path in stdout, no `skipping replay log fetch`, no `Aborting crawl` (see §8) |
 | Temp file leakage on crash | Low | `tempfile.TemporaryDirectory()` as context manager |
 | Bot token exposure | High | Read from env var only; never log or commit |
 | Rate-limit errors after 3 consecutive 403/429 (`crawler.py:657-670`) | Medium | Detect in stderr, tell user "Try again later" |
-| 6 subforum IDs in `subforums.json` are uncommitted — a clean checkout may lack them | Medium | Embed the 28 IDs explicitly in bot config; do not rely on the local file |
+| 6 subforum IDs in `subforums.json` are uncommitted — a clean checkout may lack them | Medium | Embed all 60 IDs explicitly in bot config; do not rely on the local file |
 
 ### Open Questions
 
 *Revised 5 notes, all unverified unless stated: (a) exit code of a rate-limited run (no `except RateLimitError` in scout.py/pipeline.py; a generic handler was not seen); (b) the warning stream is stderr only by Python's default (inference); (c) Wi Fihec Tuceg size 4.5M from an earlier `ls`; (d) the dedup estimate of about 0.6 MB is inference.*
 
-1. **Shared vs per-player DB**: `scout.db` (shared cache) or `--db ./scout_<player_lower>.db` (per-player, marker-file cache detection)? Shared is richer for cross-player cache; per-player is more reliable.
-2. **`--subforums` list**: use the 28-ID list as the bot default, or `--subforums all` (60 IDs, includes casual/cold-storage)? Inspect the remaining 32 IDs before deciding.
-3. **Discord upload limit**: actual limit for the server's boost level — verify once `discord.py` is installed.
-4. **Sprite deduplication via zip post-processing**: rewriting the xlsx zip's `xl/media/` to deduplicate 2461 entries down to 85 unique PNGs could cut the file from 16 MB to ~0.6 MB. Feasibility and LibreOffice compatibility are unverified.
-5. **`--since` default**: 2026-01-01 matches the SorRel run; confirm this is the right default for other players.
+1. **DECIDED 15 Nov: shared `scout.db`.** Original question: `scout.db` (shared cache) or `--db ./scout_<player_lower>.db` (per-player, marker-file cache detection)? Shared is richer for cross-player cache; per-player is more reliable.
+2. **DECIDED 15 Nov: all 60 subforums.** Original question: use the 28-ID list as the bot default, or `--subforums all` (60 IDs, includes casual/cold-storage)? Inspect the remaining 32 IDs before deciding.
+3. **DECIDED 15 Nov: xlsx goes out as a OneDrive link via rclone, not as a Discord attachment.** Original question: actual limit for the server's boost level — verify once `discord.py` is installed.
+4. **DROPPED 15 Nov (not needed with a link).** Original question: sprite deduplication via zip post-processing: rewriting the xlsx zip's `xl/media/` to deduplicate 2461 entries down to 85 unique PNGs could cut the file from 16 MB to ~0.6 MB. Feasibility and LibreOffice compatibility are unverified.
+5. **DECIDED 15 Nov: the default is the last 12 months, rolling.** Original question: `--since` default: 2026-01-01 matches the SorRel run; confirm this is the right default for other players.
 6. **Guild-scoped vs global command registration**: guild-scoped for a private team tool (appears instantly).
 7. **Public vs ephemeral replies**: public is fine for a private team channel.
 8. **Allow-list storage**: env var, config file, or hardcoded?
@@ -389,7 +389,7 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 |---|---|---|
 | 0 | Verify installed tools: `libreoffice --version; pdftoppm -v; gs --version; convert --version`. Confirm all are present before proceeding with the rendering pipeline. | 0.25 h |
 | 1 | `pip install "discord.py[speed]"` in venv; `bot.py` skeleton with token from env var; allow-list check; register guild-scoped slash command; verify it appears in Discord. | 1 h |
-| 2 | Cache detection: marker-file existence check for `./scout_<player_lower>.done` (if per-player DBs chosen); tiered `--max-requests` / `--max-replay-fetches` selection. | 0.5 h |
+| 2 | Cache detection: marker-file existence check for `./scout_<player_lower>.done` (shared `scout.db`; the marker files are per-player clean-scout flags); tiered `--max-requests` / `--max-replay-fetches` selection. | 0.5 h |
 | 3 | `scout_command` handler: allow-list check → `defer()` + ephemeral queue-position message → semaphore gate → subprocess (list form, cwd=Scouter dir, `stdin=subprocess.DEVNULL`, capture stdout+stderr+log). | 2 h |
 | 4 | Parse `--output` JSON + stdout for xlsx path; build summary string with page-sampling caveat + cache-age note + skipped-fetch warning if detected; `followup.send` with `discord.File(xlsx)` or fallback message if over limit. | 1 h |
 | 5 | Timeout + kill: `asyncio.wait_for(timeout=840)` around the executor call; store `Popen` handle; `.kill()` on timeout; release semaphore in `finally`; write marker file only on success. | 1 h |
@@ -411,3 +411,13 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 - `db.py` — `ScoutingDB`, table schemas (`db.py:22-69`), `thread_needs_recheck` (`db.py:126-130`)
 - `config.py` — `DEFAULT_DB_PATH`, `MAX_CONSECUTIVE_RATE_LIMITS`
 - `subforums.json` — 60 subforum entries (6 uncommitted); source for `--subforums all`
+
+## Addendum: decisions settled 15 Nov 2026
+
+- Shared `scout.db` for all players. Cache detection stays on per-player `./scout_<player_lower>.done` marker files, written only after a clean run. If `scout.db` is ever deleted, delete all `.done` markers too.
+- `--subforums`: all 60 IDs, embedded explicitly in the bot config.
+- The xlsx is uploaded to OneDrive with rclone and posted as a share link. PNG pages stay in Discord. Fallback: PNGs only.
+- No sprite deduplication.
+- `since` default: the last 12 months, rolling. The `since` parameter stays.
+- A run is clean only if exit code 0, xlsx path in stdout, and no `skipping replay log fetch`, `Aborting crawl` or `RateLimitError` in the output. The real exit code of a rate-limited run is checked once during the build.
+- Build additions: install rclone, log in to OneDrive, add the upload step (copy, then link), test it. No estimate yet. Step 0 result: libreoffice, soffice and pdftoppm are installed; rclone is missing.
