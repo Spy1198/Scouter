@@ -335,7 +335,7 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 | Wi Fihec Tuceg_gen9ou (latest) | 4.5M | an earlier `ls` showed 4.5M for the two files dated 11 Nov; the earlier 4.3M was unverified |
 | sapling_gen8ou (large runs) | 13M | agent-reported |
 
-**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Decided 15 Nov: the xlsx is no longer attached to Discord.** After a clean run the bot uploads the xlsx to OneDrive with rclone, creates a share link and posts the link (rclone copy, then rclone link; inference, not yet tested). The PNG pages stay inside Discord (verify their sizes in build step 9). If the upload fails, the bot posts the PNGs only and says the file stays on the host at `output/{filename}`. rclone is not installed yet: it must be installed and logged in to OneDrive before the upload step. The link is open to anyone who has it. Credentials stay out of git.
+**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Decided 15 Nov: the xlsx is no longer attached to Discord.** After a clean run the bot uploads the xlsx to Google Drive (`gdrive:Scouter/`) with rclone, creates a share link and posts the link (rclone copy, then rclone link; inference, not yet tested). The PNG pages stay inside Discord (verify their sizes in build step 9). If the upload fails, the bot posts the PNGs only and says the file stays on the host at `output/{filename}`. rclone is not installed yet: it must be installed and logged in to Google Drive (`gdrive:Scouter/`) before the upload step. The link is open to anyone who has it. Credentials stay out of git.
 
 **Consequence**: the SorRel final xlsx at 16M may exceed the limit.
 
@@ -353,7 +353,7 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| SorRel xlsx is 16M — too big for a Discord attachment (now sent as a OneDrive link) | High | Fallback: post PNGs only + on-disk path message |
+| SorRel xlsx is 16M — too big for a Discord attachment (now sent as a Google Drive (`gdrive:Scouter/`) link) | High | Fallback: post PNGs only + on-disk path message |
 | **Cold player with missing replays > cap: ALL fetches skipped, xlsx built from cached data only, only a logger.warning** (`pipeline.py:531-533`) | **High** | Bot detects `"skipping replay log fetch"` in captured log output and flags it in the Discord summary |
 | Scout exits 0 even on xlsx/JSON write failure (`scout.py:613-614`) | Medium | Bot checks stderr in addition to exit code |
 | subprocess inherits bot's stdin — if bot runs from a terminal, `isatty()` is True and `input()` blocks | High | `stdin=subprocess.DEVNULL` is required (see §2) |
@@ -373,7 +373,7 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 
 1. **DECIDED 15 Nov: shared `scout.db`.** Original question: `scout.db` (shared cache) or `--db ./scout_<player_lower>.db` (per-player, marker-file cache detection)? Shared is richer for cross-player cache; per-player is more reliable.
 2. **DECIDED 15 Nov: all 60 subforums.** Original question: use the 28-ID list as the bot default, or `--subforums all` (60 IDs, includes casual/cold-storage)? Inspect the remaining 32 IDs before deciding.
-3. **DECIDED 15 Nov: xlsx goes out as a OneDrive link via rclone, not as a Discord attachment.** Original question: actual limit for the server's boost level — verify once `discord.py` is installed.
+3. **DECIDED 15 Nov: xlsx goes out as a Google Drive (`gdrive:Scouter/`) link via rclone, not as a Discord attachment.** Original question: actual limit for the server's boost level — verify once `discord.py` is installed.
 4. **DROPPED 15 Nov (not needed with a link).** Original question: sprite deduplication via zip post-processing: rewriting the xlsx zip's `xl/media/` to deduplicate 2461 entries down to 85 unique PNGs could cut the file from 16 MB to ~0.6 MB. Feasibility and LibreOffice compatibility are unverified.
 5. **DECIDED 15 Nov: the default is the last 12 months, rolling.** Original question: `--since` default: 2026-01-01 matches the SorRel run; confirm this is the right default for other players.
 6. **Guild-scoped vs global command registration**: guild-scoped for a private team tool (appears instantly).
@@ -416,8 +416,8 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 
 - Shared `scout.db` for all players. Cache detection stays on per-player `./scout_<player_lower>.done` marker files, written only after a clean run. If `scout.db` is ever deleted, delete all `.done` markers too.
 - `--subforums`: all 60 IDs, embedded explicitly in the bot config.
-- The xlsx is uploaded to OneDrive with rclone and posted as a share link. PNG pages stay in Discord. Fallback: PNGs only.
+- The xlsx is uploaded to Google Drive (`gdrive:Scouter/`) with rclone and posted as a share link. PNG pages stay in Discord. Fallback: PNGs only.
 - No sprite deduplication.
 - `since` default: the last 12 months, rolling. The `since` parameter stays.
 - A run is clean only if exit code 0, xlsx path in stdout, and no `skipping replay log fetch`, `Aborting crawl` or `RateLimitError` in the output. The real exit code of a rate-limited run is checked once during the build.
-- Build additions: install rclone, log in to OneDrive, add the upload step (copy, then link), test it. No estimate yet. Step 0 result: libreoffice, soffice and pdftoppm are installed; rclone is missing.
+- Build additions: install rclone, log in to Google Drive (`gdrive:Scouter/`), add the upload step (copy, then link), test it. No estimate yet. Step 0 result: libreoffice, soffice and pdftoppm are installed; rclone is missing.
