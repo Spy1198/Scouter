@@ -142,3 +142,17 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 - Unverified (marked in the design): the exit code of a rate-limited run (RateLimitError is raised at crawler.py:664 and re-raised at 698; no except RateLimitError was found in scout.py or pipeline.py); that the 'skipping replay log fetch' warning goes to stderr (only Python's basicConfig default, scout.py:320); that LibreOffice and pdftoppm are installed; sprite rendering in LibreOffice.
 - Related, from the late 14 Nov section: a flag to force a re-check of stored threads and a fetch-all-pages option are not built; the bot may need them.
 - Order of work: build the bot first (estimate 11-12 h, not started). The team picker is designed and built only AFTER the bot is done and can give out scouts. The picker has no spec yet. No code has been written for either.
+
+## 15 Nov 2026 (follow-up): Design decisions settled & Step 0 tools check
+
+All six open design decisions from the earlier 15 Nov section are now settled and committed in `DISCORD_BOT_DESIGN.md` (`acce1cd`):
+1. **Shared DB**: Single shared `--db scout.db` for all players. Cache detection uses per-player `./scout_<player_lower>.done` markers written only after a clean run (if `scout.db` is deleted, delete all `.done` markers).
+2. **Subforums**: `--subforums` passes all 60 IDs explicitly embedded in the bot config (including the 6 hand-added IDs from uncommitted `subforums.json`). Caps remain `--max-requests 400|50` and `--max-replay-fetches 200|25`.
+3. **Excel delivery via OneDrive + rclone**: The `.xlsx` is not attached to Discord. After a clean run, the bot uploads it to personal OneDrive via `rclone copy`, creates an open share link via `rclone link`, and posts the link. PNG sheet previews stay in Discord. Fallback if upload fails: post PNGs only and note the local path `output/{filename}`. Credentials stay out of git.
+4. **Sprites**: No sprite deduplication needed.
+5. **Default `since` window**: Rolling last 12 months (today minus 12 months, calculated per run); explicit `since` parameter remains supported.
+6. **Clean-run detection**: Independent of exit code alone — clean only if exit code is `0`, the `.xlsx` path appears in stdout, and combined stdout+stderr contains none of `skipping replay log fetch`, `Aborting crawl`, or `RateLimitError`. Otherwise treat as failed/incomplete (no upload, no `.done` marker).
+
+### Step 0 Host Tools Status
+- Installed (`/usr/bin`): `libreoffice`, `soffice`, `pdftoppm`.
+- Next setup step: install `rclone` via `pacman`, configure personal OneDrive remote, and verify `rclone copy` + `rclone link` before starting the bot build.
