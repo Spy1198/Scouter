@@ -108,3 +108,18 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 - Replay 987582: closed. It already has label Week 2 via the forum rule (see 2026-11-09 update). No code fix needed.
 - Discord bot and team picker: design only, after the scout test.
 
+
+## 14 Nov 2026: SorRel coverage findings
+
+- Final run: sorrel_final, output/SorRel_gen9ou_20261114_195606.xlsx. 77 games, 48 W / 29 L, missing_log 0, total_replays 408, other_format 1144, unconfirmed 331 (all "Neither player matches target player or known alts"; 315 from 2026, 16 from 2025).
+- Tours with games: ADPL IX 5 (Weeks 1, 2, 6, 7, Semifinals); OU circuit 37 (Spring Seasonal 21, Fall Seasonal 14, Last Chance Qualifier R2 2); Dynasty Premier League I 2 (Week 1 vs 3 blades, Week 3 vs tujasowakafo; both from thread 3780768 "Replays & Usage Stats", subforum 468; the Week 1 pairing reads "mamape vs SorRel", so 3 blades is probably mamape's Showdown name: inference); $500 Goblin Gauntlet Live Tour 1 (2026-03-15 vs Puse, loss; the opening post lists "Round 2 ... Puse vs. SorRel"; his Round 1 vs Aawip has no replay in the DB).
+- OST XXII: 0 games. Cause not confirmed (inference): OST XXII Round 1-A and 1-B are stored with 118 and 101 posts against about 143 and 151 live; those counts equal pages 1-3 plus the last two pages (25 posts per page assumed), so pages 4 and 5 were probably never fetched. The earlier guess that his Round 1 replay was never posted is unverified.
+- Unlabelled games: 32 (12 ladder, 9 melifib friendlies, 11 with no pairing post and no explanation). None of their replay ids appears in any stored post (checked in content, text_raw and replay_links; a positive control passed).
+- Subforums: 468 paged back to 2025-05-22 (pages 1-3). 726 only page 1 cached. 49 (Smogon Tour) has no cached listing page; a run with --subforums 49 fetched only tournaments-archive.940 and found no new games (inference: 49 redirects to 940; the code was not checked).
+- Alts: player_alts holds sorrel and 1-0. No confirmed game uses the 1-0 alt (verified from sorrel_final). Where the 1-0 row came from is unknown.
+- Truncated threads in the final run (5): OUFL III signups, OUPL X signups, OU Team Up free agent signups, OU + Solgaleo discussion, Goblin Gauntlet (page 5 of 6 not cached; it only holds the 16:03-16:09 UTC signup posts: inference).
+- Corrections: my earlier gate "if confirmed_count is unchanged, stop crawling" was too coarse, because two DPL games gained a thread label while the count stayed 77. The earlier "no pairing post" claim for those two games was wrong.
+- Audit of commits 2cb430b, 34a2c73, fe15b5b, 7717941, 09feb59 (Gemini, 14 Nov, read-only, line numbers unverified): flags default OFF except --max-thread-pages (default 5). Edge cases: --auto-alts needs cached replays for STRONG, so it fails on a cold crawl and writes player_alts permanently on a non-dry run; --max-thread-pages uses 5 as a sentinel, so an explicit 5 can be overridden by an instance value; a thread stored truncated is not re-fetched until a new post appears; the truncation marker is skipped when 3 or more pages fail and is empty on cached runs; --title-exclude is substring-based ("Round 1" also excludes "Round 10") and does not apply to threads already in the DB.
+- Matcher: label_pairing_matches in matcher.py compares the replay's opponent with forum pairings first, then applies a date window; the "(Signups)" text is the round label of the post (extract_round_label in crawler.py).
+- Still open: more Embery forums (on approval), optional suggest-only alt printout, Discord bot and team picker (design only).
+
