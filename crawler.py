@@ -2,7 +2,7 @@
 
 Follows Crawler Approval rules:
 - User-Agent: ScoutCore/1.0 (Smogon user: SorRel)
-- Solve the proof-of-work gate once per session and reuse cookie (xf_smogon_gate)
+- Solve the proof-of-work gate once per session and reuse the gate cookie (name read from the page; forum_gate, formerly xf_smogon_gate)
 - 1-2 s polite delay between requests
 - Synchronous, one request at a time
 - Retry with exponential backoff
@@ -32,6 +32,7 @@ from config import (
     DEFAULT_DELAY,
     MAX_RETRIES,
     MAX_CONSECUTIVE_RATE_LIMITS,
+    MAX_CONSECUTIVE_POW_FAILURES,
     DEFAULT_DB_PATH,
     DEFAULT_TOURNAMENT_SUBFORUMS,
     SUBFORUMS_CONFIG_FILE,
@@ -69,6 +70,11 @@ class RateLimitError(Exception):
     pass
 
 
+class PowGateError(Exception):
+    """Raised when the proof-of-work gate cannot be cleared repeatedly."""
+    pass
+
+
 def solve_smogon_pow(challenge: str, prefix_zeros: int = 4) -> int:
     """
     Solves Smogon SHA-256 proof-of-work challenge.
@@ -87,13 +93,35 @@ def is_pow_challenge(html: str) -> bool:
     """Detects whether an HTML response is the Smogon JS proof-of-work challenge page."""
     if not html:
         return False
-    return ("Checking your browser..." in html or "xf_smogon_gate" in html) and "crypto.subtle" in html
+    has_marker = (
+        "Checking your browser..." in html or "forum_gate" in html or "xf_smogon_gate" in html
+    )
+    return has_marker and "crypto.subtle" in html
 
 
 def extract_pow_challenge(html: str) -> str | None:
     """Extracts challenge string c from Smogon PoW challenge page."""
     match = re.search(r'const\s+c\s*=\s*["\']([a-f0-9]+)["\']', html)
     return match.group(1) if match else None
+
+
+def extract_pow_prefix_zeros(html: str, default: int = 4) -> int:
+    """Reads the required number of leading hex zeros from '"0".repeat(N)'; falls back to default."""
+    match = re.search(r'["\']0["\']\s*\.repeat\(\s*(\d+)\s*\)', html or "")
+    return int(match.group(1)) if match else default
+
+
+POW_COOKIE_DEFAULT = "forum_gate"
+
+
+def extract_pow_cookie_name(html: str, default: str = POW_COOKIE_DEFAULT) -> str:
+    """Reads the gate cookie name from the page JS: document.cookie = "NAME=" + ...
+
+    Handles the current name (forum_gate) and the old one (xf_smogon_gate) because it takes whatever the
+    page sets; falls back to default when the pattern is absent.
+    """
+    match = re.search(r'document\.cookie\s*=\s*["\']([A-Za-z0-9_.\-]+)=', html or "")
+    return match.group(1) if match else default
 
 
 def extract_round_label(text: str) -> str | None:
@@ -547,6 +575,7 @@ class SmogonCrawler:
         max_requests: int | None = None,
         dry_run: bool = False,
         consecutive_limit_stop: int = MAX_CONSECUTIVE_RATE_LIMITS,
+        pow_failure_stop: int = MAX_CONSECUTIVE_POW_FAILURES,
         session: requests.Session | None = None,
         target_format: str | None = None,
         no_format_filter: bool = False,
@@ -563,6 +592,8 @@ class SmogonCrawler:
         self.max_requests = max_requests
         self.dry_run = dry_run
         self.consecutive_limit_stop = consecutive_limit_stop
+        self.pow_failure_stop = pow_failure_stop
+        self.consecutive_pow_failures = 0
         self.target_format = target_format
         self.no_format_filter = no_format_filter
         self.title_contains = title_contains
@@ -610,7 +641,7 @@ class SmogonCrawler:
         # 1. SQLite Cache Check
         if not force_network:
             cached = self.db.get_cached_page(url)
-            if cached and cached.get("content"):
+            if cached and cached.get("content") and not is_pow_challenge(cached["content"]):
                 logger.debug(f"Cache HIT for {url}")
                 return cached["content"], False
 
@@ -677,9 +708,10 @@ class SmogonCrawler:
                     logger.info("Detected Smogon proof-of-work challenge. Solving...")
                     challenge = extract_pow_challenge(response.text)
                     if challenge:
-                        ans = solve_smogon_pow(challenge)
-                        logger.info(f"Solved PoW (n={ans}). Setting xf_smogon_gate cookie.")
-                        self.session.cookies.set("xf_smogon_gate", str(ans), domain=".smogon.com", path="/")
+                        ans = solve_smogon_pow(challenge, extract_pow_prefix_zeros(response.text))
+                        cookie_name = extract_pow_cookie_name(response.text)
+                        logger.info(f"Solved PoW (n={ans}). Setting {cookie_name} cookie.")
+                        self.session.cookies.set(cookie_name, str(ans), domain=".smogon.com", path="/")
                         self.pow_solved = True
 
                         time.sleep(self.delay)
@@ -688,6 +720,21 @@ class SmogonCrawler:
                         self.request_count += 1
                         self.last_request_time = time.time()
 
+                # Never cache or return a response that is still a challenge page
+                if is_pow_challenge(response.text):
+                    self.consecutive_pow_failures += 1
+                    logger.warning(
+                        f"proof-of-work challenge not cleared for {url} "
+                        f"(consecutive: {self.consecutive_pow_failures}); treating as failed fetch"
+                    )
+                    if self.consecutive_pow_failures >= self.pow_failure_stop:
+                        raise PowGateError(
+                            f"Aborting crawl: {self.consecutive_pow_failures} consecutive unsolved "
+                            f"proof-of-work challenges (last URL: {url}). Check network/IP (e.g. Warp) and retry."
+                        )
+                    return None, False
+                self.consecutive_pow_failures = 0
+
                 response.raise_for_status()
                 content = response.text
 
@@ -695,7 +742,7 @@ class SmogonCrawler:
                 self.db.save_cached_page(url, content, response.status_code)
                 return content, True
 
-            except RateLimitError:
+            except (RateLimitError, PowGateError):
                 raise
             except Exception as e:
                 logger.error(f"Attempt {attempt + 1} failed for {url}: {e}")

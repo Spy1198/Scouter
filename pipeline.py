@@ -10,13 +10,14 @@ import re
 import sys
 import json
 import logging
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from config import (
     DEFAULT_DB_PATH,
     DEFAULT_TOURNAMENT_SUBFORUMS,
     SUBFORUMS_CONFIG_FILE,
     SMOGON_BASE_URL,
+    YIELD_FIRST_SUBFORUM_IDS,
 )
 from db import ScoutingDB
 from fetcher import fetch_replay_search, fetch_replay_log
@@ -119,6 +120,20 @@ def get_candidate_subforums(
         candidates.append(candidate_dict)
 
     return candidates
+
+
+def order_yield_first(
+    candidates: List[Dict[str, Any]],
+    priority_ids: Sequence[str] = YIELD_FIRST_SUBFORUM_IDS,
+) -> List[Dict[str, Any]]:
+    """Return candidates with priority_ids first (in that order), then the rest in their current order.
+
+    Ids not present in candidates are skipped; nothing is dropped or duplicated. Returns a new list.
+    """
+    rank = {str(i): n for n, i in enumerate(priority_ids)}
+    head = sorted((c for c in candidates if str(c["id"]) in rank), key=lambda c: rank[str(c["id"])])
+    tail = [c for c in candidates if str(c["id"]) not in rank]
+    return head + tail
 
 
 def estimate_pipeline_requests(
@@ -239,6 +254,7 @@ def run_pipeline(
     user_alts: Optional[List[str]] = None,
     auto_alts: bool = False,
     max_thread_pages: int = 5,
+    truncate_to_cap: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -509,6 +525,7 @@ def run_pipeline(
                 f"Skipped {skipped_format_count} forum-linked replays whose format does not match '{format_tier}'"
             )
 
+    replay_fetch_truncated = None
     if missing_replay_ids and not dry_run:
         search_requests_made = len(searched_alts)
         n_missing = len(missing_replay_ids)
@@ -520,7 +537,8 @@ def run_pipeline(
               f"Total: ~{search_requests_made + will_fetch}.")
 
         exceeds_cap = max_replay_fetches is not None and len(missing_replay_ids) > max_replay_fetches
-        should_prompt = (not auto_confirm) or exceeds_cap
+        # truncate_to_cap (opt-in): with --yes an over-cap run is truncated instead of prompting/skipping
+        should_prompt = (not auto_confirm) or (exceeds_cap and not truncate_to_cap)
 
         if should_prompt:
             if sys.stdin.isatty():
@@ -535,6 +553,12 @@ def run_pipeline(
         if missing_replay_ids and max_replay_fetches is not None and len(missing_replay_ids) > max_replay_fetches:
             unfetched_count = len(missing_replay_ids) - max_replay_fetches
             missing_replay_ids = missing_replay_ids[:max_replay_fetches]
+            if truncate_to_cap:
+                replay_fetch_truncated = {
+                    "missing": n_missing,
+                    "cap": max_replay_fetches,
+                    "unfetched": unfetched_count,
+                }
             logger.info(
                 f"Capped replay fetches at {max_replay_fetches}; {unfetched_count} replay logs left unfetched"
             )
@@ -703,4 +727,6 @@ def run_pipeline(
     truncated_threads = crawl_results.get("truncated_threads", [])
     if truncated_threads:
         res["truncated_threads"] = truncated_threads
+    if replay_fetch_truncated:
+        res["replay_fetch_truncated"] = replay_fetch_truncated
     return res

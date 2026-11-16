@@ -26,6 +26,9 @@ from crawler import (
     SmogonRobotsChecker,
     SmogonCrawler,
     RateLimitError,
+    PowGateError,
+    extract_pow_prefix_zeros,
+    extract_pow_cookie_name,
 )
 from db import ScoutingDB
 from config import USER_AGENT
@@ -514,8 +517,8 @@ class TestCrawlerWorkflows(unittest.TestCase):
         content, from_net = crawler.fetch_url("https://www.smogon.com/forums/threads/test.123/")
         self.assertIn("Official Smogon Tournament XXII", content)
         self.assertTrue(crawler.pow_solved)
-        self.assertIn("xf_smogon_gate", crawler.session.cookies)
-        self.assertEqual(crawler.session.cookies.get("xf_smogon_gate"), "7100")
+        self.assertIn("forum_gate", crawler.session.cookies)
+        self.assertEqual(crawler.session.cookies.get("forum_gate"), "7100")
 
     @patch("crawler.time.sleep")
     @patch("crawler.requests.Session.get")
@@ -1402,6 +1405,200 @@ class TestListingPageCacheAndThreadRecheck(unittest.TestCase):
         self.assertIn("post-1", post_ids)
         self.assertIn("post-2-new", post_ids)
         self.assertIn("post-3", post_ids)
+
+
+POW_DB_PATH = "test_crawler_pow.db"
+POW_URL = "https://www.smogon.com/forums/threads/test.123/"
+
+
+def _resp(text: str) -> MagicMock:
+    r = MagicMock()
+    r.status_code = 200
+    r.text = text
+    r.raise_for_status = MagicMock()
+    return r
+
+
+class TestPoWChallengeNotCached(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(POW_DB_PATH):
+            os.remove(POW_DB_PATH)
+        self.db = ScoutingDB(POW_DB_PATH)
+        self.pow_html = load_fixture("pow_challenge.html")
+        self.real_html = load_fixture("thread_page.html")
+
+    def tearDown(self):
+        if os.path.exists(POW_DB_PATH):
+            os.remove(POW_DB_PATH)
+
+    def _crawler(self, **kwargs):
+        crawler = SmogonCrawler(db=self.db, delay=1.0, **kwargs)
+        crawler.robots_checker.loaded = True
+        return crawler
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_challenge_still_served_after_solve_is_not_cached(self, mock_get, mock_sleep):
+        mock_get.side_effect = [_resp(self.pow_html), _resp(self.pow_html)]
+        content, from_net = self._crawler().fetch_url(POW_URL)
+        self.assertIsNone(content)
+        self.assertFalse(from_net)
+        self.assertIsNone(self.db.get_cached_page(POW_URL))
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_unparseable_challenge_is_not_cached(self, mock_get, mock_sleep):
+        odd = '<html><body><p>Checking your browser...</p><script>crypto.subtle.digest()</script></body></html>'
+        mock_get.return_value = _resp(odd)
+        content, _ = self._crawler().fetch_url(POW_URL)
+        self.assertIsNone(content)
+        self.assertIsNone(self.db.get_cached_page(POW_URL))
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_cached_challenge_page_is_refetched(self, mock_get, mock_sleep):
+        self.db.save_cached_page(POW_URL, self.pow_html, status_code=200)
+        mock_get.return_value = _resp(self.real_html)
+        content, from_net = self._crawler().fetch_url(POW_URL)
+        self.assertTrue(from_net)
+        self.assertIn("Official Smogon Tournament XXII", content)
+        self.assertEqual(self.db.get_cached_page(POW_URL)["content"], self.real_html)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_consecutive_unsolved_challenges_abort(self, mock_get, mock_sleep):
+        mock_get.return_value = _resp(self.pow_html)
+        crawler = self._crawler(pow_failure_stop=3)
+        self.assertEqual(crawler.fetch_url(POW_URL + "a/"), (None, False))
+        self.assertEqual(crawler.fetch_url(POW_URL + "b/"), (None, False))
+        with self.assertRaises(PowGateError) as ctx:
+            crawler.fetch_url(POW_URL + "c/")
+        self.assertIn("Aborting crawl", str(ctx.exception))
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_pow_failure_counter_resets_on_success(self, mock_get, mock_sleep):
+        crawler = self._crawler(pow_failure_stop=3)
+        mock_get.side_effect = [_resp(self.pow_html)] * 4  # two failures (solve + refetch each)
+        crawler.fetch_url(POW_URL + "a/")
+        crawler.fetch_url(POW_URL + "b/")
+        mock_get.side_effect = [_resp(self.real_html)]
+        content, _ = crawler.fetch_url(POW_URL + "ok/")
+        self.assertIsNotNone(content)
+        mock_get.side_effect = [_resp(self.pow_html)] * 2
+        self.assertEqual(crawler.fetch_url(POW_URL + "d/"), (None, False))  # no abort
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_crawl_thread_with_challenge_marks_incomplete_and_retries(self, mock_get, mock_sleep):
+        mock_get.return_value = _resp(self.pow_html)
+        crawler = self._crawler(pow_failure_stop=50)
+        posts = crawler.crawl_thread(POW_URL, thread_id="123", last_post_date=2000)
+        self.assertEqual(posts, [])
+        self.assertTrue(crawler._last_thread_incomplete)
+        self.assertIsNone(self.db.get_thread("123"))
+        self.assertTrue(self.db.thread_needs_recheck("123", 2000))
+
+    def test_extract_pow_prefix_zeros(self):
+        self.assertEqual(extract_pow_prefix_zeros(self.pow_html), 4)
+        five = self.pow_html.replace('"0".repeat(4)', '"0".repeat(5)')
+        self.assertEqual(extract_pow_prefix_zeros(five), 5)
+        self.assertEqual(extract_pow_prefix_zeros("<html></html>"), 4)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_harder_difficulty_is_solved_with_declared_prefix(self, mock_get, mock_sleep):
+        # 5 zeros: this fixture's first 3- and 4-zero solutions coincide (7100), 5-zero does not (763675)
+        harder = self.pow_html.replace('"0".repeat(4)', '"0".repeat(5)')
+        challenge = extract_pow_challenge(harder)
+        mock_get.side_effect = [_resp(harder), _resp(self.real_html)]
+        crawler = self._crawler()
+        content, _ = crawler.fetch_url(POW_URL)
+        self.assertIsNotNone(content)
+        self.assertEqual(
+            crawler.session.cookies.get("forum_gate"),
+            str(solve_smogon_pow(challenge, prefix_zeros=5)),
+        )
+
+
+class TestPoWCookieName(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(POW_DB_PATH):
+            os.remove(POW_DB_PATH)
+        self.db = ScoutingDB(POW_DB_PATH)
+        self.live = load_fixture("pow_challenge.html")
+        self.legacy = load_fixture("pow_challenge_legacy.html")
+        self.real_html = load_fixture("thread_page.html")
+
+    def tearDown(self):
+        if os.path.exists(POW_DB_PATH):
+            os.remove(POW_DB_PATH)
+
+    def _crawler(self):
+        crawler = SmogonCrawler(db=self.db, delay=1.0)
+        crawler.robots_checker.loaded = True
+        return crawler
+
+    def test_cookie_name_read_from_live_page(self):
+        self.assertEqual(extract_pow_cookie_name(self.live), "forum_gate")
+
+    def test_cookie_name_legacy_page(self):
+        self.assertEqual(extract_pow_cookie_name(self.legacy), "xf_smogon_gate")
+
+    def test_cookie_name_falls_back_to_forum_gate(self):
+        self.assertEqual(extract_pow_cookie_name("<html>no cookie js</html>"), "forum_gate")
+        self.assertEqual(extract_pow_cookie_name(""), "forum_gate")
+        self.assertEqual(extract_pow_cookie_name(None), "forum_gate")
+
+    def test_cookie_name_custom_name_is_used(self):
+        html = self.live.replace('"forum_gate="', '"other_gate="')
+        self.assertEqual(extract_pow_cookie_name(html), "other_gate")
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_legacy_page_sets_old_cookie_name(self, mock_get, mock_sleep):
+        mock_get.side_effect = [_resp(self.legacy), _resp(self.real_html)]
+        crawler = self._crawler()
+        content, _ = crawler.fetch_url(POW_URL)
+        self.assertIsNotNone(content)
+        self.assertEqual(crawler.session.cookies.get("xf_smogon_gate"), "7100")
+        self.assertNotIn("forum_gate", crawler.session.cookies)
+
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_live_page_sets_forum_gate_and_not_old_name(self, mock_get, mock_sleep):
+        mock_get.side_effect = [_resp(self.live), _resp(self.real_html)]
+        crawler = self._crawler()
+        crawler.fetch_url(POW_URL)
+        self.assertEqual(crawler.session.cookies.get("forum_gate"), "7100")
+        self.assertNotIn("xf_smogon_gate", crawler.session.cookies)
+
+    @patch("crawler.time.sleep")
+    def test_refetch_served_only_with_correct_cookie(self, mock_sleep):
+        crawler = self._crawler()
+
+        def fake_get(url, timeout=15):
+            if crawler.session.cookies.get("forum_gate") == "7100":
+                return _resp(self.real_html)
+            return _resp(self.live)
+
+        with patch.object(crawler.session, "get", side_effect=fake_get):
+            content, from_net = crawler.fetch_url(POW_URL)
+        self.assertTrue(from_net)
+        self.assertIn("Official Smogon Tournament XXII", content)
+        self.assertEqual(self.db.get_cached_page(POW_URL)["content"], self.real_html)
+
+    def test_is_pow_challenge_detects_forum_gate_marker(self):
+        html = '<html><script>crypto.subtle.digest(); document.cookie = "forum_gate=1";</script></html>'
+        self.assertTrue(is_pow_challenge(html))
+        self.assertFalse(is_pow_challenge(self.real_html))
+
+    def test_solver_matches_js_reference_values(self):
+        c = extract_pow_challenge(self.live)
+        # Reference values from a Node re-implementation of the live JS (first n with N leading hex zeros)
+        self.assertEqual(solve_smogon_pow(c, 3), 7100)
+        self.assertEqual(solve_smogon_pow(c, 4), 7100)
+        self.assertEqual(solve_smogon_pow(c, 5), 763675)
 
 
 if __name__ == "__main__":

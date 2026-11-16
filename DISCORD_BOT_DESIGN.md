@@ -1,8 +1,8 @@
-# Discord Bot `/scout` — Design (revised 5)
+# Discord Bot `/scout` — Design (revised 6; bot built 16 Nov, see the final section for settled decisions and live results)
 
 ## Context
 
-The Scouter CLI (`scout.py`) produces a 9-sheet Excel workbook for a given player. The goal is a Discord bot with a `/scout <player>` slash command that (a) posts the xlsx as an attachment with a text summary, and (b) lets the user pick sheets to view as PNG images via a dropdown. This document is design only — no code, no edits, no git.
+The Scouter CLI (`scout.py`) produces a 9-sheet Excel workbook for a given player. The goal is a Discord bot with a `/scout <player>` slash command that (a) posts the xlsx as an attachment with a text summary, and (b) lets the user pick sheets to view as PNG images via a dropdown. This document began as design only. The bot is now built (16 Nov); where the build differs from the design, the final section ("Addendum: decisions settled 16 Nov 2026 and live results") wins.
 
 ---
 
@@ -61,12 +61,15 @@ Calling `main()` directly is unsafe because argparse reads `sys.argv` (`scout.py
   --max-requests <400|50> \
   --max-replay-fetches <200|25> \
   --yes \
+  --truncate-to-cap \
   --excel \
   --output /tmp/scout_<jobid>.json \
   --db scout.db
 ```
 
 **Python-side note (not CLI flags):** the bot starts this command in list form with `cwd` = the Scouter directory, `stdin=subprocess.DEVNULL`, and both stdout and stderr captured. `stdin=subprocess.DEVNULL` is an argument of the Python `subprocess` call, not a scout.py option (see the paragraph below).
+
+**`--truncate-to-cap` (added 16 Nov, off by default in scout.py, always passed by the bot on both tiers).** When more replay logs are missing than `--max-replay-fetches`, scout fetches up to the cap instead of skipping all fetches. It changes the cap behaviour described in §7 below.
 
 **`--subforums` is always included.** When omitted, `selected_subforum_urls = []` and the crawl is silently skipped (`pipeline.py:285`: `if subforums and crawl_approved:`).
 
@@ -89,7 +92,7 @@ This warning is emitted via `logger.warning`. `scout.py:320` calls `logging.basi
 
 **xlsx path**: the subprocess prints `"Excel workbook written to: {excel_path}"` to stdout (`scout.py:612`). Parse this line for the actual path.
 
-**HTTP 403/429 handling**: `crawler.py:657-670` raises `RateLimitError` after 3 consecutive 403/429 responses (`MAX_CONSECUTIVE_RATE_LIMITS = 3`, `config.py:21`). The message text "Aborting crawl: hit N consecutive rate limit errors" is verified at `crawler.py:665`; the exit code of such a run is unverified (see §8). The bot checks both exit code and the combined stdout+stderr for `"RateLimitError"` or `"Aborting crawl"` and tells the user: "Smogon rate-limited the crawler. Try again later."
+**HTTP 403/429 handling**: `crawler.py:657-670` raises `RateLimitError` after 3 consecutive 403/429 responses (`MAX_CONSECUTIVE_RATE_LIMITS = 3`, `config.py:21`). The message text "Aborting crawl: hit N consecutive rate limit errors" is verified at `crawler.py:665`; the exit code of such a run is 1, verified offline on 16 Nov (see §8). The bot checks both exit code and the combined stdout+stderr for `"RateLimitError"` or `"Aborting crawl"` and tells the user: "Smogon rate-limited the crawler. Try again later."
 
 ---
 
@@ -103,6 +106,8 @@ Discord requires an acknowledgement within 3 seconds. A scout run is 5 s (cached
 2. `asyncio.Task` calling `run_in_executor(None, subprocess_blocking_call)`.
 3. After subprocess exits: parse JSON, send xlsx + summary, post select menu.
 4. `asyncio.wait_for(timeout=840)` (14 min) stays inside the 15-min window.
+
+**Late posts (built 16 Nov)**: interaction tokens last 15 minutes. After 14 minutes (`TOKEN_SWITCH_AFTER` in `bot.py`) the bot sends its remaining messages with `channel.send`, pinging only the requester on the first message. Ephemeral messages are dropped once the token has expired. Not yet exercised by a real 14-minute run (see the final section).
 
 **On timeout**: cancel the task, **kill the subprocess** (store the `Popen` handle), **release the semaphore in `finally`**, then `followup.send` an ephemeral error.
 
@@ -165,7 +170,9 @@ The real SorRel run passed these **28 explicit IDs**, all confirmed present in `
 | 973 | 中文 (uncommitted) |
 | 1039 | हिन्दी (uncommitted) |
 
-**Decided 15 Nov: the bot uses all 60 subforums (`--subforums all`), not the 28-ID list.** The extra requests are bounded by `--max-requests` (400 cold, 50 cached), so coverage per subforum may be thinner than in the SorRel run (inference). Because 6 of the 60 IDs exist only in the uncommitted `subforums.json`, the bot config must embed all 60 IDs explicitly.
+**Decided 15 Nov: the bot uses all 60 subforums (`--subforums all`), not the 28-ID list.** The extra requests are bounded by `--max-requests` (400 cold, 50 cached), so coverage per subforum may be thinner than in the SorRel run (inference). Because 6 of the 60 IDs exist only in the uncommitted `subforums.json`, the 15 Nov plan was to embed all 60 IDs in the bot config. **As built (16 Nov), this was replaced:** the bot passes `--subforums all`, which reads `subforums.json`, and checks at startup (`check_subforums_file` in `bot_config.py`) that the file holds exactly 60 entries, raising `ConfigError` otherwise. `subforums.json` is not committed, so a clean checkout needs the file copied in by hand.
+
+**`--subforums` ID-first fix (16 Nov, scout.py):** a numeric value is now matched as an exact subforum ID first and only then as a 1-based list position. Before the fix, IDs 34 and 49 were read as list positions and selected the wrong subforums.
 
 ---
 
@@ -183,6 +190,8 @@ The bot uses a tiered approach:
 | Hard ceiling | cap at `400` / `200` | — | Prevents runaway even if a user passes an optional param |
 
 **Critical: when `missing_replay_ids > --max-replay-fetches` in a non-TTY**, `should_prompt` is forced True (`pipeline.py:522-523`), `isatty()` is False (due to `DEVNULL`), and the else branch fires (`pipeline.py:531-533`): **all** fetches are skipped (`missing_replay_ids = []`), not just the extras. This is because the truncation path (`pipeline.py:535-540`) is only reached after a TTY confirmation of "y". A cold player with more missing replays than the cap (200) will get a report built from cached log data only, with only a `logger.warning` as the signal. The xlsx is still generated (`scout.py:609-614` guards on `--excel` and `--dry-run` only, not on fetch count).
+
+**Superseded for the bot by `--truncate-to-cap` (16 Nov):** the bot always passes this flag, so a cold player with more missing replays than the cap now gets a fetch of up to the cap, not a skip of everything. The scout summary prints a `Replay Fetches: truncated to cap (...)` line in that case (scout.py:242-244). The paragraph above still describes scout without the flag.
 
 **Bot detection**: capture the logger output. If `"skipping replay log fetch"` appears in captured output, include a warning in the Discord summary: "Replay logs were not fetched (too many missing for the cap). The report may be incomplete — game count is a lower bound."
 
@@ -218,7 +227,11 @@ Use `--db scout.db` (one shared DB for all players, decided 15 Nov). Cache detec
 
 **Mitigation**: write a small marker file (e.g. `./scout_<player_lower>.done`) only after a CLEAN run, meaning all of: the subprocess exits 0; stdout contains the xlsx path; the combined stdout+stderr does NOT contain `skipping replay log fetch` (a run that skipped all fetches would otherwise get a marker and the thin cache would never fill); and it does NOT contain `Aborting crawl` or `RateLimitError`. The cache check uses the marker file, not the DB file. A failed or partial run leaves no marker; the next run takes the cold path.
 
-**Rate-limit handling (partly unverified)**: `RateLimitError` is raised at `crawler.py:664` with the text "Aborting crawl: hit N consecutive rate limit errors" and re-raised at `crawler.py:698`. A grep found no `except RateLimitError` in `scout.py` or `pipeline.py`, so an uncaught traceback with exit code 1 and no xlsx is likely (inference). Whether a generic `except Exception` elsewhere turns it into exit 0 with partial results is unverified (code not seen), which is why the marker rule also checks the output text. **Decided 15 Nov:** the bot does not depend on the exit code. A run is clean only if the exit code is 0, the xlsx path is in stdout, and the combined output contains none of `skipping replay log fetch`, `Aborting crawl`, `RateLimitError`. Anything else is a failed run: the bot posts a rate-limited or incomplete message, uploads no file and writes no marker. The real exit code is checked once during the build on a forced or real failed run, but nothing depends on it.
+**Rate-limit handling (exit code verified 16 Nov)**: `RateLimitError` is raised at `crawler.py:664` with the text "Aborting crawl: hit N consecutive rate limit errors" and re-raised at `crawler.py:698`. Nothing catches it: `scout.py` and `pipeline.py` have no `except RateLimitError`, and in `crawler.py` the only handlers are `fetch_url`'s (which re-raises it first) and `crawl()` has just a `finally`.
+
+**Verified 16 Nov, offline (no network, temp DB and cwd, sockets blocked):** scout.py's real entry point, run as a subprocess with the crawl forced to hit a rate limit, exits with code **1**. It prints a Python traceback ending in `crawler.RateLimitError: Aborting crawl: hit 3 consecutive rate limit errors (429).`, writes no `--output` JSON and no xlsx, and prints no "Excel workbook written to" line. This was checked two ways, with the same result: `SmogonCrawler.crawl` patched to raise, and every HTTP GET patched to return 429 so the real `fetch_url` raised it. Run through `scout_runner.run_scout` with the real flags, the result was `clean=False`, problems `nonzero_exit`, `rate_limited`, `no_xlsx`, `no_output_json`, and no `.done` marker. Through `ScoutService.handle` the bot posted exactly "Smogon rate-limited the crawler. Try again later.", called neither the upload nor the sheet menu, and released the semaphore.
+
+**Decided 15 Nov:** the bot does not depend on the exit code. A run is clean only if the exit code is 0, the xlsx path is in stdout, and the combined output contains none of `skipping replay log fetch`, `Aborting crawl`, `RateLimitError`. Anything else is a failed run: the bot posts a rate-limited or incomplete message, uploads no file and writes no marker. The exit code is now known (1), but still nothing depends on it.
 
 **Decided 15 Nov: shared `scout.db`.** Earlier question: shared `scout.db` vs per-player DBs. Shared DB gives cross-player cache benefits (opponent replays cached when scouting player A help player B). Per-player DBs make cache detection reliable and isolate state. The existing `scout_sorrel.db` file suggests per-player DBs have been used manually. Decided: shared DB, with cache detection on per-player marker files (see above).
 
@@ -264,9 +277,9 @@ After posting the xlsx followup, post a second followup with a `discord.ui.View`
 
 ## 11. Sheet-to-PNG Rendering
 
-### Installed tools (unverified — confirm at build step 0)
+### Installed tools
 
-The following were reported by the exploration agent but **must be re-confirmed at build time** by running `libreoffice --version; pdftoppm -v` on the target machine before committing to this rendering pipeline.
+Step 0 (15 Nov) confirmed `libreoffice`, `soffice` and `pdftoppm` in `/usr/bin`; the live runs of 16 Nov used them, and sprites render in the PNGs. The "unverified" markers in the table below predate that check; `gs` and `convert` were not re-checked and the bot does not use them.
 
 | Tool | Reported status | Reported path/version |
 |---|---|---|
@@ -317,6 +330,8 @@ After `pdftoppm`, load each PNG with Pillow. If width > 1600 px, scale to 1600 p
 
 For sheets with `ws.max_column > 15` (detected via openpyxl before export), increase DPI to 200.
 
+**Unconfirmed page cap (built 16 Nov):** the `Unconfirmed` sheet is rendered to at most 2 pages (`SHEET_PAGE_CAPS = {"Unconfirmed": 2}` in `sheet_render.py`), because it can run to hundreds of rows.
+
 For sheets still illegible at 1600 px: post "This sheet is wide — download the xlsx for best readability."
 
 ---
@@ -335,7 +350,7 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 | Wi Fihec Tuceg_gen9ou (latest) | 4.5M | an earlier `ls` showed 4.5M for the two files dated 11 Nov; the earlier 4.3M was unverified |
 | sapling_gen8ou (large runs) | 13M | agent-reported |
 
-**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Decided 15 Nov: the xlsx is no longer attached to Discord.** After a clean run the bot uploads the xlsx to Google Drive (`gdrive:Scouter/`) with rclone, creates a share link and posts the link (rclone copy, then rclone link; inference, not yet tested). The PNG pages stay inside Discord (verify their sizes in build step 9). If the upload fails, the bot posts the PNGs only and says the file stays on the host at `output/{filename}`. rclone is not installed yet: it must be installed and logged in to Google Drive (`gdrive:Scouter/`) before the upload step. The link is open to anyone who has it. Credentials stay out of git.
+**Discord upload limit**: 10 MiB per file is the design target (conservative; the actual platform limit for unbooted servers is reported to be 25 MiB as of 2023 but is **unverified** until `discord.py` is installed and the guild's boost level is known). **Decided 15 Nov: the xlsx is no longer attached to Discord.** After a clean run the bot uploads the xlsx to Google Drive (`gdrive:Scouter/`) with rclone, creates a share link and posts the link (rclone copy, then rclone link; inference, not yet tested). The PNG pages stay inside Discord. If the upload fails, the bot posts the PNGs only and says the file stays on the host at `output/{filename}`. rclone v1.76.0 is installed with a `gdrive:` remote, and copy + link were verified (15 Nov); the upload and share link work in live runs (16 Nov). The link is open to anyone who has it. Credentials stay out of git.
 
 **Consequence**: the SorRel final xlsx at 16M may exceed the limit.
 
@@ -357,19 +372,19 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 | **Cold player with missing replays > cap: ALL fetches skipped, xlsx built from cached data only, only a logger.warning** (`pipeline.py:531-533`) | **High** | Bot detects `"skipping replay log fetch"` in captured log output and flags it in the Discord summary |
 | Scout exits 0 even on xlsx/JSON write failure (`scout.py:613-614`) | Medium | Bot checks stderr in addition to exit code |
 | subprocess inherits bot's stdin — if bot runs from a terminal, `isatty()` is True and `input()` blocks | High | `stdin=subprocess.DEVNULL` is required (see §2) |
-| LibreOffice/pdftoppm presence unverified — build step 0 must confirm | Medium | Verify before committing to this rendering pipeline |
-| LibreOffice sprite rendering in modified-in-place xlsx — needs empirical test | Medium | Test with a real xlsx before shipping |
+| ~~LibreOffice/pdftoppm presence unverified~~ — resolved 15 Nov: both installed | — | — |
+| ~~LibreOffice sprite rendering in modified-in-place xlsx~~ — resolved 16 Nov: sprites render in the live runs | — | — |
 | SQLite not in WAL mode; semaphore is the sole concurrency guard | Low | `Semaphore(1)` is sufficient; WAL mode easy to add to `db.py` if needed |
 | 15-min followup window for very long crawls | Medium | `asyncio.wait_for(timeout=840)` + subprocess `.kill()` + semaphore released in `finally` |
 | Shared DB holds partial data for a player after a failed run → thin cache treated as warm | Medium | Marker file written only after a clean run: exit 0, xlsx path in stdout, no `skipping replay log fetch`, no `Aborting crawl` (see §8) |
 | Temp file leakage on crash | Low | `tempfile.TemporaryDirectory()` as context manager |
 | Bot token exposure | High | Read from env var only; never log or commit |
 | Rate-limit errors after 3 consecutive 403/429 (`crawler.py:657-670`) | Medium | Detect in stderr, tell user "Try again later" |
-| 6 subforum IDs in `subforums.json` are uncommitted — a clean checkout may lack them | Medium | Embed all 60 IDs explicitly in bot config; do not rely on the local file |
+| 6 subforum IDs in `subforums.json` are uncommitted — a clean checkout may lack them | Medium | As built: the bot passes `--subforums all` and checks at startup that `subforums.json` has exactly 60 entries (`ConfigError` otherwise); copy the file in by hand on a new checkout |
 
 ### Open Questions
 
-*Revised 5 notes, all unverified unless stated: (a) exit code of a rate-limited run (no `except RateLimitError` in scout.py/pipeline.py; a generic handler was not seen); (b) the warning stream is stderr only by Python's default (inference); (c) Wi Fihec Tuceg size 4.5M from an earlier `ls`; (d) the dedup estimate of about 0.6 MB is inference.*
+*Revised 5 notes, all unverified unless stated: (a) the exit code of a rate-limited run: resolved 16 Nov, it is 1 (see §8); (b) the warning stream is stderr only by Python's default (inference); (c) Wi Fihec Tuceg size 4.5M from an earlier `ls`; (d) the dedup estimate of about 0.6 MB is inference.*
 
 1. **DECIDED 15 Nov: shared `scout.db`.** Original question: `scout.db` (shared cache) or `--db ./scout_<player_lower>.db` (per-player, marker-file cache detection)? Shared is richer for cross-player cache; per-player is more reliable.
 2. **DECIDED 15 Nov: all 60 subforums.** Original question: use the 28-ID list as the bot default, or `--subforums all` (60 IDs, includes casual/cold-storage)? Inspect the remaining 32 IDs before deciding.
@@ -419,5 +434,31 @@ For sheets still illegible at 1600 px: post "This sheet is wide — download the
 - The xlsx is uploaded to Google Drive (`gdrive:Scouter/`) with rclone and posted as a share link. PNG pages stay in Discord. Fallback: PNGs only.
 - No sprite deduplication.
 - `since` default: the last 12 months, rolling. The `since` parameter stays.
-- A run is clean only if exit code 0, xlsx path in stdout, and no `skipping replay log fetch`, `Aborting crawl` or `RateLimitError` in the output. The real exit code of a rate-limited run is checked once during the build.
-- Build additions: install rclone, log in to Google Drive (`gdrive:Scouter/`), add the upload step (copy, then link), test it. No estimate yet. Step 0 result: libreoffice, soffice and pdftoppm are installed; rclone is missing.
+- A run is clean only if exit code 0, xlsx path in stdout, and no `skipping replay log fetch`, `Aborting crawl` or `RateLimitError` in the output. The real exit code of a rate-limited run was checked offline on 16 Nov: it is 1 (see §8); nothing depends on it.
+- Build additions (done): rclone v1.76.0 installed and logged in to Google Drive (`gdrive:Scouter/`), upload step (copy, then link) built and tested. Step 0 result: libreoffice, soffice and pdftoppm are installed.
+- Two entries above were changed at build time: `--subforums all` with a 60-entry startup check replaced embedding the IDs (§6), and `--truncate-to-cap` replaced skip-all behaviour (§7). See the final section.
+
+## Addendum: decisions settled 16 Nov 2026 and live results
+
+**Settled**
+- `--truncate-to-cap`: off by default in scout.py; the bot passes it on both tiers (400/200 cold, 50/25 cached).
+- `--subforums` ID-first fix: numeric values match an exact ID first, then a 1-based position (IDs 34 and 49 were affected).
+- `subforums.json` is not committed. The bot passes `--subforums all` and checks for exactly 60 entries at startup.
+- `bot.env` and `scout_*.done` are gitignored.
+- Late posts: after 14 minutes the bot uses `channel.send` (pings the requester on the first message only).
+- The `Unconfirmed` sheet PNG is capped at 2 pages.
+- Tests: 617, no existing assertions edited.
+
+**Live results (16 Nov)**
+- Cold run: about 9 minutes, clean.
+- Cached run: about 2 minutes, clean.
+- Google Drive upload and share link work. The sheet dropdown menu works. Sprites render in the PNGs.
+
+**Not tested yet**
+- Classification of a request-capped run.
+- Several users queued at once.
+- A real 14-minute timeout (kill, semaphore release, `channel.send` fallback).
+- Wide Usage Stats sheets (legibility at 150 and 200 DPI).
+- Discord invite scopes.
+
+**Known harmless warning:** `could not disable expired sheet menu: HTTPException` is logged by `SheetSelectView.on_timeout` (`sheet_menu.py`) when editing the message to grey out the menu fails. The cause was not investigated; it does not affect results.

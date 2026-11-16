@@ -1,0 +1,236 @@
+"""Unit tests for drive_upload.py. A fake rclone (injected spawn, or a local shell script): no network."""
+
+import asyncio
+import os
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import drive_upload
+from drive_upload import upload_to_drive, valid_link
+
+LINK = "https://drive.google.com/open?id=ABC123"
+NOTICE = "NOTICE: gdrive: This remote uses rclone's shared Google Drive client_id, which is being retired\n"
+
+
+class FakeProc:
+    def __init__(self, stdout=b"", stderr=b"", returncode=0, hang=False):
+        self._out, self._err, self.hang = stdout, stderr, hang
+        self.returncode = None if hang else returncode
+        self.killed = False
+
+    async def communicate(self):
+        if self.hang:
+            await asyncio.sleep(3600)
+        return self._out, self._err
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self):
+        return self.returncode
+
+
+class FakeRclone:
+    """Callable standing in for asyncio.create_subprocess_exec; behaviour is keyed on the rclone sub-command."""
+
+    def __init__(self, copy=None, link=None, raises=None):
+        self.copy = copy or dict(returncode=0)
+        self.link = link or dict(stdout=(LINK + "\n").encode(), stderr=NOTICE.encode(), returncode=0)
+        self.raises = raises
+        self.calls = []  # (argv, kwargs)
+        self.procs = []
+
+    async def __call__(self, *argv, **kwargs):
+        if self.raises:
+            raise self.raises
+        self.calls.append((list(argv), kwargs))
+        spec = self.copy if argv[1] == "copy" else self.link
+        proc = FakeProc(**spec)
+        self.procs.append(proc)
+        return proc
+
+    @property
+    def subcommands(self):
+        return [argv[1] for argv, _ in self.calls]
+
+
+class UploadTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.xlsx = os.path.join(self.tmp.name, "SorRel_gen9ou_20261116_020000.xlsx")
+        with open(self.xlsx, "wb") as f:
+            f.write(b"x")
+
+
+class TestValidLink(unittest.TestCase):
+    def test_accepts_single_https_url(self):
+        self.assertEqual(valid_link(LINK + "\n"), LINK)
+        self.assertEqual(valid_link("  " + LINK + "  "), LINK)
+
+    def test_rejects_everything_else(self):
+        for bad in ["", "   \n", "not a url", "http://drive.google.com/x", "https://a b", "https://a\nhttps://b",
+                    "ftp://x", "https://", "ERROR: boom https://x"]:
+            self.assertIsNone(valid_link(bad), msg=repr(bad))
+
+
+class TestUploadWithFakeSpawn(UploadTestCase):
+    async def test_success_returns_link_and_runs_copy_then_link(self):
+        fake = FakeRclone()
+        link = await upload_to_drive(self.xlsx, spawn=fake)
+        self.assertEqual(link, LINK)
+        self.assertEqual(fake.subcommands, ["copy", "link"])
+        self.assertEqual(fake.calls[0][0], ["rclone", "copy", self.xlsx, "gdrive:Scouter/"])
+        self.assertEqual(fake.calls[1][0], ["rclone", "link", "gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"])
+
+    async def test_argv_only_no_shell_and_no_stdin(self):
+        fake = FakeRclone()
+        with patch.dict(os.environ, {"SCOUT_BOT_TOKEN": "SECRET", "HOME_LIKE": "kept"}):
+            await upload_to_drive(self.xlsx, spawn=fake)
+        for argv, kwargs in fake.calls:
+            self.assertTrue(all(isinstance(a, str) for a in argv))
+            self.assertNotIn("shell", kwargs)
+            self.assertEqual(kwargs["stdin"], asyncio.subprocess.DEVNULL)
+            self.assertEqual(kwargs["stdout"], asyncio.subprocess.PIPE)
+            self.assertEqual(kwargs["stderr"], asyncio.subprocess.PIPE)
+            self.assertNotIn("SCOUT_BOT_TOKEN", kwargs["env"])
+            self.assertEqual(kwargs["env"].get("HOME_LIKE"), "kept")
+
+    async def test_stderr_notice_is_ignored(self):
+        link = await upload_to_drive(self.xlsx, spawn=FakeRclone())
+        self.assertEqual(link, LINK)  # the NOTICE text on stderr did not leak into the link
+
+    async def test_custom_remote_without_trailing_slash(self):
+        fake = FakeRclone()
+        await upload_to_drive(self.xlsx, remote="gdrive:Other", rclone="/usr/bin/rclone", spawn=fake)
+        self.assertEqual(fake.calls[0][0], ["/usr/bin/rclone", "copy", self.xlsx, "gdrive:Other/"])
+        self.assertEqual(fake.calls[1][0][2], "gdrive:Other/SorRel_gen9ou_20261116_020000.xlsx")
+
+    async def test_copy_failure_returns_none_and_skips_link(self):
+        fake = FakeRclone(copy=dict(returncode=1, stderr=b"Failed to copy"))
+        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake))
+        self.assertEqual(fake.subcommands, ["copy"])
+
+    async def test_link_failure_returns_none(self):
+        fake = FakeRclone(link=dict(returncode=1, stdout=b"", stderr=b"boom"))
+        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake))
+
+    async def test_empty_or_non_url_link_returns_none(self):
+        for out in [b"", b"\n", b"hello world\n", b"http://insecure.example/x\n", b"https://a\nhttps://b\n"]:
+            fake = FakeRclone(link=dict(stdout=out, returncode=0))
+            self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake), msg=repr(out))
+
+    async def test_copy_timeout_kills_and_returns_none(self):
+        fake = FakeRclone(copy=dict(hang=True))
+        self.assertIsNone(await upload_to_drive(self.xlsx, copy_timeout=0.05, spawn=fake))
+        self.assertTrue(fake.procs[0].killed)
+        self.assertEqual(fake.subcommands, ["copy"])
+
+    async def test_link_timeout_kills_and_returns_none(self):
+        fake = FakeRclone(link=dict(hang=True))
+        self.assertIsNone(await upload_to_drive(self.xlsx, link_timeout=0.05, spawn=fake))
+        self.assertTrue(fake.procs[1].killed)
+
+    async def test_rclone_missing_returns_none(self):
+        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=FakeRclone(raises=FileNotFoundError("rclone"))))
+
+    async def test_unexpected_error_returns_none(self):
+        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=FakeRclone(raises=RuntimeError("weird"))))
+
+    async def test_missing_workbook_returns_none_without_calling_rclone(self):
+        fake = FakeRclone()
+        self.assertIsNone(await upload_to_drive(os.path.join(self.tmp.name, "nope.xlsx"), spawn=fake))
+        self.assertIsNone(await upload_to_drive("", spawn=fake))
+        self.assertEqual(fake.calls, [])
+
+    async def test_cancellation_kills_the_process(self):
+        fake = FakeRclone(copy=dict(hang=True))
+        task = asyncio.create_task(upload_to_drive(self.xlsx, copy_timeout=60, spawn=fake))
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if fake.procs:
+                break
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(fake.procs[0].killed)
+
+    async def test_link_is_never_logged(self):
+        with self.assertLogs("scout.drive", level="DEBUG") as cm:
+            link = await upload_to_drive(self.xlsx, spawn=FakeRclone())
+        self.assertEqual(link, LINK)
+        text = " ".join(cm.output)
+        self.assertNotIn("ABC123", text)
+        self.assertNotIn("drive.google.com", text)
+
+    async def test_failure_logs_do_not_include_stderr_or_paths(self):
+        fake = FakeRclone(copy=dict(returncode=3, stderr=b"secret-ish stderr /home/user/.config/rclone"))
+        with self.assertLogs("scout.drive", level="WARNING") as cm:
+            await upload_to_drive(self.xlsx, spawn=fake)
+        text = " ".join(cm.output)
+        self.assertNotIn("secret-ish", text)
+        self.assertNotIn(self.xlsx, text)
+
+
+class TestUploadWithScriptAsRclone(UploadTestCase):
+    """Runs a real subprocess, but it is a local shell script standing in for rclone: no network."""
+
+    def make_script(self, body):
+        path = os.path.join(self.tmp.name, "fake_rclone.sh")
+        self.log = os.path.join(self.tmp.name, "calls.log")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + f'echo "$@" >> "{self.log}"\n' + body)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def logged(self):
+        with open(self.log) as f:
+            return f.read().splitlines()
+
+    async def test_success_through_a_real_subprocess(self):
+        script = self.make_script(
+            'echo "NOTICE: shared client_id" >&2\n'
+            'if [ "$1" = "link" ]; then echo "https://drive.google.com/open?id=XYZ"; fi\n'
+        )
+        link = await upload_to_drive(self.xlsx, rclone=script)
+        self.assertEqual(link, "https://drive.google.com/open?id=XYZ")
+        self.assertEqual(self.logged(), [f"copy {self.xlsx} gdrive:Scouter/",
+                                         "link gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"])
+
+    async def test_nonzero_exit_through_a_real_subprocess(self):
+        script = self.make_script('echo "Failed" >&2\nexit 1\n')
+        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=script))
+        self.assertEqual(len(self.logged()), 1)  # link was never attempted
+
+    async def test_timeout_through_a_real_subprocess(self):
+        script = self.make_script("exec sleep 30\n")
+        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=script, copy_timeout=0.3))
+
+    async def test_missing_binary(self):
+        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=os.path.join(self.tmp.name, "no-such-rclone")))
+
+    async def test_filename_with_spaces_stays_one_argument(self):
+        spaced = os.path.join(self.tmp.name, "Wi Fihec Tuceg_gen9ou_20261116_020000.xlsx")
+        with open(spaced, "wb") as f:
+            f.write(b"x")
+        script = self.make_script('if [ "$1" = "link" ]; then echo "https://example.com/ok"; fi\n'
+                                  'for a in "$@"; do echo "ARG:$a" >> "$0.args"; done\n')
+        self.assertEqual(await upload_to_drive(spaced, rclone=script), "https://example.com/ok")
+        with open(script + ".args") as f:
+            args = f.read().splitlines()
+        self.assertIn(f"ARG:{spaced}", args)
+        self.assertIn("ARG:gdrive:Scouter/Wi Fihec Tuceg_gen9ou_20261116_020000.xlsx", args)
+
+
+class TestModuleDefaults(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(drive_upload.DEFAULT_REMOTE, "gdrive:Scouter/")
+        self.assertEqual(drive_upload.DEFAULT_RCLONE, "rclone")
+        self.assertGreater(drive_upload.COPY_TIMEOUT, drive_upload.LINK_TIMEOUT)
+
+
+if __name__ == "__main__":
+    unittest.main()

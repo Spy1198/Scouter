@@ -22,13 +22,14 @@ from unittest.mock import patch, MagicMock
 
 import openpyxl
 
-from config import DEFAULT_TOURNAMENT_SUBFORUMS
+from config import DEFAULT_TOURNAMENT_SUBFORUMS, YIELD_FIRST_SUBFORUM_IDS
 from crawler import matches_title_exclude
 from db import ScoutingDB
 from matcher import to_id
 from pipeline import (
     get_candidate_subforums,
     estimate_pipeline_requests,
+    order_yield_first,
     run_pipeline,
 )
 import scout
@@ -1152,6 +1153,45 @@ class TestSubforumValidation(unittest.TestCase):
             self.assertEqual(ret, 0)
 
 
+class TestSubforumIdResolution(unittest.TestCase):
+    """--subforums: exact ID wins over 1-based index; index is the fallback."""
+
+    def _selected(self, value):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run",
+                    "--db", os.path.join(tmp, "t.db"), "--subforums", value]
+            with patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out:
+                ret = scout.main()
+        line = next(l for l in out.getvalue().splitlines() if l.startswith("Subforums:"))
+        return ret, [u.strip() for u in line.split(":", 1)[1].split(",")]
+
+    def test_id_49_selects_smogon_tour_not_index_49(self):
+        cands = get_candidate_subforums()
+        by_id = next(c for c in cands if c["id"] == "49")
+        self.assertNotEqual(cands[48]["id"], "49")  # precondition: index 49 is a different forum
+        ret, urls = self._selected("49")
+        self.assertEqual(ret, 0)
+        self.assertEqual(urls, [by_id["url"]])
+
+    def test_id_34_selects_id_34(self):
+        by_id = next(c for c in get_candidate_subforums() if c["id"] == "34")
+        ret, urls = self._selected("34")
+        self.assertEqual(ret, 0)
+        self.assertEqual(urls, [by_id["url"]])
+
+    def test_non_id_number_falls_back_to_index(self):
+        cands = get_candidate_subforums()
+        self.assertNotIn("1", [c["id"] for c in cands])  # precondition
+        ret, urls = self._selected("1")
+        self.assertEqual(ret, 0)
+        self.assertEqual(urls, [cands[0]["url"]])
+
+    def test_repeated_id_is_deduplicated(self):
+        ret, urls = self._selected("49,49")
+        self.assertEqual(ret, 0)
+        self.assertEqual(len(urls), 1)
+
+
 class TestPipelineFormatFiltering(unittest.TestCase):
     """Tests that run_pipeline correctly filters out replays in other formats."""
 
@@ -1488,6 +1528,79 @@ class TestReplayFetchControl(unittest.TestCase):
         )
         output_lines = [call.args[0] for call in mock_stdout.mock_calls if call.args and isinstance(call.args[0], str)]
         self.assertTrue(any("Replay log fetches needed: 4 (cap: 3, will fetch 3)" in line for line in output_lines))
+
+
+class TestTruncateToCap(unittest.TestCase):
+    """--truncate-to-cap: opt-in, off by default."""
+
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+        self.search = [{"id": f"gen9ou-trunc-{i}", "uploadtime": 1775000000 + i} for i in range(4)]
+        self.raw = _make_mock_replay_log(p1="Alice", p2="Bob", winner="Alice")
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    def _run(self, mock_log, **kw):
+        return run_pipeline(player="Alice", format_tier="gen9ou", db=self.db,
+                            search_fetcher=lambda **k: self.search, log_fetcher=mock_log, **kw)
+
+    def test_over_cap_non_interactive_fetches_cap_and_flags(self):
+        mock_log = MagicMock(return_value=self.raw)
+        with patch("builtins.input") as mock_input, patch("sys.stdin") as stdin:
+            stdin.isatty.return_value = False
+            res = self._run(mock_log, auto_confirm=True, max_replay_fetches=2, truncate_to_cap=True)
+        mock_input.assert_not_called()
+        self.assertEqual(mock_log.call_count, 2)
+        self.assertEqual(res["replay_fetch_truncated"], {"missing": 4, "cap": 2, "unfetched": 2})
+
+    def test_under_cap_fetches_all_and_has_no_flag(self):
+        mock_log = MagicMock(return_value=self.raw)
+        with patch("sys.stdin") as stdin:
+            stdin.isatty.return_value = False
+            res = self._run(mock_log, auto_confirm=True, max_replay_fetches=10, truncate_to_cap=True)
+        self.assertEqual(mock_log.call_count, 4)
+        self.assertNotIn("replay_fetch_truncated", res)
+
+    def test_flag_without_yes_still_skips_when_non_interactive(self):
+        mock_log = MagicMock()
+        with patch("sys.stdin") as stdin:
+            stdin.isatty.return_value = False
+            res = self._run(mock_log, auto_confirm=False, max_replay_fetches=2, truncate_to_cap=True)
+        mock_log.assert_not_called()
+        self.assertNotIn("replay_fetch_truncated", res)
+
+    def test_flag_off_over_cap_still_skips_all(self):
+        mock_log = MagicMock()
+        with patch("sys.stdin") as stdin:
+            stdin.isatty.return_value = False
+            res = self._run(mock_log, auto_confirm=True, max_replay_fetches=2)
+        mock_log.assert_not_called()
+        self.assertNotIn("replay_fetch_truncated", res)
+
+    def test_cli_flag_default_and_set(self):
+        with patch("sys.argv", ["scout.py", "--player", "Alice"]):
+            self.assertFalse(scout.parse_args().truncate_to_cap)
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--truncate-to-cap"]):
+            self.assertTrue(scout.parse_args().truncate_to_cap)
+
+    @patch("scout.run_pipeline")
+    @patch("sys.stdout")
+    def test_cli_passes_truncate_to_cap_to_pipeline(self, mock_stdout, mock_run):
+        mock_run.return_value = {"target_player": "Alice", "format": "gen9ou", "scouted_alts": [],
+                                 "showdown_names_used": [], "confirmed": [], "unconfirmed": [], "stats": {}}
+        with patch("sys.argv", ["scout.py", "--player", "Alice", "--truncate-to-cap", "--dry-run"]):
+            scout.main()
+        self.assertTrue(mock_run.call_args[1].get("truncate_to_cap"))
+
+    def test_print_summary_mentions_truncation(self):
+        res = {"stats": {}, "replay_fetch_truncated": {"missing": 4, "cap": 2, "unfetched": 2}}
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            scout.print_summary(res)
+        self.assertIn("truncated to cap (2 of 4 missing; 2 left unfetched)", out.getvalue())
 
 
 class TestUserAssertedAlts(unittest.TestCase):
@@ -2568,6 +2681,108 @@ class TestTitleExclude(unittest.TestCase):
             self.assertEqual(mock_crawl_thread.call_count, 1)
             _, kwargs = mock_crawl_thread.call_args
             self.assertIn("101", kwargs.get("thread_url", ""))
+
+
+def _synthetic_candidates(ids):
+    return [
+        {"id": i, "name": f"Sub {i}", "url": f"/forums/forums/sub-{i}.{i}/", "cached": False}
+        for i in ids
+    ]
+
+
+class TestYieldFirstSubforumOrder(unittest.TestCase):
+    """`--subforums all` crawls the yield-heavy subforums first; explicit lists keep the caller's order."""
+
+    AGREED = ["726", "739", "841", "864", "475", "959", "698", "474"]
+    FILE_ORDER = ["34", "49", "475", "474", "726", "1060", "739", "841", "864", "959", "698", "81"]
+
+    def _ids(self, candidates):
+        return [c["id"] for c in candidates]
+
+    def test_priority_ids_come_first_in_priority_order(self):
+        out = order_yield_first(_synthetic_candidates(self.FILE_ORDER))
+        self.assertEqual(self._ids(out)[:8], self.AGREED)
+
+    def test_rest_keeps_current_order_and_nothing_dropped_or_duplicated(self):
+        out = self._ids(order_yield_first(_synthetic_candidates(self.FILE_ORDER)))
+        self.assertEqual(sorted(out), sorted(self.FILE_ORDER))
+        self.assertEqual(len(out), len(set(out)))
+        self.assertEqual(out[8:], ["34", "49", "1060", "81"])
+
+    def test_missing_priority_ids_are_skipped(self):
+        ids = ["34", "739", "49", "475", "81"]
+        out = self._ids(order_yield_first(_synthetic_candidates(ids)))
+        self.assertEqual(out, ["739", "475", "34", "49", "81"])
+
+    def test_input_list_is_not_mutated(self):
+        cands = _synthetic_candidates(self.FILE_ORDER)
+        before = list(cands)
+        out = order_yield_first(cands)
+        self.assertEqual(cands, before)
+        self.assertIsNot(out, cands)
+
+    def test_default_priority_list_is_the_agreed_order(self):
+        self.assertEqual(YIELD_FIRST_SUBFORUM_IDS, self.AGREED)
+
+    def _scout_stdout(self, extra_args):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = os.path.join(tmp, "subforums.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write("{}")
+            argv = ["scout.py", "--player", "Alice", "--format", "gen9ou", "--dry-run",
+                    "--db", os.path.join(tmp, "t.db")] + extra_args
+            with patch("sys.argv", argv), \
+                 patch("scout.SUBFORUMS_CONFIG_FILE", cfg), \
+                 patch("scout.get_candidate_subforums",
+                       return_value=_synthetic_candidates(self.FILE_ORDER)), \
+                 patch("sys.stdout", new_callable=io.StringIO) as out:
+                ret = scout.main()
+        line = next(l for l in out.getvalue().splitlines() if l.startswith("Subforums:"))
+        return ret, [u.strip() for u in line.split(":", 1)[1].split(",")]
+
+    def test_subforums_all_dry_run_uses_yield_first_order(self):
+        ret, urls = self._scout_stdout(["--subforums", "all"])
+        self.assertEqual(ret, 0)
+        expected = [c["url"] for c in order_yield_first(_synthetic_candidates(self.FILE_ORDER))]
+        self.assertEqual(urls, expected)
+        self.assertEqual(urls[0], "/forums/forums/sub-726.726/")
+
+    def test_explicit_subforum_list_keeps_caller_order(self):
+        ret, urls = self._scout_stdout(["--subforums", "49,726,34"])
+        self.assertEqual(ret, 0)
+        self.assertEqual(urls, ["/forums/forums/sub-49.49/", "/forums/forums/sub-726.726/", "/forums/forums/sub-34.34/"])
+
+    def test_crawl_only_all_visits_726_first(self):
+        visited = []
+
+        def record(self_, subforum, **kwargs):
+            visited.append(subforum)
+            return {
+                "subforum": subforum, "subforum_id": "x", "requests_used": 0, "threads_found": 0,
+                "threads_crawled": 0, "threads_skipped_unchanged": 0, "posts_saved": 0,
+                "stopped_reason": "done",
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = os.path.join(tmp, "subforums.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write("{}")
+            db_path = os.path.join(tmp, "t.db")
+            ScoutingDB(db_path).save_cached_page("https://www.smogon.com/robots.txt", "User-agent: *\nAllow: /\n")
+            argv = ["scout.py", "--crawl-only", "--subforums", "all", "--db", db_path,
+                    "--output", os.path.join(tmp, "summary.json")]
+            with patch("sys.argv", argv), \
+                 patch("scout.SUBFORUMS_CONFIG_FILE", cfg), \
+                 patch("scout.get_candidate_subforums",
+                       return_value=_synthetic_candidates(self.FILE_ORDER)), \
+                 patch("crawler.SmogonCrawler.crawl_subforum", record), \
+                 patch("crawler.requests.Session.get", side_effect=AssertionError("network used")), \
+                 patch("sys.stdout", new_callable=io.StringIO):
+                ret = scout.main()
+        self.assertEqual(ret, 0)
+        self.assertEqual(len(visited), len(self.FILE_ORDER))
+        self.assertEqual(visited[0], "/forums/forums/sub-726.726/")
+        self.assertEqual([v.split(".")[-1].strip("/") for v in visited][:8], self.AGREED)
 
 
 if __name__ == "__main__":

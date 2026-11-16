@@ -1,0 +1,359 @@
+"""Discord /scout bot.
+
+The guild-scoped /scout command checks the allow-list, validates the input, defers, waits its turn
+(one scout at a time), runs scout.py through scout_runner, uploads the workbook to Drive (drive_upload),
+reports the outcome and posts a sheet select menu (sheet_menu / sheet_render) for PNG previews.
+"""
+
+import asyncio
+import logging
+import os
+import sys
+from datetime import date, timedelta
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+
+import discord
+from discord import app_commands
+
+from bot_config import BotConfig, ConfigError, check_subforums_file, is_authorised, load_config
+from drive_upload import upload_to_drive
+from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, run_scout
+from sheet_menu import make_sheet_menu
+from sheet_render import SheetRenderer
+from summary import summarize
+from validation import DEFAULT_FORMAT, ScoutRequest, ValidationError, validate_request
+
+logger = logging.getLogger("scout.bot")
+
+NOT_AUTHORISED = "Not authorised."
+
+
+def handle_scout_request(
+    user_id: int,
+    config: BotConfig,
+    *,
+    player: Optional[str],
+    format: Optional[str] = None,
+    tour: Optional[str] = None,
+    since: Optional[str] = None,
+    format_filter: bool = False,
+    entries: Sequence[Dict[str, Any]] = (),
+    today: Optional[date] = None,
+) -> Tuple[bool, str, Optional[ScoutRequest]]:
+    """Allow-list first, then validation. Returns (ok, ephemeral message, request or None)."""
+    if not is_authorised(user_id, config):
+        return False, NOT_AUTHORISED, None
+    try:
+        request = validate_request(
+            player, format=format, since=since, tour=tour,
+            format_filter=format_filter, entries=entries, today=today,
+        )
+    except ValidationError as e:
+        return False, f"Invalid input: {e}", None
+    scope = "all subforums" if request.tour is None else f"{len(request.tour)} subforum(s)"
+    message = (
+        f"Skeleton only, nothing was run. Accepted: `{request.player}` [{request.format}] "
+        f"since {request.since}, {scope}, format filter {'on' if request.format_filter else 'off'}."
+    )
+    return True, message, request
+
+
+RUN_TIMEOUT = DEFAULT_TIMEOUT  # 840 s: the runner kills scout.py after this
+BACKSTOP_GRACE = 30  # extra seconds before the handler cancels a runner that itself hangs (840 + 30 < 900)
+PUBLISHABLE_PROBLEMS = frozenset({"truncated"})  # the only problem that still gets a report (with a warning)
+RATE_LIMITED_MESSAGE = "Smogon rate-limited the crawler. Try again later."
+
+
+def is_publishable(result: RunResult) -> bool:
+    """Report goes out only if the xlsx exists and the sole problem (if any) is replay-fetch truncation."""
+    return bool(result.xlsx_path) and set(result.problems) <= PUBLISHABLE_PROBLEMS
+
+
+def timeout_message(player: str, seconds: float) -> str:
+    return (f"Scout for `{player}` timed out after {int(seconds // 60)} minutes and was stopped. "
+            "Nothing was uploaded. Try again; pages already fetched are cached.")
+
+
+def failure_message(result: RunResult, player: str) -> str:
+    """User-facing text for a run that must not be published. Never includes the raw subprocess output."""
+    problems = set(result.problems)
+    if "timeout" in problems:
+        return timeout_message(player, RUN_TIMEOUT)
+    if "rate_limited" in problems:
+        return RATE_LIMITED_MESSAGE
+    if "skipped_fetch" in problems:
+        return ("Replay logs were not fetched (too many missing for the cap), so the report would be "
+                "incomplete and was not posted. Try again.")
+    return (f"Scout for `{player}` failed (job {result.job_id}, exit code {result.exit_code}). "
+            "Nothing was uploaded.")
+
+
+TOKEN_SWITCH_AFTER = timedelta(minutes=14)  # Discord interaction tokens last 15 minutes
+CHANNEL_MESSAGE_LIMIT = 2000
+_utcnow = discord.utils.utcnow  # module-level hook so tests can control the clock
+
+
+class InteractionResponder:
+    """Adapts a discord.Interaction to the small interface ScoutService needs (and tests fake).
+
+    A public defer is used, so the first message (status) edits the 'thinking' placeholder; later
+    followups can be ephemeral ('whisper') or public ('post').
+    """
+
+    def __init__(self, interaction: discord.Interaction):
+        self._interaction = interaction
+        self._no_mentions = discord.AllowedMentions.none()
+        self._channel_mentioned = False
+
+    async def _safely(self, coro: Awaitable[Any]) -> Any:
+        """Await a Discord call; returns its result, or None after logging an HTTP error."""
+        try:
+            return await coro
+        except discord.HTTPException as e:
+            logger.warning("discord call failed: %s", type(e).__name__)
+            return None
+
+    def _token_expired(self) -> bool:
+        try:
+            return _utcnow() - self._interaction.created_at >= TOKEN_SWITCH_AFTER
+        except (TypeError, AttributeError):
+            return False  # unknown age: keep using the interaction, as before
+
+    async def _channel_send(self, text: str, view: Any = None) -> Any:
+        """Late messages go to the channel, pinging only the requester (first message only)."""
+        i = self._interaction
+        if not self._channel_mentioned:
+            text = f"<@{i.user.id}> {text}"
+            self._channel_mentioned = True
+        channel = i.channel or i.client.get_partial_messageable(i.channel_id, guild_id=i.guild_id)
+        extra = {"view": view} if view is not None else {}
+        return await self._safely(channel.send(
+            text[:CHANNEL_MESSAGE_LIMIT],
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
+                                                     users=[discord.Object(id=i.user.id)]),
+            **extra,
+        ))
+
+    async def reject(self, text: str) -> None:
+        """Ephemeral answer before any defer (not authorised / invalid input)."""
+        await self._safely(self._interaction.response.send_message(
+            text, ephemeral=True, allowed_mentions=self._no_mentions))
+
+    async def defer(self) -> None:
+        await self._interaction.response.defer(thinking=True)
+
+    async def status(self, text: str) -> None:
+        if self._token_expired():
+            await self._channel_send(text)
+            return
+        await self._safely(self._interaction.edit_original_response(
+            content=text, allowed_mentions=self._no_mentions))
+
+    async def post(self, text: str) -> None:
+        if self._token_expired():
+            await self._channel_send(text)
+            return
+        await self._safely(self._interaction.followup.send(text, allowed_mentions=self._no_mentions))
+
+    async def post_view(self, text: str, view: Any) -> Any:
+        """Post a message carrying a view (the sheet menu). The view keeps the message so it can grey itself out."""
+        if self._token_expired():
+            message = await self._channel_send(text, view=view)
+        else:
+            message = await self._safely(self._interaction.followup.send(
+                text, view=view, wait=True, allowed_mentions=self._no_mentions))
+        if message is not None:
+            view.message = message
+        return message
+
+    async def whisper(self, text: str) -> None:
+        if self._token_expired():
+            logger.warning("ephemeral message dropped: interaction expired")
+            return
+        await self._safely(self._interaction.followup.send(
+            text, ephemeral=True, allowed_mentions=self._no_mentions))
+
+
+class ScoutService:
+    """One scout at a time: queue counter + Semaphore(1) + runner + reporting.
+
+    The runner, summariser, uploader and menu builder are injected so tests need no subprocess, DB or network.
+    `render_fn(xlsx_path)` returns the sheet select view to post under the report, or something falsy for none.
+    """
+
+    def __init__(
+        self,
+        config: BotConfig,
+        entries: Sequence[Dict[str, Any]],
+        *,
+        run_fn: Callable[..., Awaitable[RunResult]] = run_scout,
+        summarize_fn: Callable[[RunResult, str], str] = summarize,
+        upload_fn: Callable[[str], Awaitable[Optional[str]]] = upload_to_drive,
+        render_fn: Optional[Callable[[str], Awaitable[Any]]] = None,
+        renderer: Optional[SheetRenderer] = None,
+        db_path: str = os.path.join(SCOUT_DIR, DEFAULT_DB),
+        run_timeout: float = RUN_TIMEOUT,
+        backstop_grace: float = BACKSTOP_GRACE,
+    ):
+        self.config = config
+        self.entries = list(entries)
+        self.run_fn = run_fn
+        self.summarize_fn = summarize_fn
+        self.upload_fn = upload_fn
+        self.renderer = renderer or SheetRenderer()
+        self.render_fn = render_fn or self._build_menu
+        self.db_path = db_path
+        self.run_timeout = run_timeout
+        self.backstop_grace = backstop_grace
+        self.semaphore = asyncio.Semaphore(1)
+        self.waiting = 0  # jobs registered and not yet running
+
+    async def handle(
+        self,
+        user_id: int,
+        responder: Any,
+        *,
+        player: Optional[str],
+        format: Optional[str] = None,
+        tour: Optional[str] = None,
+        since: Optional[str] = None,
+        format_filter: bool = False,
+    ) -> None:
+        # 1. allow-list, then validation (both answered ephemerally, before any defer)
+        ok, message, request = handle_scout_request(
+            user_id, self.config, player=player, format=format, tour=tour, since=since,
+            format_filter=format_filter, entries=self.entries,
+        )
+        logger.info("scout request user_id=%s accepted=%s", user_id, ok)
+        if not ok:
+            await responder.reject(message)
+            return
+
+        # 2. acknowledge within Discord's 3-second limit
+        await responder.defer()
+
+        # 3. wait for our turn. Position 1 = first job waiting behind the running one.
+        self.waiting += 1
+        position = self.waiting if (self.semaphore.locked() or self.waiting > 1) else 0
+        try:
+            if position:
+                await responder.status(f"Queued at position {position}.")
+            await self.semaphore.acquire()
+        finally:
+            self.waiting -= 1
+
+        # 4. run, always releasing the semaphore
+        try:
+            await responder.status(f"Running scout for `{request.player}`. This can take several minutes.")
+            await self._run_and_report(request, responder)
+        finally:
+            self.semaphore.release()
+
+    async def _run_and_report(self, request: ScoutRequest, responder: Any) -> None:
+        try:
+            # The runner has its own timeout (kills scout.py, then returns a 'timeout' result); this
+            # wait_for is the backstop that cancels the runner (which also kills the process) if it hangs.
+            result = await asyncio.wait_for(
+                self.run_fn(request, timeout=self.run_timeout),
+                self.run_timeout + self.backstop_grace,
+            )
+        except asyncio.TimeoutError:
+            await responder.status(timeout_message(request.player, self.run_timeout))
+            return
+        except Exception:
+            logger.exception("scout runner crashed")
+            await responder.status(f"Scout for `{request.player}` failed unexpectedly. Nothing was uploaded.")
+            return
+
+        if not is_publishable(result):
+            logger.info("scout job %s not published: %s", result.job_id, result.problems)
+            await responder.status(failure_message(result, request.player))
+            return
+
+        try:
+            text = self.summarize_fn(result, self.db_path)
+        except ValueError:
+            logger.warning("summary failed for job %s", result.job_id)
+            await responder.status(f"Scout for `{request.player}` finished, but its report could not be summarised.")
+            await responder.whisper(
+                f"Internal error: the run's results could not be read (job {result.job_id}). "
+                "Nothing was uploaded."
+            )
+            return
+
+        await responder.status(text)
+        await self._deliver_files(result, responder)
+
+    async def _deliver_files(self, result: RunResult, responder: Any) -> None:
+        filename = os.path.basename(result.xlsx_path)
+        try:
+            link = await self.upload_fn(result.xlsx_path)  # None means "not uploaded": post the host-path fallback
+        except Exception:
+            logger.warning("upload failed for job %s", result.job_id)
+            link = None
+        if link:
+            await responder.post(f"Excel report: {link}")
+        else:
+            await responder.post(f"The Excel report was not uploaded; the file stays on the host at `output/{filename}`.")
+        try:
+            view = await self.render_fn(result.xlsx_path)
+            if view:
+                await responder.post_view("Pick sheets to view as images:", view)
+        except Exception:
+            logger.warning("sheet menu failed for job %s", result.job_id)
+
+    async def _build_menu(self, xlsx_path: str) -> Any:
+        return make_sheet_menu(xlsx_path, renderer=self.renderer,
+                               allowed_user_ids=self.config.allowed_user_ids)
+
+
+class ScoutBot(discord.Client):
+    def __init__(self, config: BotConfig, entries: Sequence[Dict[str, Any]]):
+        super().__init__(intents=discord.Intents.default())
+        self.config = config
+        self.entries = list(entries)
+        self.service = ScoutService(config, self.entries)
+        self.tree = app_commands.CommandTree(self)
+        guild = discord.Object(id=config.guild_id)
+
+        @self.tree.command(name="scout", description="Scout a player's tournament and ladder record", guild=guild)
+        @app_commands.describe(
+            player="Showdown or Smogon username",
+            format=f"Format tier (default {DEFAULT_FORMAT})",
+            tour="Comma-separated subforum IDs or names (default: all)",
+            since="Start date YYYY-MM-DD (default: last 12 months)",
+            format_filter="Only threads whose title matches the format (default: off)",
+        )
+        async def scout_command(
+            interaction: discord.Interaction,
+            player: str,
+            format: str = DEFAULT_FORMAT,
+            tour: Optional[str] = None,
+            since: Optional[str] = None,
+            format_filter: bool = False,
+        ):
+            await self.service.handle(
+                interaction.user.id, InteractionResponder(interaction),
+                player=player, format=format, tour=tour, since=since, format_filter=format_filter,
+            )
+
+    async def setup_hook(self) -> None:
+        synced = await self.tree.sync(guild=discord.Object(id=self.config.guild_id))
+        logger.info("synced %d command(s)", len(synced))  # count only: no IDs, no token
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    try:
+        config = load_config()
+        entries = check_subforums_file()
+    except ConfigError as e:
+        print(f"Startup check failed: {e}", file=sys.stderr)
+        return 1
+    bot = ScoutBot(config, entries)
+    bot.run(config.token, log_handler=None)  # we configured logging above; the token is never logged
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

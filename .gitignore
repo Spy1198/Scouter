@@ -15,3 +15,8 @@ subforums.json.bak
 subforums.json.manual-backup
 crawl_summary.json
 *_run*.json
+
+# Discord bot: clean-run markers and secrets (token, allow-list)
+scout_*.done
+.env
+bot.env

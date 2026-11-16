@@ -12,8 +12,8 @@
     for (let i = 0; i < B; i++) {
       const hex = Array.from(new Uint8Array(hs[i], 0, bytes), b => b.toString(16).padStart(2, "0")).join("");
       if (!hex.startsWith(prefix)) continue;
-      document.cookie = "xf_smogon_gate=" + (n + i) + "; Max-Age=604800; Path=/; SameSite=Lax; Secure";
-      if (document.cookie.indexOf("xf_smogon_gate=") !== -1) location.reload();
+      document.cookie = "forum_gate=" + (n + i) + "; Max-Age=604800; Path=/; Secure";
+      if (document.cookie.indexOf("forum_gate=") !== -1) location.reload();
       else m.textContent = "Cookies are required to view this page.";
       return;
     }

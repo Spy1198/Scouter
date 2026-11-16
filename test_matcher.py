@@ -2434,5 +2434,180 @@ class TestPairingAliasLabelling(unittest.TestCase):
         self.assertNotEqual(m["link_type"], "pairing_alias")
 
 
+class TestOrderIndependentReclassification(unittest.TestCase):
+    """Games rejected only for name mismatch are re-checked after alts learned later in the same pass."""
+
+    NAME_REASON = "Neither player matches target player or known alts"
+
+    def setUp(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+        self.db = ScoutingDB(TEST_DB_PATH)
+
+    def tearDown(self):
+        if os.path.exists(TEST_DB_PATH):
+            os.remove(TEST_DB_PATH)
+
+    @staticmethod
+    def _link(rid):
+        return f"https://replay.pokemonshowdown.com/{rid}"
+
+    def _early_post(self):
+        # Target's own "ggwp" post: no pairing text, so the alt cannot be resolved from it alone.
+        return {
+            "post_id": "post-w2",
+            "thread_id": "t-w2",
+            "author": "yeti",
+            "content": "ggwp " + self._link("gen9ou-7001"),
+            "replay_links": [self._link("gen9ou-7001")],
+            "round_label": "Week 2",
+        }
+
+    def _teaching_post(self):
+        # Pairing text names the opponent, which teaches that "Hark The One" is the target's alt.
+        return {
+            "post_id": "post-ssi",
+            "thread_id": "t-ssi",
+            "author": "yeti",
+            "content": "yeti vs Fz\n" + self._link("gen9ou-7002"),
+            "replay_links": [self._link("gen9ou-7002")],
+            "round_label": "Round 1",
+        }
+
+    def _replays(self):
+        return {
+            "gen9ou-7001": _make_parsed_replay("gen9ou-7001", p1="Hark The One", p2="mudufomilumar", winner="Hark The One"),
+            "gen9ou-7002": _make_parsed_replay("gen9ou-7002", p1="Hark The One", p2="Fz", winner="Fz"),
+        }
+
+    def test_alt_learned_later_confirms_earlier_unconfirmed(self):
+        classifier = MatchClassifier(target_player="yeti", db=self.db)
+        classifier.process_forum_posts([self._early_post(), self._teaching_post()], log_provider=self._replays())
+
+        confirmed = {m["replay_id"]: m for m in classifier.get_confirmed_matches()}
+        self.assertEqual(set(confirmed), {"gen9ou-7001", "gen9ou-7002"})
+        self.assertEqual(classifier.get_unconfirmed_matches(), [])
+        early = confirmed["gen9ou-7001"]
+        self.assertEqual(early["player"], "Hark The One")
+        self.assertEqual(early["opponent"], "mudufomilumar")
+        self.assertEqual(early["result"], "WIN")
+        self.assertEqual(early["round_label"], "Week 2")
+        self.assertEqual(early["post_id"], "post-w2")
+        self.assertEqual(early["source"], "forum")
+        self.assertEqual(confirmed["gen9ou-7002"]["result"], "LOSS")
+
+    def test_result_independent_of_post_order(self):
+        results = []
+        for order in (("early", "teach"), ("teach", "early")):
+            if os.path.exists(TEST_DB_PATH):
+                os.remove(TEST_DB_PATH)
+            db = ScoutingDB(TEST_DB_PATH)
+            posts = [self._early_post() if k == "early" else self._teaching_post() for k in order]
+            classifier = MatchClassifier(target_player="yeti", db=db)
+            classifier.process_forum_posts(posts, log_provider=self._replays())
+            results.append((
+                {m["replay_id"]: m["result"] for m in classifier.get_confirmed_matches()},
+                classifier.get_unconfirmed_matches(),
+            ))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(set(results[0][0]), {"gen9ou-7001", "gen9ou-7002"})
+        self.assertEqual(results[0][1], [])
+
+    def test_unrelated_replays_stay_unconfirmed_negative_control(self):
+        # Thread 3786613 shape: replay dump by a third party, no round label, games between unrelated players.
+        dump_ids = ["gen9ou-7101", "gen9ou-7102", "gen9ou-7103"]
+        dump_post = {
+            "post_id": "post-dump",
+            "thread_id": "3786613",
+            "author": "Pearlita",
+            "content": " ".join(self._link(r) for r in dump_ids),
+            "replay_links": [self._link(r) for r in dump_ids],
+            "round_label": None,
+        }
+        replays = self._replays()
+        replays["gen9ou-7101"] = _make_parsed_replay("gen9ou-7101", p1="Charlie", p2="Dave", winner="Charlie")
+        replays["gen9ou-7102"] = _make_parsed_replay("gen9ou-7102", p1="EuleME", p2="Qusig", winner="Qusig")
+        replays["gen9ou-7103"] = _make_parsed_replay("gen9ou-7103", p1="Kern u_u", p2="linamope", winner="linamope")
+
+        classifier = MatchClassifier(target_player="yeti", db=self.db)
+        classifier.process_forum_posts(
+            [dump_post, self._early_post(), self._teaching_post()], log_provider=replays
+        )
+
+        self.assertEqual({m["replay_id"] for m in classifier.get_confirmed_matches()}, {"gen9ou-7001", "gen9ou-7002"})
+        unconf = {m["replay_id"]: m for m in classifier.get_unconfirmed_matches()}
+        self.assertEqual(set(unconf), set(dump_ids))
+        for m in unconf.values():
+            self.assertEqual(m["why_not_counted"], self.NAME_REASON)
+        self.assertEqual({a.lower() for a in self.db.get_player_alts("yeti")} - {"yeti"}, {"hark the one"})
+
+    def test_second_pass_does_not_learn_alts(self):
+        classifier = MatchClassifier(target_player="yeti", db=self.db)
+        post = {
+            "post_id": "post-solo",
+            "thread_id": "t-solo",
+            "author": "yeti",
+            "content": "look at this " + self._link("gen9ou-7201"),
+            "replay_links": [self._link("gen9ou-7201")],
+            "round_label": "Round 1",
+        }
+        replays = {"gen9ou-7201": _make_parsed_replay("gen9ou-7201", p1="Charlie", p2="Dave", winner="Charlie")}
+        before = dict(classifier.get_scouted_alts())
+        classifier.process_forum_posts([post], log_provider=replays)
+
+        self.assertEqual(classifier.get_scouted_alts(), before)
+        self.assertEqual(classifier.get_confirmed_matches(), [])
+        unconf = classifier.get_unconfirmed_matches()
+        self.assertEqual([m["replay_id"] for m in unconf], ["gen9ou-7201"])
+        self.assertEqual(unconf[0]["why_not_counted"], self.NAME_REASON)
+
+    def test_search_unconfirmed_reclassified_after_forum_alt(self):
+        classifier = MatchClassifier(target_player="yeti", db=self.db)
+        search_item = {"id": "gen9ou-7301", "url": self._link("gen9ou-7301")}
+        replays = {
+            "gen9ou-7301": _make_parsed_replay("gen9ou-7301", p1="Hark The One", p2="Zed", winner="Zed"),
+            "gen9ou-7002": self._replays()["gen9ou-7002"],
+        }
+        classifier.process_search_replays([search_item], log_provider=replays)
+        self.assertEqual([m["replay_id"] for m in classifier.get_unconfirmed_matches()], ["gen9ou-7301"])
+
+        classifier.process_forum_posts([self._teaching_post()], log_provider=replays)
+
+        confirmed = {m["replay_id"]: m for m in classifier.get_confirmed_matches()}
+        self.assertEqual(set(confirmed), {"gen9ou-7301", "gen9ou-7002"})
+        self.assertEqual(confirmed["gen9ou-7301"]["source"], "search")
+        self.assertEqual(confirmed["gen9ou-7301"]["result"], "LOSS")
+        self.assertEqual(classifier.get_unconfirmed_matches(), [])
+
+    def test_missing_log_unconfirmed_not_retried(self):
+        classifier = MatchClassifier(target_player="yeti", db=self.db)
+        post = {
+            "post_id": "post-nolog",
+            "thread_id": "t-nolog",
+            "author": "yeti",
+            "content": "gg " + self._link("gen9ou-7401"),
+            "replay_links": [self._link("gen9ou-7401")],
+            "round_label": "Round 1",
+        }
+        classifier.process_forum_posts([post, self._teaching_post()], log_provider=self._replays())
+
+        unconf = {m["replay_id"]: m for m in classifier.get_unconfirmed_matches()}
+        self.assertEqual(set(unconf), {"gen9ou-7401"})
+        self.assertEqual(unconf["gen9ou-7401"]["why_not_counted"], "Replay log missing or empty")
+        self.assertEqual({m["replay_id"] for m in classifier.get_confirmed_matches()}, {"gen9ou-7002"})
+
+    def test_reclassify_is_idempotent(self):
+        classifier = MatchClassifier(target_player="yeti", db=self.db)
+        classifier.process_forum_posts([self._early_post(), self._teaching_post()], log_provider=self._replays())
+        confirmed_before = classifier.get_confirmed_matches()
+        unconfirmed_before = classifier.get_unconfirmed_matches()
+
+        classifier._reclassify_name_unmatched()
+        classifier._reclassify_name_unmatched()
+
+        self.assertEqual(classifier.get_confirmed_matches(), confirmed_before)
+        self.assertEqual(classifier.get_unconfirmed_matches(), unconfirmed_before)
+
+
 if __name__ == "__main__":
     unittest.main()

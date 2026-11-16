@@ -1,0 +1,119 @@
+"""Configuration for the Discord /scout bot.
+
+Values come from environment variables, falling back to a bot.env file next to this module.
+The token is never printed, logged, or included in error messages.
+"""
+
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional
+
+from config import SUBFORUMS_CONFIG_FILE
+
+DEFAULT_ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.env")
+EXPECTED_SUBFORUM_COUNT = 60
+
+ENV_TOKEN = "SCOUT_BOT_TOKEN"
+ENV_GUILD_ID = "SCOUT_GUILD_ID"
+ENV_ALLOWED_USER_IDS = "SCOUT_ALLOWED_USER_IDS"  # comma- or space-separated Discord user IDs
+_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS)
+
+
+class ConfigError(Exception):
+    """Startup configuration is missing or invalid. Messages never contain secret values."""
+
+
+@dataclass(frozen=True)
+class BotConfig:
+    token: str = field(repr=False)  # keeps the token out of repr()/str()/logs
+    guild_id: int
+    allowed_user_ids: FrozenSet[int]
+
+
+def load_env_file(path: str) -> Dict[str, str]:
+    """Parse KEY=VALUE lines ('#' comments, optional 'export ', optional quotes). Missing file gives {}."""
+    values: Dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return values
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def _parse_int(name: str, text: str) -> int:
+    if not re.fullmatch(r"[0-9]+", text.strip()):
+        raise ConfigError(f"{name} must be a whole number.")
+    return int(text.strip())
+
+
+def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str, str]] = None) -> BotConfig:
+    """Environment variables override bot.env. The allow-list is required (fails closed when empty)."""
+    environ = os.environ if environ is None else environ
+    merged = load_env_file(env_path)
+    for name in _ENV_NAMES:
+        if environ.get(name, "").strip():
+            merged[name] = environ[name]
+
+    token = merged.get(ENV_TOKEN, "").strip()
+    if not token:
+        raise ConfigError(f"{ENV_TOKEN} is not set (environment or bot.env).")
+
+    guild_text = merged.get(ENV_GUILD_ID, "").strip()
+    if not guild_text:
+        raise ConfigError(f"{ENV_GUILD_ID} is not set (environment or bot.env).")
+    guild_id = _parse_int(ENV_GUILD_ID, guild_text)
+
+    allowed_text = merged.get(ENV_ALLOWED_USER_IDS, "")
+    parts = [p for p in re.split(r"[,\s]+", allowed_text) if p]
+    if not parts:
+        raise ConfigError(f"{ENV_ALLOWED_USER_IDS} is not set or empty (environment or bot.env).")
+    allowed = frozenset(_parse_int(ENV_ALLOWED_USER_IDS, p) for p in parts)
+
+    return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed)
+
+
+def is_authorised(user_id: int, config: BotConfig) -> bool:
+    return user_id in config.allowed_user_ids
+
+
+def check_subforums_file(
+    path: str = SUBFORUMS_CONFIG_FILE,
+    expected: int = EXPECTED_SUBFORUM_COUNT,
+) -> List[Dict[str, Any]]:
+    """Startup check: subforums.json must exist and hold exactly `expected` entries. Returns the entries.
+
+    The bot passes `--subforums all`, which reads this file (scout.py, pipeline.get_candidate_subforums),
+    so a missing or short file would silently change which forums are crawled.
+    """
+    if not os.path.isfile(path):
+        raise ConfigError(f"{os.path.basename(path)} is missing; the bot needs it for '--subforums all'.")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"{os.path.basename(path)} could not be read: {type(e).__name__}.") from None
+    raw = data.get("subforums") if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        raise ConfigError(f"{os.path.basename(path)} has no 'subforums' list.")
+    entries = [e for e in raw if isinstance(e, dict) and e.get("id") not in (None, "")]
+    if len(entries) != expected:
+        raise ConfigError(
+            f"{os.path.basename(path)} has {len(entries)} usable entries; expected {expected}."
+        )
+    return entries

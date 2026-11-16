@@ -422,6 +422,9 @@ class UnconfirmedMatchRecord:
         return asdict(self)
 
 
+NAME_MISMATCH_REASON = "Neither player matches target player or known alts"
+
+
 class MatchClassifier:
     """Classifies replays for a target player into confirmed tournament/scouted matches
     vs unconfirmed matches with explanatory reasons, resolving player alts and forum identities.
@@ -464,6 +467,9 @@ class MatchClassifier:
         # Results keyed by canonical replay_id
         self.confirmed_matches: dict[str, MatchRecord] = {}
         self.unconfirmed_matches: dict[str, UnconfirmedMatchRecord] = {}
+        # rid -> (replay_data, forum_context) for games rejected only on name matching,
+        # kept so they can be re-checked once alts learned later in the pass are known
+        self._name_unmatched: dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
 
         # Load alts from DB if available
         if self.db:
@@ -745,7 +751,7 @@ class MatchClassifier:
                 post_id=forum_context.get("post_id"),
                 post_url=forum_context.get("post_url"),
                 source=source,
-                why_not_counted="Neither player matches target player or known alts",
+                why_not_counted=NAME_MISMATCH_REASON,
                 date=record_date,
                 forum_text=extract_forum_snippet(
                     forum_context.get("post_content"),
@@ -998,6 +1004,32 @@ class MatchClassifier:
                 else:
                     if record is not None and rid not in self.confirmed_matches and rid not in self.unconfirmed_matches:
                         self.unconfirmed_matches[rid] = record
+                        if record.why_not_counted == NAME_MISMATCH_REASON:
+                            self._name_unmatched[rid] = (replay_data, forum_ctx)
+
+        self._reclassify_name_unmatched()
+
+    def _reclassify_name_unmatched(self) -> None:
+        """Second pass: re-check games rejected only for name mismatch once all alts learned so far are known.
+
+        Direct matches only (a logged player is now a target/alt). This never calls the contextual alt
+        resolution, so it cannot learn new alts and the result does not depend on post order.
+        """
+        for rid in list(self._name_unmatched):
+            rec = self.unconfirmed_matches.get(rid)
+            if rec is None or rid in self.confirmed_matches:
+                self.unconfirmed_matches.pop(rid, None)
+                self._name_unmatched.pop(rid, None)
+                continue
+            if not any(self.is_target_player(p) for p in (rec.players or [])):
+                continue
+            replay_data, ctx = self._name_unmatched.pop(rid)
+            is_conf, record = self.classify_replay(replay_data, forum_context=ctx)
+            if is_conf:
+                del self.unconfirmed_matches[rid]
+                self.confirmed_matches[rid] = record
+            elif record is not None:
+                self.unconfirmed_matches[rid] = record
 
     def process_search_replays(
         self,
@@ -1028,7 +1060,8 @@ class MatchClassifier:
                 replay_data.setdefault("id", rid)
                 replay_data.setdefault("url", item.get("url"))
 
-            is_conf, record = self.classify_replay(replay_data, forum_context={"source": "search"})
+            search_ctx = {"source": "search"}
+            is_conf, record = self.classify_replay(replay_data, forum_context=search_ctx)
             if is_conf:
                 if rid in self.confirmed_matches:
                     self.confirmed_matches[rid].source = "both"
@@ -1037,6 +1070,10 @@ class MatchClassifier:
             else:
                 if record is not None and rid not in self.confirmed_matches and rid not in self.unconfirmed_matches:
                     self.unconfirmed_matches[rid] = record
+                    if record.why_not_counted == NAME_MISMATCH_REASON:
+                        self._name_unmatched[rid] = (replay_data, search_ctx)
+
+        self._reclassify_name_unmatched()
 
     def label_pairing_matches(
         self,

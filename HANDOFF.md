@@ -135,13 +135,13 @@ Answer `n` at every interactive prompt. Note that a cached rerun makes exactly *
 
 ## 15 Nov 2026: Discord bot design and next steps
 
-- Status: the Discord /scout bot design is finished and committed as DISCORD_BOT_DESIGN.md (revised 5, commit 5c06222, not pushed). No bot code exists yet. This section supersedes the 'Discord bot and team picker (design only)' bullet above.
+- Status: the Discord /scout bot design is finished and committed as DISCORD_BOT_DESIGN.md (revised 5, commit 5c06222, not pushed). The bot has since been built (see the 16 Nov section at the end). This section supersedes the 'Discord bot and team picker (design only)' bullet above.
 - Decisions: the bot runs scout.py as a subprocess (list form, cwd = Scouter dir, stdin=DEVNULL, stdout and stderr captured) with --crawl-approved --no-format-filter --since --max-requests 400|50 --max-replay-fetches 200|25 --yes --excel --output /tmp/scout_<jobid>.json --db <per-player db>. --yes is essential: without it a non-TTY run skips ALL replay-log fetches (pipeline.py:531-533); with it and missing <= cap there is no prompt (pipeline.py:522-523).
 - Decisions: /scout slash command (player, format=gen9ou, tour, since=2026-01-01, format_filter off); defer() plus a background task with wait_for 840 s; Semaphore(1); per-player DB ./scout_<player_lower>.db with a marker file ./scout_<player_lower>.done written only after a clean run (exit 0, xlsx path in stdout, no 'skipping replay log fetch', no 'Aborting crawl'); xlsx to PDF (LibreOffice) to PNG (pdftoppm -r 150, Pillow cap 1600 px); a dropdown with the 9 sheets; summary text with the page-sampling caveat.
 - Open decisions: shared vs per-player DB; the --subforums list (the 28 IDs of the SorRel run vs all 60); Discord upload limit (design target 10 MiB, the SorRel xlsx is 16 MB, actual limit unverified); sprite deduplication (the 16 MB xlsx has 2461 xl/media entries but only 85 unique by CRC; the about 0.6 MB figure is inference); the --since default of 2026-01-01.
-- Unverified (marked in the design): the exit code of a rate-limited run (RateLimitError is raised at crawler.py:664 and re-raised at 698; no except RateLimitError was found in scout.py or pipeline.py); that the 'skipping replay log fetch' warning goes to stderr (only Python's basicConfig default, scout.py:320); that LibreOffice and pdftoppm are installed; sprite rendering in LibreOffice.
+- Unverified (marked in the design): the exit code of a rate-limited run (RateLimitError is raised at crawler.py:664 and re-raised at 698; no except RateLimitError was found in scout.py or pipeline.py); that the 'skipping replay log fetch' warning goes to stderr (only Python's basicConfig default, scout.py:320); that LibreOffice and pdftoppm are installed; sprite rendering in LibreOffice. (Resolved since: the rate-limited exit code is 1, the tools are installed, sprites render; see the 16 Nov section. The warning stream stays an inference, and the bot reads stdout and stderr combined anyway.)
 - Related, from the late 14 Nov section: a flag to force a re-check of stored threads and a fetch-all-pages option are not built; the bot may need them.
-- Order of work: build the bot first (estimate 11-12 h, not started). The team picker is designed and built only AFTER the bot is done and can give out scouts. The picker has no spec yet. No code has been written for either.
+- Order of work: build the bot first (estimate 11-12 h; done, see the 16 Nov section at the end). The team picker is designed and built only AFTER the bot is done and can give out scouts. The picker has no spec yet. No code has been written for either.
 
 ## 15 Nov 2026 (follow-up): Design decisions settled & Step 0 tools check
 
@@ -156,3 +156,34 @@ All six open design decisions from the earlier 15 Nov section are now settled an
 ### Step 0 Host Tools Status
 - Installed (`/usr/bin`): `libreoffice`, `soffice`, `pdftoppm`.
 - Installed and verified (`rclone v1.76.0`): `gdrive:` remote configured (`scope = drive`), `rclone copy` + `rclone link` to `gdrive:Scouter/` verified (`stdout.strip()` yields the open `https://drive.google.com/open?id=...` link; stderr has a shared-client_id deprecation notice to ignore).
+
+## 16 Nov 2026: Discord bot built, settled decisions and live results
+
+The bot is built (bot.py, bot_config.py, scout_runner.py, drive_upload.py, sheet_menu.py, sheet_render.py, summary.py, validation.py, plus their tests). These files are still uncommitted. 617 tests, no existing assertions edited. Nothing was pushed.
+
+### Settled decisions
+- **--truncate-to-cap** (scout.py): a new flag, off by default. When the missing replay logs exceed --max-replay-fetches, it fetches up to the cap instead of skipping all fetches. The bot passes it on both tiers (400/200 cold, 50/25 cached) via scout_runner.build_argv.
+- **--subforums ID-first fix** (scout.py): a numeric value is now matched as an exact subforum ID first and only then as a 1-based list position. Before, "34" and "49" were read as list positions, so IDs 34 and 49 selected the wrong subforums. Both now select by ID.
+- **subforums.json is not committed** (it carries the 6 hand-added IDs). The bot passes `--subforums all`, which reads that file, so it checks at startup (check_subforums_file in bot_config.py) that the file holds exactly 60 entries (EXPECTED_SUBFORUM_COUNT = 60) and raises ConfigError otherwise. This replaces the 15 Nov plan to embed the 60 IDs in the bot config. A clean checkout needs the file copied in by hand.
+- **Gitignored:** bot.env (token, allow-list) and scout_*.done (clean-run markers). Both are in .gitignore.
+- **Late-post fallback:** Discord interaction tokens last 15 minutes. After 14 minutes (TOKEN_SWITCH_AFTER) the bot sends its remaining messages with channel.send instead of the interaction followup. It pings only the requester, on the first message only. Ephemeral messages are dropped once the token has expired.
+- **Unconfirmed sheet:** the PNG render is capped at 2 pages (SHEET_PAGE_CAPS in sheet_render.py).
+
+### Live results
+- Cold run: about 9 minutes, clean.
+- Cached run: about 2 minutes, clean.
+- Google Drive upload and the share link work. The sheet dropdown menu works. Sprites render in the PNGs.
+
+### Untested
+- Classification of a request-capped run (a run that hits --max-requests).
+- Several users queued at once (Semaphore(1) and the queue-position message under load).
+- A real 14-minute timeout (kill of the subprocess, semaphore release, channel.send fallback in a live run).
+- Wide Usage Stats sheets (legibility at 150 and 200 DPI).
+- Discord invite scopes (which scopes and permissions the bot needs when invited to a new server).
+
+### Known harmless warning
+- "could not disable expired sheet menu: HTTPException" is logged by SheetSelectView.on_timeout (sheet_menu.py) when editing the message to grey out the menu fails with an HTTPException. The reason it fails was not investigated. It has no effect on results.
+
+### Still open
+- Team picker: no spec, build only now that the bot can give out scouts.
+- Commit the bot files (on approval; never push).

@@ -20,6 +20,9 @@ MAX_RETRIES = 3
 # Stop crawling on repeated 403 or 429 responses
 MAX_CONSECUTIVE_RATE_LIMITS = 3
 
+# Abort the crawl after this many consecutive proof-of-work challenges that could not be cleared
+MAX_CONSECUTIVE_POW_FAILURES = 3
+
 # Default SQLite database path
 DEFAULT_DB_PATH = "scout.db"
 
@@ -35,6 +38,10 @@ DEFAULT_TOURNAMENT_SUBFORUMS = [
     "/forums/forums/smogon-champions-league.453/",
     "/forums/forums/circuit-tournaments.351/",
 ]
+
+# Subforums where scouted OU games were found (scout.db / scout_sorrel.db, 16 Nov). `--subforums all`
+# crawls these first, in this order, so the --max-requests cap is not spent on zero-yield subforums.
+YIELD_FIRST_SUBFORUM_IDS = ["726", "739", "841", "864", "475", "959", "698", "474"]
 
 # Path to subforums config file
 SUBFORUMS_CONFIG_FILE = os.path.join(os.path.dirname(__file__), "subforums.json")

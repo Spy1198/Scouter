@@ -26,6 +26,7 @@ from db import ScoutingDB
 from pipeline import (
     get_candidate_subforums,
     estimate_pipeline_requests,
+    order_yield_first,
     run_pipeline,
 )
 from crawler import SmogonCrawler, parse_since_timestamp, discover_subforums
@@ -70,7 +71,8 @@ def parse_args():
     parser.add_argument(
         "--subforums",
         type=str,
-        help="Comma-separated candidate subforum numbers/IDs/URLs to crawl, or 'all'",
+        help="Comma-separated candidate subforum numbers/IDs/URLs to crawl, or 'all' "
+             "(all = yield-first order, see config.YIELD_FIRST_SUBFORUM_IDS)",
     )
     parser.add_argument(
         "--list-subforums",
@@ -160,6 +162,13 @@ def parse_args():
         help="Maximum number of live replay-log fetches per run (default: 25)",
     )
     parser.add_argument(
+        "--truncate-to-cap",
+        action="store_true",
+        default=False,
+        help="With --yes: if more replay logs are missing than --max-replay-fetches, fetch only the first "
+             "--max-replay-fetches instead of prompting or skipping all (default: off)",
+    )
+    parser.add_argument(
         "-y", "--yes",
         action="store_true",
         help="Skip confirmation prompts (auto-approve replay log fetching)",
@@ -232,6 +241,10 @@ def print_summary(results):
             details += f", +{len(truncated) - 5} more"
         print(f"Truncated Threads:  {details}")
         print("  Note: already-stored threads are re-crawled only after a new post; raising --max-thread-pages alone will not re-fetch them.")
+    rft = results.get("replay_fetch_truncated")
+    if rft:
+        print(f"Replay Fetches:     truncated to cap ({rft.get('cap')} of {rft.get('missing')} missing; "
+              f"{rft.get('unfetched')} left unfetched)")
     print("=" * 70 + "\n")
 
 
@@ -392,7 +405,7 @@ def main():
                     file=sys.stderr,
                 )
                 return 1
-            selected_subforum_urls = [c["url"] for c in candidates]
+            selected_subforum_urls = [c["url"] for c in order_yield_first(candidates)]
         else:
             for s in raw_selections:
                 matched = False
@@ -404,12 +417,19 @@ def main():
                         effective = effective[len(prefix):]
                         break
 
-                # Try index matching (1-based)
+                # Digits: match an exact ID first, then fall back to 1-based index
                 if effective.isdigit():
-                    idx = int(effective)
-                    if 1 <= idx <= len(candidates):
-                        selected_subforum_urls.append(candidates[idx - 1]["url"])
-                        matched = True
+                    for c in candidates:
+                        if effective == c["id"]:
+                            if c["url"] not in selected_subforum_urls:
+                                selected_subforum_urls.append(c["url"])
+                            matched = True
+                            break
+                    if not matched:
+                        idx = int(effective)
+                        if 1 <= idx <= len(candidates):
+                            selected_subforum_urls.append(candidates[idx - 1]["url"])
+                            matched = True
                 if not matched:
                     for c in candidates:
                         if effective == c["id"] or effective in c["url"] or effective.lower() in c["name"].lower():
@@ -590,6 +610,7 @@ def main():
         user_alts=user_alts_param,
         auto_alts=args.auto_alts,
         max_thread_pages=args.max_thread_pages,
+        truncate_to_cap=args.truncate_to_cap,
     )
 
     # Print summary at the end

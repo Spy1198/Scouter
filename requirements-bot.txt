@@ -1,0 +1,3 @@
+# Extra packages for the Discord /scout bot (install into .venv)
+# Installed and checked 2026-11-16: discord.py 2.7.1
+discord.py[speed]==2.7.1
