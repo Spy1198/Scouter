@@ -25,7 +25,8 @@ ALTS = [
 class TestBotAltSummary(unittest.TestCase):
     def test_with_alts(self):
         text = build_summary(run_with(bot_alts=ALTS))
-        self.assertIn("Auto-found alts (Showdown-verified)", text)
+        self.assertIn("Auto-found alts: Old Name", text)
+        self.assertNotIn("Showdown-verified", text)
         self.assertIn('Old Name (title "formerly")', text)
         self.assertIn("Pair Alt (forum pairing ×3)", text)
         self.assertNotIn("cut short", text)

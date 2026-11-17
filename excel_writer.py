@@ -12,7 +12,9 @@ from typing import Any
 
 import openpyxl
 from openpyxl.drawing.image import Image as OpenpyxlImage
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+from openpyxl.drawing.xdr import XDRPositiveSize2D
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from sprites import get_sprite_path
@@ -43,10 +45,20 @@ LEFT_WRAP_ALIGN = Alignment(horizontal="left", vertical="center", wrap_text=True
 # Label shown in the Tournament column when a game has no forum thread / round label
 NO_FORUM_LABEL = "Ladder"
 
-# Sprite cells: 40 px square image, row tall enough to hold it, column just wider than it
-SPRITE_PX = 40
-SPRITE_ROW_HEIGHT = 32.0  # points (~43 px)
-SPRITE_COL_WIDTH = 6.0  # characters (~47 px)
+# Sprite cells: square image, row tall enough to hold it, column just wider than it.
+# Every sheet with sprites (Replay Summary, Teams Used, both Teams Details, both Usage Stats) shares these.
+SPRITE_PX = 60
+SPRITE_ROW_HEIGHT = 48.0  # points (64 px)
+SPRITE_COL_WIDTH = 8.6  # characters (~65 px)
+
+# Uniform row heights (points) and cell borders for every sheet
+HEADER_HEIGHT = 28.0
+BODY_HEIGHT = 22.0
+LINE_HEIGHT = 15.0  # one wrapped line of Calibri 11
+MAX_TEXT_ROW_HEIGHT = 120.0
+_BORDER_SIDE = Side(style="thin", color="FFBFC5CC")
+CELL_BORDER = Border(left=_BORDER_SIDE, right=_BORDER_SIDE, top=_BORDER_SIDE, bottom=_BORDER_SIDE)
+SPACER_WIDTH = 3.0  # empty separator columns between tables
 
 # Hyperlink and body styling
 HYPERLINK_FONT = Font(name="Calibri", size=11, color="FF0563C1", underline="single")
@@ -177,8 +189,25 @@ def sort_matches_newest_first(matches: list[dict]) -> list[dict]:
     return sorted(matches, key=sort_key, reverse=True)
 
 
+def _centered_anchor(ws, cell_coord: str):
+    """OneCellAnchor that centres a SPRITE_PX image in the cell, or the plain coordinate if sizes are unknown."""
+    cell = ws[cell_coord]
+    col_dim = ws.column_dimensions.get(get_column_letter(cell.column))
+    row_dim = ws.row_dimensions.get(cell.row)
+    col_w = getattr(col_dim, "width", None)
+    row_h = getattr(row_dim, "height", None)
+    if not col_w or not row_h:
+        return cell_coord
+    col_px = col_w * 7 + 5
+    row_px = row_h * 96 / 72
+    off_x = max(0, int((col_px - SPRITE_PX) / 2)) * 9525
+    off_y = max(0, int((row_px - SPRITE_PX) / 2)) * 9525
+    marker = AnchorMarker(col=cell.column - 1, colOff=off_x, row=cell.row - 1, rowOff=off_y)
+    return OneCellAnchor(_from=marker, ext=XDRPositiveSize2D(SPRITE_PX * 9525, SPRITE_PX * 9525))
+
+
 def embed_sprite(ws, species: str, cell_coord: str) -> None:
-    """Attempts to download/fetch sprite and embed it into the worksheet cell."""
+    """Attempts to download/fetch sprite and embed it (centred) into the worksheet cell."""
     if not species:
         return
     try:
@@ -187,19 +216,39 @@ def embed_sprite(ws, species: str, cell_coord: str) -> None:
             img = OpenpyxlImage(path)
             img.width = SPRITE_PX
             img.height = SPRITE_PX
-            ws.add_image(img, cell_coord)
+            ws.add_image(img, _centered_anchor(ws, cell_coord))
     except Exception as exc:
         logger.warning("Failed to embed sprite for species %r at %s: %s", species, cell_coord, exc)
 
 
 def style_header_row(ws, row_idx: int, col_start: int, col_end: int) -> None:
     """Applies dark fill and bold white text across header cells."""
-    ws.row_dimensions[row_idx].height = 25
+    ws.row_dimensions[row_idx].height = HEADER_HEIGHT
     for c in range(col_start, col_end + 1):
         cell = ws.cell(row=row_idx, column=c)
         cell.fill = HEADER_FILL
         cell.font = HEADER_FONT
         cell.alignment = HEADER_ALIGN
+
+
+def wrapped_row_height(texts_and_widths) -> float:
+    """Row height (points) that fits the longest wrapped text; texts_and_widths = [(text, column width), ...]."""
+    lines = 1
+    for text, width in texts_and_widths:
+        if not text:
+            continue
+        per_line = max(1, int(width * 0.78))
+        n = sum(max(1, -(-len(part) // per_line)) for part in str(text).split("\n"))
+        lines = max(lines, n)
+    return min(MAX_TEXT_ROW_HEIGHT, max(BODY_HEIGHT, lines * LINE_HEIGHT + 7))
+
+
+def apply_borders(ws) -> None:
+    """Thin border on every cell that has content or styling (blank spacer columns stay unbordered)."""
+    for row in ws.iter_rows():
+        for cell in row:
+            if cell.value is not None or cell.has_style:
+                cell.border = CELL_BORDER
 
 
 def build_player_resume(ws, results: dict) -> None:
@@ -280,11 +329,13 @@ def build_player_resume(ws, results: dict) -> None:
         showdown_only,
     ]
 
-    ws.row_dimensions[2].height = 20
     for col_idx, val in enumerate(row_data, start=1):
         cell = ws.cell(row=2, column=col_idx, value=val)
         cell.font = REGULAR_FONT
-        cell.alignment = CENTER_ALIGN if col_idx in (2, 5, 6, 7, 8, 9, 10) else LEFT_ALIGN
+        if col_idx in (2, 5, 6, 7, 8, 9, 10):
+            cell.alignment = CENTER_ALIGN
+        else:
+            cell.alignment = LEFT_WRAP_ALIGN
 
     col_widths = {
         "A": 18,
@@ -300,6 +351,8 @@ def build_player_resume(ws, results: dict) -> None:
     }
     for col_letter, width in col_widths.items():
         ws.column_dimensions[col_letter].width = width
+    ws.row_dimensions[2].height = wrapped_row_height(
+        [(target_player, col_widths["A"]), (alts_str, col_widths["C"]), (sd_names_str, col_widths["D"])])
 
 
 def build_replay_summary(ws, results: dict) -> None:
@@ -328,11 +381,11 @@ def build_replay_summary(ws, results: dict) -> None:
         ws.column_dimensions[get_column_letter(c)].width = SPRITE_COL_WIDTH
 
     fixed_widths = {
-        1: 14.0,
-        2: 42.0,
-        9: 18.0,
+        1: 13.0,
+        2: 30.0,
+        9: 16.0,
         10: 5.0,
-        11: 18.0,
+        11: 16.0,
         18: 8.0,
         19: 60.0,
         20: 16.0,
@@ -422,12 +475,15 @@ def build_replay_links(ws, results: dict) -> None:
     """Sheet 3: Replay Links."""
     ws.cell(row=1, column=1, value="Replay")
     style_header_row(ws, 1, 1, 1)
-    ws.column_dimensions["A"].width = 55.0
+    ws.column_dimensions["A"].width = 80.0
 
     confirmed = sort_matches_newest_first(results.get("confirmed") or [])
     for idx, m in enumerate(confirmed, start=2):
         url = get_replay_url(m)
         c = ws.cell(row=idx, column=1, value=url)
+        ws.row_dimensions[idx].height = BODY_HEIGHT
+        c.font = REGULAR_FONT
+        c.alignment = LEFT_ALIGN
         if url:
             c.hyperlink = url
             c.font = HYPERLINK_FONT
@@ -448,23 +504,22 @@ def build_unconfirmed(ws, results: dict) -> None:
     style_header_row(ws, 1, 1, len(headers))
 
     col_widths = {
-        "A": 25.0,
+        "A": 26.0,
         "B": 22.0,
         "C": 12.0,
-        "D": 25.0,
+        "D": 24.0,
         "E": 60.0,
-        "F": 35.0,
+        "F": 44.0,
     }
     for col_letter, width in col_widths.items():
         ws.column_dimensions[col_letter].width = width
 
     unconfirmed = results.get("unconfirmed") or []
     for idx, u in enumerate(unconfirmed, start=2):
-        ws.row_dimensions[idx].height = 20
-
         # Col 1: Tournament/Week
         label, link = get_forum_label(u)
         c1 = ws.cell(row=idx, column=1, value=label)
+        c1.alignment = LEFT_WRAP_ALIGN
         if link:
             c1.hyperlink = link
             c1.font = HYPERLINK_FONT
@@ -488,7 +543,7 @@ def build_unconfirmed(ws, results: dict) -> None:
         val = ", ".join(str(p) for p in players) if isinstance(players, list) else str(players or "")
         c4 = ws.cell(row=idx, column=4, value=val)
         c4.font = REGULAR_FONT
-        c4.alignment = LEFT_ALIGN
+        c4.alignment = LEFT_WRAP_ALIGN
 
         # Col 5: Forum Text Said
         raw_text = u.get("forum_text")
@@ -501,12 +556,17 @@ def build_unconfirmed(ws, results: dict) -> None:
             text_said = None
         c5 = ws.cell(row=idx, column=5, value=text_said)
         c5.font = REGULAR_FONT
-        c5.alignment = LEFT_ALIGN
+        c5.alignment = LEFT_WRAP_ALIGN
 
         # Col 6: Why Not Counted
         c6 = ws.cell(row=idx, column=6, value=u.get("why_not_counted", ""))
         c6.font = REGULAR_FONT
-        c6.alignment = LEFT_ALIGN
+        c6.alignment = LEFT_WRAP_ALIGN
+
+        ws.row_dimensions[idx].height = wrapped_row_height([
+            (label, col_widths["A"]), (val, col_widths["D"]),
+            (text_said, col_widths["E"]), (u.get("why_not_counted", ""), col_widths["F"]),
+        ])
 
 
 def build_teams_used(ws, results: dict) -> None:
@@ -526,10 +586,10 @@ def build_teams_used(ws, results: dict) -> None:
 
     # Set column widths
     for c in range(1, 7):
-        ws.column_dimensions[get_column_letter(c)].width = 7.0
+        ws.column_dimensions[get_column_letter(c)].width = SPRITE_COL_WIDTH
 
     fixed_widths = {
-        7: 45.0,
+        7: 40.0,
         8: 10.0,
         9: 10.0,
         10: 10.0,
@@ -603,7 +663,7 @@ def build_teams_used(ws, results: dict) -> None:
 
     for idx, t in enumerate(team_rows):
         r = idx + 2
-        ws.row_dimensions[r].height = 28.0
+        ws.row_dimensions[r].height = SPRITE_ROW_HEIGHT
 
         wins = t["wins"]
         losses = t["losses"]
@@ -618,7 +678,7 @@ def build_teams_used(ws, results: dict) -> None:
             cell = ws.cell(row=r, column=c)
             cell.fill = row_fill
             cell.font = REGULAR_FONT
-            cell.alignment = LEFT_ALIGN if c in (7, 13) else CENTER_ALIGN
+            cell.alignment = LEFT_WRAP_ALIGN if c in (7, 13) else CENTER_ALIGN
 
         # Cols 1..6: Sprites under Team header
         species_order = t["species_order"]
@@ -654,9 +714,9 @@ def build_teams_used(ws, results: dict) -> None:
 
 def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
     """Sheet 5 & 6: Teams Details (target_team) and Opponent Teams Details (opponent_team)."""
-    ws.column_dimensions["A"].width = 25.0
+    ws.column_dimensions["A"].width = 24.0
     for c in range(2, 8):
-        ws.column_dimensions[get_column_letter(c)].width = 16.0
+        ws.column_dimensions[get_column_letter(c)].width = 17.0
 
     confirmed = sort_matches_newest_first(results.get("confirmed") or [])
     tag_font = Font(name="Calibri", size=11, bold=True)
@@ -713,12 +773,17 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
 
         # Header row (row 1 of block): Tournament | Date | Player | vs | Opponent | Turns | result tag
         row_fill, strong_fill = result_fills(tag_text)
-        ws.row_dimensions[start_row].height = 25.0
+        ws.row_dimensions[start_row].height = HEADER_HEIGHT + 6  # room for a wrapped tournament title
         for c in range(1, 8):
             cell = ws.cell(row=start_row, column=c)
             cell.fill = row_fill
             cell.font = REGULAR_FONT
-            cell.alignment = CENTER_ALIGN if c in (2, 4, 6) else LEFT_ALIGN
+            if c in (2, 4, 6):
+                cell.alignment = CENTER_ALIGN
+            elif c == 1:
+                cell.alignment = LEFT_WRAP_ALIGN
+            else:
+                cell.alignment = LEFT_ALIGN
 
         label, link = get_forum_label(m)
         link_cell(ws.cell(row=start_row, column=1, value=label), link)
@@ -808,7 +873,7 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
         # Rows 3..10 of block: Pokemon, Ability, Item, Tera, Move 1..4
         for offset, (row_label, getter) in enumerate(field_rows, start=2):
             r = start_row + offset
-            ws.row_dimensions[r].height = 20.0
+            ws.row_dimensions[r].height = BODY_HEIGHT
 
             lbl_cell = ws.cell(row=r, column=1, value=row_label)
             lbl_cell.font = REGULAR_FONT
@@ -871,7 +936,7 @@ def build_usage_stats(ws, results: dict, side: str = "target_team") -> None:
 
     # Set column widths
     col_widths = {
-        1: 7.0,
+        1: SPRITE_COL_WIDTH,
         2: max(28.0, float(len(col2_header) + 3)) if side == "opponent_team" else 18.0,
         3: 15.0,
         4: 10.0,
@@ -880,19 +945,19 @@ def build_usage_stats(ws, results: dict, side: str = "target_team") -> None:
         7: 8.0,
         8: 8.0,
         9: 10.0,
-        10: 4.0,
-        11: 7.0,
-        12: 7.0,
+        10: SPACER_WIDTH,
+        11: SPRITE_COL_WIDTH,
+        12: SPRITE_COL_WIDTH,
         13: 30.0,
         14: 15.0,
         15: 10.0,
         16: 8.0,
         17: 8.0,
         18: 10.0,
-        19: 4.0,
-        20: 7.0,
-        21: 7.0,
-        22: 7.0,
+        19: SPACER_WIDTH,
+        20: SPRITE_COL_WIDTH,
+        21: SPRITE_COL_WIDTH,
+        22: SPRITE_COL_WIDTH,
         23: 42.0,
         24: 15.0,
         25: 10.0,
@@ -1051,7 +1116,7 @@ def build_usage_stats(ws, results: dict, side: str = "target_team") -> None:
     num_data_rows = max(len(left_rows), len(pair_rows), len(trio_rows))
     for i in range(num_data_rows):
         r = i + 2
-        ws.row_dimensions[r].height = 28.0
+        ws.row_dimensions[r].height = SPRITE_ROW_HEIGHT
 
         if i < len(left_rows):
             item = left_rows[i]
@@ -1219,6 +1284,7 @@ def build_workbook(results: dict, out_dir: str = "output") -> str:
     for sheet_name, builder_func in SHEET_BUILDERS:
         ws = wb.create_sheet(title=sheet_name)
         builder_func(ws, results)
+        apply_borders(ws)
 
     if default_sheet is not None:
         wb.remove(default_sheet)

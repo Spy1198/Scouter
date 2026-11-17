@@ -113,7 +113,7 @@ def _alt_names(results: dict) -> List[str]:
 
 
 def _bot_alt_lines(results: dict) -> List[str]:
-    """Summary lines for bot-found (Showdown-verified) alts; empty when there are none."""
+    """Summary lines for bot-found alts (each with its own evidence note); empty when there are none."""
     rows = [r for r in (results.get("bot_alts") or []) if isinstance(r, dict) and r.get("name")]
     if not rows:
         return []
@@ -126,7 +126,7 @@ def _bot_alt_lines(results: dict) -> List[str]:
             how = f"forum pairing ×{n}" if isinstance(n, int) else "forum pairing recurrence"
         parts.append(f"{escape_text(r['name'], 30)} ({how})")
     more = f" (+{len(rows) - MAX_ALTS_SHOWN} more)" if len(rows) > MAX_ALTS_SHOWN else ""
-    lines = [f"Auto-found alts (Showdown-verified): {', '.join(parts)}{more}"]
+    lines = [f"Auto-found alts: {', '.join(parts)}{more}"]
     cut = [escape_text(r["name"], 30) for r in rows if r.get("search_truncated")]
     if cut:
         lines.append(f"⚠ Alt search was cut short for: {', '.join(cut)}; their games may be incomplete.")

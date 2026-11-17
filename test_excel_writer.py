@@ -14,8 +14,12 @@ import openpyxl
 from excel_writer import (
     GREY_FILL,
     HEADER_FILL,
+    HEADER_HEIGHT,
     LOSS_FILL,
     SHEET_BUILDERS,
+    SPRITE_COL_WIDTH,
+    SPRITE_PX,
+    SPRITE_ROW_HEIGHT,
     WIN_FILL,
     build_teams_details,
     build_teams_used,
@@ -483,7 +487,7 @@ class TestExcelWriter(unittest.TestCase):
 
     @patch("excel_writer.get_sprite_path")
     def test_replay_summary_layout_details(self, mock_sprite_path):
-        """Hidden Why/Source columns, 40x40 sprites, replay_id date-link fallback."""
+        """Hidden Why/Source columns, SPRITE_PX sprites, replay_id date-link fallback."""
         mock_sprite_path.return_value = self.dummy_sprite_path
         results = {
             "confirmed": [{
@@ -502,7 +506,7 @@ class TestExcelWriter(unittest.TestCase):
         self.assertEqual(ws.cell(row=2, column=2).value, "Ladder")
         self.assertEqual(len(ws._images), 2)
         for img in ws._images:  # anchor extent in EMU (9525 per px)
-            self.assertEqual((img.anchor.ext.width, img.anchor.ext.height), (40 * 9525, 40 * 9525))
+            self.assertEqual((img.anchor.ext.width, img.anchor.ext.height), (SPRITE_PX * 9525, SPRITE_PX * 9525))
 
     def test_clean_thread_title_hand_made_titles(self):
         """Verifies cleaning thread titles: strips trailing status tags, keeps scores and text, collapses whitespace."""
@@ -2287,9 +2291,82 @@ class TestExcelWriter(unittest.TestCase):
         self.assertEqual(ws_summary.column_dimensions["S"].width, 60.0)
         self.assertTrue(ws_summary.column_dimensions["S"].hidden)
 
-        # Date column (B) on Unconfirmed sheet set to width 22
+        # Date column (B) on Unconfirmed sheet keeps room for ISO timestamps
         ws_unconf = wb["Unconfirmed"]
         self.assertEqual(ws_unconf.column_dimensions["B"].width, 22.0)
+
+
+class TestWorkbookPolish(unittest.TestCase):
+    """Uniform look across sheets, big sprites, wrapped Unconfirmed rows."""
+
+    LONG = "Probable alt: SomeVeryLongAltName (forum pairing evidence, 1 thread) " * 3
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+        self.sprite = os.path.join(self.temp_dir, "s.png")
+        with open(self.sprite, "wb") as f:
+            f.write(BLANK_PNG_BYTES)
+        team = [{"species": f"Mon{i}", "ability": "A", "item": "I", "moves": ["m1", "m2"]} for i in range(6)]
+        self.results = {
+            "target_player": "Alice", "format": "gen9ou",
+            "confirmed": [{
+                "replay_id": "gen9ou-1", "player": "Alice", "opponent": "Bob", "result": "WIN",
+                "date": "2026-11-08", "uploadtime": 1, "target_team": team, "opponent_team": team,
+                "why_it_counts": "x", "source": "forum",
+            }],
+            "unconfirmed": [
+                {"replay_id": "u1", "date": "2026-05-01", "why_not_counted": "short"},
+                {"replay_id": "u2", "date": "2026-05-02", "why_not_counted": self.LONG, "forum_text": "x " * 100},
+            ],
+        }
+        with patch("excel_writer.get_sprite_path", return_value=self.sprite):
+            self.wb = openpyxl.load_workbook(build_workbook(self.results, out_dir=self.temp_dir))
+
+    def test_header_style_identical_on_every_sheet(self):
+        for ws in self.wb.worksheets:
+            if "Teams Details" in ws.title:  # block layout: row 1 is a result-tinted match block, not a header
+                continue
+            c = ws.cell(row=1, column=1)
+            self.assertEqual(c.fill.start_color.rgb, HEADER_FILL.start_color.rgb, ws.title)
+            self.assertEqual((c.font.name, c.font.size, c.font.bold), ("Calibri", 11, True), ws.title)
+            self.assertEqual(c.alignment.horizontal, "center", ws.title)
+            self.assertEqual(ws.row_dimensions[1].height, HEADER_HEIGHT, ws.title)
+            self.assertIsNotNone(c.border.left.style, ws.title)
+
+    def test_sprite_rows_and_columns_fit_sprites(self):
+        self.assertGreaterEqual(SPRITE_ROW_HEIGHT * 96 / 72, SPRITE_PX)
+        self.assertGreaterEqual(SPRITE_COL_WIDTH * 7 + 5, SPRITE_PX)
+        for name in ("Replay Summary", "Teams Used", "Teams Details", "Opponent Teams Details",
+                     "Player Usage Stats", "Opponent Usage Stats"):
+            ws = self.wb[name]
+            self.assertTrue(ws._images, name)
+            for img in ws._images:
+                self.assertEqual(img.anchor.ext.width, SPRITE_PX * 9525, name)
+                row = img.anchor._from.row + 1
+                col = img.anchor._from.col + 1
+                self.assertGreaterEqual(ws.row_dimensions[row].height * 96 / 72, SPRITE_PX, name)
+                from openpyxl.utils import get_column_letter
+                width = ws.column_dimensions[get_column_letter(col)].width
+                self.assertGreaterEqual(width * 7 + 5, SPRITE_PX, name)
+
+    def test_unconfirmed_wraps_and_row_height_grows(self):
+        ws = self.wb["Unconfirmed"]
+        for col in (1, 4, 5, 6):
+            self.assertTrue(ws.cell(row=3, column=col).alignment.wrap_text, col)
+        short, long_ = ws.row_dimensions[2].height, ws.row_dimensions[3].height
+        self.assertEqual(short, 22.0)
+        self.assertGreater(long_, short)
+        self.assertLessEqual(long_, 120.0)
+        self.assertEqual(ws.cell(row=3, column=6).value, self.LONG)  # text itself unchanged
+
+    def test_hidden_columns_and_spacers(self):
+        ws = self.wb["Replay Summary"]
+        self.assertTrue(ws.column_dimensions["S"].hidden and ws.column_dimensions["T"].hidden)
+        self.assertEqual(ws.cell(row=2, column=19).value, "x")
+        stats = self.wb["Player Usage Stats"]
+        self.assertEqual(stats.column_dimensions["J"].width, 3.0)
+        self.assertIsNone(stats.cell(row=2, column=10).border.left.style)  # blank spacer stays unbordered
 
 
 if __name__ == "__main__":
