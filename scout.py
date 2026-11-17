@@ -169,6 +169,19 @@ def parse_args():
              "--max-replay-fetches instead of prompting or skipping all (default: off)",
     )
     parser.add_argument(
+        "--bot-alts",
+        action="store_true",
+        default=False,
+        help="Apply bot-discovered alts (forum 'formerly' titles corroborated by replays, strong perspective "
+             "alts). Stored in bot_alts, applied in memory only, never written to player_alts (default: off)",
+    )
+    parser.add_argument(
+        "--alt-deadline",
+        type=float,
+        default=None,
+        help="Unix timestamp after which bot-alt verification and searches are skipped (default: none)",
+    )
+    parser.add_argument(
         "-y", "--yes",
         action="store_true",
         help="Skip confirmation prompts (auto-approve replay log fetching)",
@@ -611,6 +624,8 @@ def main():
         auto_alts=args.auto_alts,
         max_thread_pages=args.max_thread_pages,
         truncate_to_cap=args.truncate_to_cap,
+        bot_alts=args.bot_alts,
+        alt_deadline=args.alt_deadline,
     )
 
     # Print summary at the end

@@ -10,6 +10,7 @@ import re
 import sys
 import json
 import logging
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from config import (
@@ -32,6 +33,8 @@ from matcher import (
 )
 from suggestions import suggest_alts
 from auto_alts import discover_auto_alts
+from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
+from discover_alts import discover_alts as discover_bot_alts
 
 logger = logging.getLogger("scout.pipeline")
 
@@ -255,6 +258,9 @@ def run_pipeline(
     auto_alts: bool = False,
     max_thread_pages: int = 5,
     truncate_to_cap: bool = False,
+    bot_alts: bool = False,
+    alt_deadline: Optional[float] = None,
+    alt_discoverer: Optional[Callable] = None,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -280,6 +286,16 @@ def run_pipeline(
     discovered_alts: Dict[str, str] = {to_id(player): player}
     for alt in db.get_player_alts(player):
         discovered_alts[to_id(alt)] = alt
+
+    # Bot alts already applied on earlier runs join like player_alts do (forum search, pairings),
+    # but are kept out of the MatchClassifier constructor so they are never persisted to player_alts.
+    bot_alt_ids: set[str] = set()
+    bot_alt_rows: List[Dict[str, Any]] = []
+    if bot_alts:
+        for row in db.get_bot_alts(player, "applied"):
+            discovered_alts[row["alt_id"]] = row["alt_name"]
+            bot_alt_ids.add(row["alt_id"])
+            bot_alt_rows.append(row)
 
     user_alt_ids = set()
     if user_alts:
@@ -417,6 +433,33 @@ def run_pipeline(
                 discovered_alts[cand_cid] = cand_name
                 auto_alt_ids.add(cand_cid)
 
+    # Bot alts (opt-in): stored in bot_alts, applied in memory only, never written to player_alts.
+    bot_search_cache: Dict[str, List[Dict[str, Any]]] = {}
+    bot_search_truncated: Dict[str, bool] = {}
+    if bot_alts:
+        if not dry_run:
+            decisions = (alt_discoverer or discover_bot_alts)(
+                target=player,
+                db_path=db.db_path,
+                forum_posts=all_pairing_posts,
+                known_alt_ids=list(discovered_alts.keys()),
+                format_tier=format_tier,
+                since_timestamp=since_timestamp,
+                db_or_rows=db,
+                deadline=alt_deadline,
+                removed_ids=[r["alt_id"] for r in db.get_bot_alts(player, "removed")],
+            )
+            for d in decisions:
+                db.upsert_bot_alt(player, d["name"], d["id"], d["source"], d["status"], d["evidence"])
+                if d["status"] == "applied":
+                    discovered_alts[d["id"]] = d["name"]
+                    bot_alt_ids.add(d["id"])
+                    bot_alt_rows.append(
+                        {"alt_id": d["id"], "alt_name": d["name"], "source": d["source"], "evidence": d["evidence"]}
+                    )
+                    if d["search_items"]:
+                        bot_search_cache[d["id"]] = d["search_items"]
+
     # -------------------------------------------------------------
     # Step 2: Alt Discovery Loop & Showdown Search
     # -------------------------------------------------------------
@@ -439,6 +482,15 @@ def run_pipeline(
 
             if dry_run:
                 replays_batch = []
+            elif cid in bot_search_cache:
+                replays_batch = bot_search_cache[cid]  # reuse the verification search: no extra request
+            elif cid in bot_alt_ids:
+                bres = bounded_replay_search(
+                    alt_name, format_tier, since_timestamp,
+                    deadline=alt_deadline, max_pages=BOT_ALT_SEARCH_PAGES,
+                )
+                replays_batch = bres["items"]  # past the deadline this is [] and the alt is searched next run
+                bot_search_truncated[cid] = bool(bres.get("truncated") or bres.get("skipped"))
             else:
                 replays_batch = search_fetcher(
                     player=alt_name,
@@ -470,7 +522,8 @@ def run_pipeline(
                     seen_replay_ids.add(rid)
 
         # Run intermediate classification pass to discover new alts
-        classifier_known = [name for cid, name in discovered_alts.items() if cid not in auto_alt_ids]
+        classifier_known = [name for cid, name in discovered_alts.items()
+                            if cid not in auto_alt_ids and cid not in bot_alt_ids]
         classifier = MatchClassifier(
             target_player=player,
             db=db,
@@ -478,7 +531,7 @@ def run_pipeline(
             target_format=format_tier,
             user_alts=user_alts,
         )
-        for aid in auto_alt_ids:
+        for aid in sorted(auto_alt_ids | bot_alt_ids):
             if aid in discovered_alts:
                 classifier.add_alt(discovered_alts[aid], persist=False)
 
@@ -585,7 +638,8 @@ def run_pipeline(
     # -------------------------------------------------------------
     # Step 3: Final Classification & Output Assembly
     # -------------------------------------------------------------
-    classifier_known = [name for cid, name in discovered_alts.items() if cid not in auto_alt_ids]
+    classifier_known = [name for cid, name in discovered_alts.items()
+                        if cid not in auto_alt_ids and cid not in bot_alt_ids]
     final_classifier = MatchClassifier(
         target_player=player,
         db=db,
@@ -609,6 +663,9 @@ def run_pipeline(
                 else:
                     if cand_cid in final_classifier.scouted_alts and cand_cid not in final_classifier.user_alts:
                         print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
+
+    for row in bot_alt_rows:
+        final_classifier.add_alt(row["alt_name"], persist=False)  # never written to player_alts
 
     if forum_posts:
         final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
@@ -724,6 +781,17 @@ def run_pipeline(
     }
     if auto_alts:
         res["auto_alts"] = auto_res
+    if bot_alts:
+        res["bot_alts"] = [
+            {
+                "name": r["alt_name"],
+                "alt_id": r["alt_id"],
+                "source": r["source"],
+                "evidence": r.get("evidence") or {},
+                "search_truncated": bot_search_truncated.get(r["alt_id"], False),
+            }
+            for r in bot_alt_rows
+        ]
     truncated_threads = crawl_results.get("truncated_threads", [])
     if truncated_threads:
         res["truncated_threads"] = truncated_threads

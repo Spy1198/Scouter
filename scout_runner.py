@@ -26,10 +26,12 @@ logger = logging.getLogger("scout.runner")
 SCOUT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = "scout.db"
 DEFAULT_TIMEOUT = 840  # seconds; stays inside Discord's 15-minute followup window
+ALT_DEADLINE_MARGIN = 90  # the alt step must be over this many seconds before the kill
 
 # (--max-requests, --max-replay-fetches)
+# Cold caps are sized for DEFAULT_TIMEOUT: 200 x 2.7 s + 100 x 1.6 s + ~30 s overhead = ~730 s worst case (< 840 s).
 TIERS: Dict[str, Tuple[int, int]] = {
-    "cold": (400, 200),
+    "cold": (200, 100),
     "cached": (50, 25),
 }
 
@@ -76,6 +78,8 @@ def build_argv(
     python: Optional[str] = None,
     db: str = DEFAULT_DB,
     truncate_to_cap: bool = True,
+    bot_alts: bool = False,
+    alt_deadline: Optional[float] = None,
 ) -> List[str]:
     max_requests, max_fetches = TIERS[tier]
     subforums = "all" if request.tour is None else ",".join(request.tour)
@@ -98,6 +102,10 @@ def build_argv(
         argv.append("--no-format-filter")
     if truncate_to_cap:
         argv.append("--truncate-to-cap")
+    if bot_alts:
+        argv.append("--bot-alts")
+        if alt_deadline is not None:
+            argv.append(f"--alt-deadline={alt_deadline:.0f}")
     return argv
 
 
@@ -124,6 +132,7 @@ async def run_scout(
     truncate_to_cap: bool = True,
     write_marker_on_clean: bool = True,
     spawn: Optional[Callable[..., Any]] = None,
+    bot_alts: bool = False,  # stays off until the live Embery check passes
 ) -> RunResult:
     spawn = spawn or asyncio.create_subprocess_exec
     job_id = job_id or uuid.uuid4().hex[:8]
@@ -139,7 +148,10 @@ async def run_scout(
 
     with tempfile.TemporaryDirectory(prefix="scout_job_") as tmp:
         json_path = os.path.join(tmp, f"scout_{job_id}.json")
-        argv = build_argv(request, json_path, tier, python=python, db=db, truncate_to_cap=truncate_to_cap)
+        # wall-clock moment after which scout.py skips the alt step: the kill time minus a safety margin
+        alt_deadline = time.time() + timeout - ALT_DEADLINE_MARGIN if bot_alts else None
+        argv = build_argv(request, json_path, tier, python=python, db=db, truncate_to_cap=truncate_to_cap,
+                          bot_alts=bot_alts, alt_deadline=alt_deadline)
         proc = None
         try:
             proc = await spawn(

@@ -21,6 +21,7 @@ from excel_writer import (
     build_teams_used,
     build_workbook,
     clean_thread_title,
+    format_date_display,
     get_forum_label,
     sort_matches_newest_first,
 )
@@ -206,18 +207,17 @@ class TestExcelWriter(unittest.TestCase):
 
         # 2. Replay Summary
         ws2 = wb["Replay Summary"]
-        self.assertEqual(ws2.cell(row=1, column=1).value, "Tournament/Week")
-        self.assertEqual(ws2.cell(row=1, column=2).value, "Date")
-        self.assertEqual(ws2.cell(row=1, column=3).value, "Format")
-        self.assertEqual(ws2.cell(row=1, column=4).value, "Turns")
-        self.assertEqual(ws2.cell(row=1, column=5).value, "Scouted Team")
-        self.assertEqual(ws2.cell(row=1, column=11).value, "Scouted Player")
-        self.assertEqual(ws2.cell(row=1, column=12).value, "vs")
-        self.assertEqual(ws2.cell(row=1, column=13).value, "Opponent")
-        self.assertEqual(ws2.cell(row=1, column=14).value, "Opponent Team")
-        self.assertEqual(ws2.cell(row=1, column=20).value, "Result")
-        self.assertEqual(ws2.cell(row=1, column=21).value, "Why it counts")
-        for c in [1, 2, 3, 4, 5, 11, 12, 13, 14, 20, 21]:
+        self.assertEqual(ws2.cell(row=1, column=1).value, "Date")
+        self.assertEqual(ws2.cell(row=1, column=2).value, "Tournament")
+        self.assertEqual(ws2.cell(row=1, column=3).value, "Scouted Team")
+        self.assertEqual(ws2.cell(row=1, column=9).value, "Player")
+        self.assertEqual(ws2.cell(row=1, column=10).value, "vs")
+        self.assertEqual(ws2.cell(row=1, column=11).value, "Opponent")
+        self.assertEqual(ws2.cell(row=1, column=12).value, "Opponent Team")
+        self.assertEqual(ws2.cell(row=1, column=18).value, "Turns")
+        self.assertEqual(ws2.cell(row=1, column=19).value, "Why it counts")
+        self.assertEqual(ws2.cell(row=1, column=20).value, "Source")
+        for c in [1, 2, 3, 9, 10, 11, 12, 18, 19, 20]:
             assert_dark_header(ws2.cell(row=1, column=c))
 
         # 3. Replay Links
@@ -249,16 +249,16 @@ class TestExcelWriter(unittest.TestCase):
 
         ws2 = wb["Replay Summary"]
         # Row 2 should be the newest match: uploadtime 2000 (2026-05-15)
-        self.assertEqual(ws2.cell(row=2, column=2).value, "2026-05-15")
-        self.assertEqual(ws2.cell(row=2, column=11).value, "WonderWoman")
+        self.assertEqual(ws2.cell(row=2, column=1).value, "May 15, 2026")
+        self.assertEqual(ws2.cell(row=2, column=9).value, "WonderWoman")
 
         # Row 3 should be middle match: uploadtime 1500 (2026-05-10)
-        self.assertEqual(ws2.cell(row=3, column=2).value, "2026-05-10")
-        self.assertEqual(ws2.cell(row=3, column=11).value, "Alice")
+        self.assertEqual(ws2.cell(row=3, column=1).value, "May 10, 2026")
+        self.assertEqual(ws2.cell(row=3, column=9).value, "Alice")
 
         # Row 4 should be oldest match: uploadtime 1000 (2026-05-01)
-        self.assertEqual(ws2.cell(row=4, column=2).value, "2026-05-01")
-        self.assertEqual(ws2.cell(row=4, column=11).value, "Alice")
+        self.assertEqual(ws2.cell(row=4, column=1).value, "May 01, 2026")
+        self.assertEqual(ws2.cell(row=4, column=9).value, "Alice")
 
         # In Replay Links: rows must match this same newest-first order
         ws3 = wb["Replay Links"]
@@ -277,52 +277,44 @@ class TestExcelWriter(unittest.TestCase):
 
     @patch("excel_writer.get_sprite_path")
     def test_row_fill_colors(self, mock_sprite_path):
-        """Verifies row fill colors: light green for WIN, light red for LOSS, grey for UNKNOWN/TIE."""
+        """Row tint: light red LOSS, grey TIE, light green WIN; the winner's player cell is a stronger shade."""
         mock_sprite_path.return_value = self.dummy_sprite_path
         out_path = build_workbook(self.sample_results, out_dir=self.temp_dir)
         wb = openpyxl.load_workbook(out_path)
 
         ws2 = wb["Replay Summary"]
 
-        # Row 2 is LOSS
-        self.assertEqual(ws2.cell(row=2, column=20).value, "LOSS")
-        for c in range(1, 22):
-            fill = ws2.cell(row=2, column=c).fill
-            self.assertTrue(
-                fill.start_color.rgb.endswith("F8D7DA"),
-                f"Expected light red F8D7DA for LOSS row, got {fill.start_color.rgb}",
-            )
+        def fill(r, c):
+            return ws2.cell(row=r, column=c).fill.start_color.rgb
 
-        # Row 3 is TIE
-        self.assertEqual(ws2.cell(row=3, column=20).value, "TIE")
-        for c in range(1, 22):
-            fill = ws2.cell(row=3, column=c).fill
-            self.assertTrue(
-                fill.start_color.rgb.endswith("E2E3E5"),
-                f"Expected grey E2E3E5 for TIE row, got {fill.start_color.rgb}",
-            )
-
-        # Row 4 is WIN
-        self.assertEqual(ws2.cell(row=4, column=20).value, "WIN")
-        for c in range(1, 22):
-            fill = ws2.cell(row=4, column=c).fill
-            self.assertTrue(
-                fill.start_color.rgb.endswith("D1E7DD"),
-                f"Expected light green D1E7DD for WIN row, got {fill.start_color.rgb}",
-            )
+        # (row, tint, strong tint, winner column or None); cols 1..20 = Date..Source
+        cases = [
+            (2, "F8D7DA", "EFA1AB", 11),  # LOSS: the opponent won
+            (3, "E2E3E5", None, None),  # TIE: nobody won
+            (4, "D1E7DD", "8FD3AE", 9),  # WIN: the player won
+        ]
+        for r, tint, strong, winner_col in cases:
+            for c in range(1, 21):
+                if c == 10:  # the blue "vs" cell
+                    self.assertTrue(fill(r, c).endswith("2563EB"))
+                elif c == winner_col:
+                    self.assertTrue(fill(r, c).endswith(strong), f"row {r} col {c}: {fill(r, c)}")
+                    self.assertTrue(ws2.cell(row=r, column=c).font.bold)
+                else:
+                    self.assertTrue(fill(r, c).endswith(tint), f"row {r} col {c}: {fill(r, c)}")
 
     @patch("excel_writer.get_sprite_path")
     def test_hyperlinks(self, mock_sprite_path):
-        """Verifies hyperlinks for forum posts, replay fallbacks, and (no forum label)."""
+        """Verifies hyperlinks for forum posts, replay fallbacks, and Ladder."""
         mock_sprite_path.return_value = self.dummy_sprite_path
         out_path = build_workbook(self.sample_results, out_dir=self.temp_dir)
         wb = openpyxl.load_workbook(out_path)
 
         ws2 = wb["Replay Summary"]
 
-        # Row 2: has no forum label -> shows "(no forum label)" hyperlinked to replay URL
-        c2 = ws2.cell(row=2, column=1)
-        self.assertEqual(c2.value, "(no forum label)")
+        # Row 2: has no forum label -> shows "Ladder" hyperlinked to replay URL
+        c2 = ws2.cell(row=2, column=2)
+        self.assertEqual(c2.value, "Ladder")
         self.assertIsNotNone(c2.hyperlink)
         self.assertEqual(
             c2.hyperlink.target,
@@ -330,13 +322,19 @@ class TestExcelWriter(unittest.TestCase):
         )
 
         # Row 4: has round_label "Round 1" and post_url -> hyperlinked to forum post
-        c4 = ws2.cell(row=4, column=1)
+        c4 = ws2.cell(row=4, column=2)
         self.assertEqual(c4.value, "Round 1")
         self.assertIsNotNone(c4.hyperlink)
         self.assertEqual(
             c4.hyperlink.target,
             "https://www.smogon.com/forums/posts/1001/",
         )
+
+        # Date cells link to the replay (text is "Mon DD, YYYY")
+        d2 = ws2.cell(row=2, column=1)
+        self.assertEqual(d2.value, "May 15, 2026")
+        self.assertEqual(d2.hyperlink.target, "https://replay.pokemonshowdown.com/gen4ou-newer")
+        self.assertEqual(ws2.cell(row=4, column=1).hyperlink.target, "https://replay.pokemonshowdown.com/gen4ou-older")
 
         # Replay Links sheet hyperlinks
         ws3 = wb["Replay Links"]
@@ -365,14 +363,10 @@ class TestExcelWriter(unittest.TestCase):
 
         ws2 = wb["Replay Summary"]
         # Row 4 is gen4ou-older:
-        # Scouted team has 4 Pokémon (cols 5, 6, 7, 8). Cols 9 and 10 must be blank (None).
-        # Opponent team has 2 Pokémon (cols 14, 15). Cols 16, 17, 18, 19 must be blank (None).
-        self.assertIsNone(ws2.cell(row=4, column=9).value)
-        self.assertIsNone(ws2.cell(row=4, column=10).value)
-        self.assertIsNone(ws2.cell(row=4, column=16).value)
-        self.assertIsNone(ws2.cell(row=4, column=17).value)
-        self.assertIsNone(ws2.cell(row=4, column=18).value)
-        self.assertIsNone(ws2.cell(row=4, column=19).value)
+        # Scouted team has 4 Pokémon (cols 3-6). Cols 7 and 8 must be blank (None).
+        # Opponent team has 2 Pokémon (cols 12, 13). Cols 14-17 must be blank (None).
+        for c in (7, 8, 14, 15, 16, 17):
+            self.assertIsNone(ws2.cell(row=4, column=c).value)
 
     def test_empty_results_dict_not_crashing(self):
         """Verifies build_workbook does not crash when passed an empty dictionary."""
@@ -420,7 +414,7 @@ class TestExcelWriter(unittest.TestCase):
 
     @patch("excel_writer.get_sprite_path")
     def test_different_formatids_in_replay_summary_and_unconfirmed(self, mock_sprite_path):
-        """Verifies Format column in Replay Summary and Unconfirmed uses each game's own formatid."""
+        """Verifies the Unconfirmed Format column uses each game's own formatid (Replay Summary has none)."""
         mock_sprite_path.return_value = self.dummy_sprite_path
 
         results = {
@@ -467,10 +461,9 @@ class TestExcelWriter(unittest.TestCase):
         out_path = build_workbook(results, out_dir=self.temp_dir)
         wb = openpyxl.load_workbook(out_path)
 
-        # 1. Replay Summary sheet: sorted newest first (gen8ou at uploadtime 2000, gen7ou at 1000)
+        # 1. Replay Summary no longer has a Format column (the sheet shows the sprites and players instead)
         ws_summary = wb["Replay Summary"]
-        self.assertEqual(ws_summary.cell(row=2, column=3).value, "gen8ou")
-        self.assertEqual(ws_summary.cell(row=3, column=3).value, "gen7ou")
+        self.assertNotIn("Format", [ws_summary.cell(row=1, column=c).value for c in range(1, 21)])
 
         # 2. Unconfirmed sheet: in order (gen7ou, then gen8ou)
         ws_unconf = wb["Unconfirmed"]
@@ -480,6 +473,36 @@ class TestExcelWriter(unittest.TestCase):
         # File name still uses results["format"]
         base = os.path.basename(out_path)
         self.assertTrue(base.startswith("Alice_gen9ou_"))
+
+    def test_format_date_display(self):
+        self.assertEqual(format_date_display("2026-11-08"), "Nov 08, 2026")
+        self.assertEqual(format_date_display("2026-11-08T10:00:00"), "Nov 08, 2026")
+        self.assertEqual(format_date_display(""), "")
+        self.assertEqual(format_date_display(None), "")
+        self.assertEqual(format_date_display("sometime"), "sometime")
+
+    @patch("excel_writer.get_sprite_path")
+    def test_replay_summary_layout_details(self, mock_sprite_path):
+        """Hidden Why/Source columns, 40x40 sprites, replay_id date-link fallback."""
+        mock_sprite_path.return_value = self.dummy_sprite_path
+        results = {
+            "confirmed": [{
+                "replay_id": "gen9ou-1", "player": "Alice", "opponent": "Bob", "result": "WIN",
+                "date": "2026-11-08", "uploadtime": 1, "target_team": [{"species": "A"}],
+                "opponent_team": [{"species": "B"}], "why_it_counts": "x", "source": "forum",
+            }],
+        }
+        wb = openpyxl.load_workbook(build_workbook(results, out_dir=self.temp_dir))
+        ws = wb["Replay Summary"]
+        self.assertTrue(ws.column_dimensions["S"].hidden)
+        self.assertTrue(ws.column_dimensions["T"].hidden)
+        self.assertEqual(ws.cell(row=2, column=19).value, "x")
+        self.assertEqual(ws.cell(row=2, column=1).value, "Nov 08, 2026")
+        self.assertEqual(ws.cell(row=2, column=1).hyperlink.target, "https://replay.pokemonshowdown.com/gen9ou-1")
+        self.assertEqual(ws.cell(row=2, column=2).value, "Ladder")
+        self.assertEqual(len(ws._images), 2)
+        for img in ws._images:  # anchor extent in EMU (9525 per px)
+            self.assertEqual((img.anchor.ext.width, img.anchor.ext.height), (40 * 9525, 40 * 9525))
 
     def test_clean_thread_title_hand_made_titles(self):
         """Verifies cleaning thread titles: strips trailing status tags, keeps scores and text, collapses whitespace."""
@@ -535,7 +558,7 @@ class TestExcelWriter(unittest.TestCase):
         self.assertEqual(clean_thread_title("   "), "")
 
     def test_get_forum_label_fallbacks_and_hyperlinks(self):
-        """Verifies get_forum_label logic: cleaned thread_title, fallback to round_label, fallback to (no forum label)."""
+        """Verifies get_forum_label logic: cleaned thread_title, fallback to round_label, fallback to Ladder."""
         # 1. Cleaned thread_title used over round_label; post_url used
         rec1 = {
             "thread_title": "SS OU Last Chance #3: Round 1 [SUBS CLOSED]",
@@ -569,13 +592,13 @@ class TestExcelWriter(unittest.TestCase):
             ("Round 7", "https://www.smogon.com/forums/posts/103/"),
         )
 
-        # 4. With neither title nor round_label, cell says '(no forum label)'
+        # 4. With neither title nor round_label, cell says 'Ladder'
         rec4 = {
             "replay_url": "https://replay.pokemonshowdown.com/game-4",
         }
         self.assertEqual(
             get_forum_label(rec4),
-            ("(no forum label)", "https://replay.pokemonshowdown.com/game-4"),
+            ("Ladder", "https://replay.pokemonshowdown.com/game-4"),
         )
 
         # 5. Title cleaning to empty falls back to round_label
@@ -693,26 +716,26 @@ class TestExcelWriter(unittest.TestCase):
         ws_summary = wb["Replay Summary"]
 
         # Match 1: 'Smogon Masters IV - Round 7 [4-2]' stays unchanged; post_url link
-        c_m1 = ws_summary.cell(row=2, column=1)
+        c_m1 = ws_summary.cell(row=2, column=2)
         self.assertEqual(c_m1.value, "Smogon Masters IV - Round 7 [4-2]")
         self.assertIsNotNone(c_m1.hyperlink)
         self.assertEqual(c_m1.hyperlink.target, "https://www.smogon.com/forums/posts/201/")
 
         # Match 2: 'SS OU Last Chance #3: Round 1 [SUBS CLOSED]' -> 'SS OU Last Chance #3: Round 1'; replay_url fallback
-        c_m2 = ws_summary.cell(row=3, column=1)
+        c_m2 = ws_summary.cell(row=3, column=2)
         self.assertEqual(c_m2.value, "SS OU Last Chance #3: Round 1")
         self.assertIsNotNone(c_m2.hyperlink)
         self.assertEqual(c_m2.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-match2")
 
         # Match 3: missing title falls back to round_label 'Round 5'; post_url link
-        c_m3 = ws_summary.cell(row=4, column=1)
+        c_m3 = ws_summary.cell(row=4, column=2)
         self.assertEqual(c_m3.value, "Round 5")
         self.assertIsNotNone(c_m3.hyperlink)
         self.assertEqual(c_m3.hyperlink.target, "https://www.smogon.com/forums/posts/203/")
 
-        # Match 4: neither title nor round_label -> '(no forum label)'; replay_url fallback
-        c_m4 = ws_summary.cell(row=5, column=1)
-        self.assertEqual(c_m4.value, "(no forum label)")
+        # Match 4: neither title nor round_label -> 'Ladder'; replay_url fallback
+        c_m4 = ws_summary.cell(row=5, column=2)
+        self.assertEqual(c_m4.value, "Ladder")
         self.assertIsNotNone(c_m4.hyperlink)
         self.assertEqual(c_m4.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-match4")
 
@@ -731,9 +754,9 @@ class TestExcelWriter(unittest.TestCase):
         self.assertIsNotNone(c_u2.hyperlink)
         self.assertEqual(c_u2.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-unconf2")
 
-        # Unconf 3: neither title nor round_label -> '(no forum label)'; replay_url fallback
+        # Unconf 3: neither title nor round_label -> 'Ladder'; replay_url fallback
         c_u3 = ws_unconf.cell(row=4, column=1)
-        self.assertEqual(c_u3.value, "(no forum label)")
+        self.assertEqual(c_u3.value, "Ladder")
         self.assertIsNotNone(c_u3.hyperlink)
         self.assertEqual(c_u3.hyperlink.target, "https://replay.pokemonshowdown.com/gen8ou-unconf3")
 
@@ -1190,10 +1213,16 @@ class TestExcelWriter(unittest.TestCase):
         self.assertIsNotNone(c_a1.hyperlink)
         self.assertEqual(c_a1.hyperlink.target, "https://www.smogon.com/forums/posts/201/")
 
-        # Cols B..F merged: "Alice vs Bob  2026-05-15  gen9ou"
-        self.assertEqual(ws.cell(row=1, column=2).value, "Alice vs Bob  2026-05-15  gen9ou")
-        self.assertTrue(ws.cell(row=1, column=2).fill.start_color.rgb.endswith("1F2937"))
-        self.assertTrue(ws.cell(row=1, column=2).font.bold)
+        # B Date (linked), C Player (winner: strong green), D vs (blue), E Opponent, F Turns
+        self.assertEqual(ws.cell(row=1, column=2).value, "May 15, 2026")
+        self.assertEqual(ws.cell(row=1, column=3).value, "Alice")
+        self.assertTrue(ws.cell(row=1, column=3).fill.start_color.rgb.endswith("8FD3AE"))
+        self.assertEqual(ws.cell(row=1, column=4).value, "vs")
+        self.assertTrue(ws.cell(row=1, column=4).fill.start_color.rgb.endswith("2563EB"))
+        self.assertEqual(ws.cell(row=1, column=5).value, "Bob")
+        self.assertTrue(ws.cell(row=1, column=5).fill.start_color.rgb.endswith("D1E7DD"))
+        # Whole block is tinted with the result colour
+        self.assertTrue(ws.cell(row=5, column=4).fill.start_color.rgb.endswith("D1E7DD"))
 
         # Col G: Tag cell "WIN" with green fill
         c_tag1 = ws.cell(row=1, column=7)
@@ -1252,7 +1281,10 @@ class TestExcelWriter(unittest.TestCase):
         self.assertIsNotNone(c_a12.hyperlink)
         self.assertEqual(c_a12.hyperlink.target, "https://www.smogon.com/forums/posts/101/")
 
-        self.assertEqual(ws.cell(row=12, column=2).value, "Alice vs Charlie  2026-05-01  gen9ou")
+        self.assertEqual(ws.cell(row=12, column=2).value, "May 01, 2026")
+        self.assertEqual(ws.cell(row=12, column=3).value, "Alice")
+        self.assertEqual(ws.cell(row=12, column=5).value, "Charlie")
+        self.assertTrue(ws.cell(row=12, column=5).fill.start_color.rgb.endswith("EFA1AB"))  # opponent won
         c_tag2 = ws.cell(row=12, column=7)
         self.assertEqual(c_tag2.value, "LOSS")
         self.assertTrue(c_tag2.fill.start_color.rgb.endswith("F8D7DA"))
@@ -1311,36 +1343,42 @@ class TestExcelWriter(unittest.TestCase):
 
         # 1. Target sheet checks
         # Game 1: WIN
-        self.assertEqual(ws_target.cell(row=1, column=2).value, "Alice vs Bob  2026-05-15  gen9ou")
+        self.assertEqual((ws_target.cell(row=1, column=2).value, ws_target.cell(row=1, column=3).value,
+                          ws_target.cell(row=1, column=5).value), ('May 15, 2026', 'Alice', 'Bob'))
         self.assertEqual(ws_target.cell(row=1, column=7).value, "WIN")
         self.assertTrue(ws_target.cell(row=1, column=7).fill.start_color.rgb.endswith("D1E7DD"))
         self.assertEqual(ws_target.cell(row=3, column=2).value, "Pikachu")
 
         # Game 2: LOSS (row 12)
-        self.assertEqual(ws_target.cell(row=12, column=2).value, "Alice vs Charlie  2026-05-10  gen9ou")
+        self.assertEqual((ws_target.cell(row=12, column=2).value, ws_target.cell(row=12, column=3).value,
+                          ws_target.cell(row=12, column=5).value), ('May 10, 2026', 'Alice', 'Charlie'))
         self.assertEqual(ws_target.cell(row=12, column=7).value, "LOSS")
         self.assertTrue(ws_target.cell(row=12, column=7).fill.start_color.rgb.endswith("F8D7DA"))
 
         # Game 3: UNKNOWN (row 23)
-        self.assertEqual(ws_target.cell(row=23, column=2).value, "Alice vs Dave  2026-05-05  gen9ou")
+        self.assertEqual((ws_target.cell(row=23, column=2).value, ws_target.cell(row=23, column=3).value,
+                          ws_target.cell(row=23, column=5).value), ('May 05, 2026', 'Alice', 'Dave'))
         self.assertEqual(ws_target.cell(row=23, column=7).value, "UNKNOWN")
         self.assertTrue(ws_target.cell(row=23, column=7).fill.start_color.rgb.endswith("E2E3E5"))
 
         # 2. Opponent sheet checks (flipped header, flipped tag, opponent species)
         # Game 1: WIN flips to LOSS (red)
-        self.assertEqual(ws_opp.cell(row=1, column=2).value, "Bob vs Alice  2026-05-15  gen9ou")
+        self.assertEqual((ws_opp.cell(row=1, column=2).value, ws_opp.cell(row=1, column=3).value,
+                          ws_opp.cell(row=1, column=5).value), ('May 15, 2026', 'Bob', 'Alice'))
         self.assertEqual(ws_opp.cell(row=1, column=7).value, "LOSS")
         self.assertTrue(ws_opp.cell(row=1, column=7).fill.start_color.rgb.endswith("F8D7DA"))
         self.assertEqual(ws_opp.cell(row=3, column=2).value, "Raichu")
 
         # Game 2: LOSS flips to WIN (green)
-        self.assertEqual(ws_opp.cell(row=12, column=2).value, "Charlie vs Alice  2026-05-10  gen9ou")
+        self.assertEqual((ws_opp.cell(row=12, column=2).value, ws_opp.cell(row=12, column=3).value,
+                          ws_opp.cell(row=12, column=5).value), ('May 10, 2026', 'Charlie', 'Alice'))
         self.assertEqual(ws_opp.cell(row=12, column=7).value, "WIN")
         self.assertTrue(ws_opp.cell(row=12, column=7).fill.start_color.rgb.endswith("D1E7DD"))
         self.assertEqual(ws_opp.cell(row=14, column=2).value, "Meowth")
 
         # Game 3: UNKNOWN stays UNKNOWN (grey)
-        self.assertEqual(ws_opp.cell(row=23, column=2).value, "Dave vs Alice  2026-05-05  gen9ou")
+        self.assertEqual((ws_opp.cell(row=23, column=2).value, ws_opp.cell(row=23, column=3).value,
+                          ws_opp.cell(row=23, column=5).value), ('May 05, 2026', 'Dave', 'Alice'))
         self.assertEqual(ws_opp.cell(row=23, column=7).value, "UNKNOWN")
         self.assertTrue(ws_opp.cell(row=23, column=7).fill.start_color.rgb.endswith("E2E3E5"))
         self.assertEqual(ws_opp.cell(row=25, column=2).value, "Psyduck")
@@ -2119,19 +2157,20 @@ class TestExcelWriter(unittest.TestCase):
 
         # 1. Replay Summary Source column checks
         ws_summary = wb["Replay Summary"]
-        self.assertEqual(ws_summary.cell(row=1, column=22).value, "Source")
-        self.assertTrue(ws_summary.cell(row=1, column=22).fill.start_color.rgb.endswith("1F2937"))
-        self.assertTrue(ws_summary.cell(row=1, column=22).font.bold)
+        self.assertEqual(ws_summary.cell(row=1, column=20).value, "Source")
+        self.assertTrue(ws_summary.cell(row=1, column=20).fill.start_color.rgb.endswith("1F2937"))
+        self.assertTrue(ws_summary.cell(row=1, column=20).font.bold)
+        self.assertTrue(ws_summary.column_dimensions["T"].hidden)
 
         # Matches sorted newest-first (uploadtime: 4000, 3000, 2000, 1000)
         # Row 2 (uploadtime 4000): source "custom_val" -> unmapped value kept unchanged
-        self.assertEqual(ws_summary.cell(row=2, column=22).value, "custom_val")
+        self.assertEqual(ws_summary.cell(row=2, column=20).value, "custom_val")
         # Row 3 (uploadtime 3000): source "both" -> "Both"
-        self.assertEqual(ws_summary.cell(row=3, column=22).value, "Both")
+        self.assertEqual(ws_summary.cell(row=3, column=20).value, "Both")
         # Row 4 (uploadtime 2000): source "search" -> "Showdown-only"
-        self.assertEqual(ws_summary.cell(row=4, column=22).value, "Showdown-only")
+        self.assertEqual(ws_summary.cell(row=4, column=20).value, "Showdown-only")
         # Row 5 (uploadtime 1000): source "forum" -> "Forum"
-        self.assertEqual(ws_summary.cell(row=5, column=22).value, "Forum")
+        self.assertEqual(ws_summary.cell(row=5, column=20).value, "Forum")
 
         # 2. Showdown-only count check on Player Resume
         ws_resume = wb["Player Resume"]
@@ -2232,20 +2271,21 @@ class TestExcelWriter(unittest.TestCase):
         wb = openpyxl.load_workbook(out_path)
 
         ws_summary = wb["Replay Summary"]
-        # (1) Game with post_url gets a hyperlink on "Why it counts" (col 21), keeping text unchanged
-        c_with = ws_summary.cell(row=2, column=21)
+        # (1) Game with post_url gets a hyperlink on "Why it counts" (col 19), keeping text unchanged
+        c_with = ws_summary.cell(row=2, column=19)
         self.assertEqual(c_with.value, "Target player matched")
         self.assertIsNotNone(c_with.hyperlink)
         self.assertEqual(c_with.hyperlink.target, "https://www.smogon.com/forums/posts/9999/")
 
-        # (2) Game without post_url has no hyperlink on "Why it counts" (col 21), keeping text unchanged
-        c_without = ws_summary.cell(row=3, column=21)
+        # (2) Game without post_url has no hyperlink on "Why it counts" (col 19), keeping text unchanged
+        c_without = ws_summary.cell(row=3, column=19)
         self.assertEqual(c_without.value, "Scouted alt matched")
         self.assertIsNone(c_without.hyperlink)
 
         # (3) Column widths:
-        # "Why it counts" on Replay Summary (col 21 / U) set to width 60
-        self.assertEqual(ws_summary.column_dimensions["U"].width, 60.0)
+        # "Why it counts" on Replay Summary (col 19 / S) set to width 60 and hidden
+        self.assertEqual(ws_summary.column_dimensions["S"].width, 60.0)
+        self.assertTrue(ws_summary.column_dimensions["S"].hidden)
 
         # Date column (B) on Unconfirmed sheet set to width 22
         ws_unconf = wb["Unconfirmed"]

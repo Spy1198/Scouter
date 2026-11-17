@@ -67,6 +67,19 @@ class ScoutingDB:
                     UNIQUE(primary_name, alt_name)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_alts (
+                    player TEXT NOT NULL,
+                    alt_id TEXT NOT NULL,
+                    alt_name TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    evidence TEXT,
+                    created_at TEXT,
+                    updated_at TEXT,
+                    PRIMARY KEY (player, alt_id)
+                )
+            """)
             # Migration checks: ensure round_label and post_url columns exist in posts
             cursor = conn.execute("PRAGMA table_info(posts)")
             columns = [row["name"] for row in cursor.fetchall()]
@@ -246,6 +259,62 @@ class ScoutingDB:
         with self.get_connection() as conn:
             rows = conn.execute("SELECT alt_name FROM player_alts WHERE primary_name = ?", (primary_name.lower(),)).fetchall()
             return [r["alt_name"] for r in rows]
+
+    def upsert_bot_alt(self, player: str, alt_name: str, alt_id: str, source: str, status: str, evidence: dict = None):
+        """Insert or update a bot-discovered alt. 'removed' is sticky; 'applied' is never downgraded."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self.get_connection() as conn:
+            conn.execute("""
+                INSERT INTO bot_alts (player, alt_id, alt_name, source, status, evidence, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(player, alt_id) DO UPDATE SET
+                    alt_name = excluded.alt_name, source = excluded.source, status = excluded.status,
+                    evidence = excluded.evidence, updated_at = excluded.updated_at
+                WHERE bot_alts.status != 'removed'
+                  AND NOT (bot_alts.status = 'applied' AND excluded.status IN ('candidate', 'pending'))
+            """, (player.lower(), alt_id, alt_name, source, status, json.dumps(evidence or {}), now, now))
+            conn.commit()
+
+    def get_bot_alts(self, player: str, status: str = None) -> list:
+        with self.get_connection() as conn:
+            q = "SELECT * FROM bot_alts WHERE player = ?"
+            args = [player.lower()]
+            if status:
+                q += " AND status = ?"
+                args.append(status)
+            rows = conn.execute(q + " ORDER BY created_at, alt_id", args).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["evidence"] = json.loads(d["evidence"]) if d.get("evidence") else {}
+            out.append(d)
+        return out
+
+    def remove_bot_alt(self, player: str, alt_id: str) -> bool:
+        """Mark removed (kept as a tombstone so it is never re-applied). True if a row changed."""
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE bot_alts SET status = 'removed', updated_at = ? WHERE player = ? AND alt_id = ? AND status != 'removed'",
+                (datetime.now(timezone.utc).isoformat(), player.lower(), alt_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def remove_bot_alt_by_name(self, player: str, alt_name: str) -> str:
+        """Tombstone a bot alt by display name (normalized like discovery). Only touches bot_alts.
+
+        Returns 'removed', 'already_removed' or 'not_found'.
+        """
+        from matcher import strip_clan_tag, to_id
+        alt_id = to_id(strip_clan_tag(alt_name))
+        if not alt_id:
+            return "not_found"
+        if self.remove_bot_alt(player, alt_id):
+            return "removed"
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT 1 FROM bot_alts WHERE player = ? AND alt_id = ? AND status = 'removed'",
+                               (player.lower(), alt_id)).fetchone()
+        return "already_removed" if row else "not_found"
 
     def get_cached_replay_ids(self) -> list:
         with self.get_connection() as conn:

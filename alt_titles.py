@@ -1,0 +1,102 @@
+"""Reads "formerly X" user titles from cached Smogon thread HTML (no network, no schema change).
+
+A user title is free text, so names parsed here are only *candidates*; they are never applied
+without corroboration (see alt_verify.py / discover_alts.py).
+"""
+
+import html as _html
+import re
+import sqlite3
+from typing import Dict, Iterable, List, Optional
+
+from matcher import to_id, strip_clan_tag
+
+MAX_TITLE_NAMES = 3
+
+_BLOCK_RE = re.compile(
+    r'<div class="message-userDetails">(.*?)(?=<div class="message-userDetails">|</section>|$)', re.S
+)
+_NAME_RE = re.compile(r'class="username[^"]*"[^>]*>(.*?)</a>', re.S)
+_TITLE_RE = re.compile(r'class="userTitle message-userTitle"[^>]*>(.*?)</', re.S)
+_TAG_RE = re.compile(r"<.*?>", re.S)
+_FORMERLY_RE = re.compile(r"^\s*formerly\s+(.+)$", re.I | re.S)
+_NOW_RE = re.compile(r"\s*,?\s+now\b.*$", re.I | re.S)
+_SPLIT_RE = re.compile(r"\s*(?:,|/|&|\band\b)\s*", re.I)
+
+
+def parse_former_names(title: str) -> List[str]:
+    """'formerly Floppy, now Rock hard' -> ['Floppy']; non-'formerly' titles -> []."""
+    if not title:
+        return []
+    m = _FORMERLY_RE.match(title.strip())
+    if not m:
+        return []
+    body = _NOW_RE.sub("", m.group(1)).strip()
+    names: List[str] = []
+    for part in _SPLIT_RE.split(body):
+        part = part.strip()
+        if part and part.lower() not in {n.lower() for n in names}:
+            names.append(part)
+        if len(names) >= MAX_TITLE_NAMES:
+            break
+    return names
+
+
+def extract_titles_from_html(html: str, target: str) -> List[str]:
+    """User titles shown next to posts authored by `target` in one cached page (may repeat)."""
+    target_id = to_id(strip_clan_tag(target or ""))
+    if not html or not target_id:
+        return []
+    titles: List[str] = []
+    for m in _BLOCK_RE.finditer(html):
+        block = m.group(1)
+        nm = _NAME_RE.search(block)
+        if not nm:
+            continue
+        author = _html.unescape(_TAG_RE.sub("", nm.group(1))).strip()
+        if to_id(strip_clan_tag(author)) != target_id:
+            continue
+        t = _TITLE_RE.search(block)
+        if t:
+            title = _html.unescape(_TAG_RE.sub("", t.group(1))).strip()
+            if title:
+                titles.append(title)
+    return titles
+
+
+def former_name_candidates(html_pages: Iterable[str], target: str) -> Dict[str, int]:
+    """{candidate name: number of target-authored blocks carrying it} across pages."""
+    counts: Dict[str, int] = {}
+    for html in html_pages:
+        for title in extract_titles_from_html(html, target):
+            for name in parse_former_names(title):
+                counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def load_target_pages(db_path: str, target: str) -> List[str]:
+    """Cached HTML of the threads the target posted in (read-only connection)."""
+    target_id = to_id(strip_clan_tag(target or ""))
+    if not target_id:
+        return []
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        thread_ids = {
+            str(r[0])
+            for r in conn.execute("SELECT DISTINCT thread_id, author FROM posts")
+            if r[0] is not None and to_id(strip_clan_tag(r[1] or "")) == target_id
+        }
+        pages: List[str] = []
+        for tid in sorted(thread_ids):
+            for (content,) in conn.execute(
+                "SELECT content FROM cached_pages WHERE url LIKE ? AND content IS NOT NULL",
+                (f"%.{tid}/%",),
+            ):
+                pages.append(content)
+        return pages
+    finally:
+        conn.close()
+
+
+def title_candidates_for_target(db_path: str, target: str) -> Dict[str, int]:
+    return former_name_candidates(load_target_pages(db_path, target), target)

@@ -29,6 +29,25 @@ WIN_FILL = PatternFill(start_color="FFD1E7DD", end_color="FFD1E7DD", fill_type="
 LOSS_FILL = PatternFill(start_color="FFF8D7DA", end_color="FFF8D7DA", fill_type="solid")
 GREY_FILL = PatternFill(start_color="FFE2E3E5", end_color="FFE2E3E5", fill_type="solid")
 
+# Stronger shade of the row tint, used on the winner's player cell
+WIN_STRONG_FILL = PatternFill(start_color="FF8FD3AE", end_color="FF8FD3AE", fill_type="solid")
+LOSS_STRONG_FILL = PatternFill(start_color="FFEFA1AB", end_color="FFEFA1AB", fill_type="solid")
+GREY_STRONG_FILL = PatternFill(start_color="FFC4C7CB", end_color="FFC4C7CB", fill_type="solid")
+
+# Blue "vs" cell
+VS_FILL = PatternFill(start_color="FF2563EB", end_color="FF2563EB", fill_type="solid")
+VS_FONT = Font(name="Calibri", size=11, bold=True, color="FFFFFFFF")
+
+LEFT_WRAP_ALIGN = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+# Label shown in the Tournament column when a game has no forum thread / round label
+NO_FORUM_LABEL = "Ladder"
+
+# Sprite cells: 40 px square image, row tall enough to hold it, column just wider than it
+SPRITE_PX = 40
+SPRITE_ROW_HEIGHT = 32.0  # points (~43 px)
+SPRITE_COL_WIDTH = 6.0  # characters (~47 px)
+
 # Hyperlink and body styling
 HYPERLINK_FONT = Font(name="Calibri", size=11, color="FF0563C1", underline="single")
 REGULAR_FONT = Font(name="Calibri", size=11)
@@ -89,7 +108,7 @@ def clean_thread_title(title: str | None) -> str:
 def get_forum_label(record: dict) -> tuple[str, str]:
     """Returns (display_text, url) for the Tournament/Week column.
 
-    Shows the cleaned thread_title (falling back to round_label, then '(no forum label)').
+    Shows the cleaned thread_title (falling back to round_label, then 'Ladder').
     Hyperlinked to post_url (falling back to replay_url).
     """
     raw_title = record.get("thread_title")
@@ -100,13 +119,48 @@ def get_forum_label(record: dict) -> tuple[str, str]:
     elif record.get("round_label") and str(record.get("round_label")).strip():
         label = str(record.get("round_label")).strip()
     else:
-        label = "(no forum label)"
+        label = NO_FORUM_LABEL
 
     post_url = record.get("post_url")
     replay_url = record.get("replay_url", "")
     url = post_url or replay_url
 
     return label, url
+
+
+def format_date_display(raw: Any) -> str:
+    """'2026-11-08' -> 'Nov 08, 2026'. Unparseable or empty values are returned as-is (empty -> '')."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").strftime("%b %d, %Y")
+    except ValueError:
+        return text
+
+
+def get_replay_url(m: dict) -> str:
+    """Replay URL of a match, built from replay_id when replay_url is missing ('' if neither)."""
+    return m.get("replay_url") or (
+        f"https://replay.pokemonshowdown.com/{m.get('replay_id')}" if m.get("replay_id") else ""
+    )
+
+
+def result_fills(result: str) -> tuple[PatternFill, PatternFill]:
+    """(row tint, stronger winner-cell tint) for WIN / LOSS; grey for TIE / UNKNOWN / anything else."""
+    res = (result or "").upper()
+    if res == "WIN":
+        return WIN_FILL, WIN_STRONG_FILL
+    if res == "LOSS":
+        return LOSS_FILL, LOSS_STRONG_FILL
+    return GREY_FILL, GREY_STRONG_FILL
+
+
+def link_cell(cell, url: str | None) -> None:
+    """Hyperlinks the cell (blue underlined) when there is a URL; otherwise leaves it untouched."""
+    if url:
+        cell.hyperlink = url
+        cell.font = HYPERLINK_FONT
 
 
 def sort_matches_newest_first(matches: list[dict]) -> list[dict]:
@@ -131,8 +185,8 @@ def embed_sprite(ws, species: str, cell_coord: str) -> None:
         path = get_sprite_path(species)
         if path and os.path.exists(path):
             img = OpenpyxlImage(path)
-            img.width = 40
-            img.height = 30
+            img.width = SPRITE_PX
+            img.height = SPRITE_PX
             ws.add_image(img, cell_coord)
     except Exception as exc:
         logger.warning("Failed to embed sprite for species %r at %s: %s", species, cell_coord, exc)
@@ -249,124 +303,119 @@ def build_player_resume(ws, results: dict) -> None:
 
 
 def build_replay_summary(ws, results: dict) -> None:
-    """Sheet 2: Replay Summary (newest first)."""
-    # Write Row 1 headers
-    ws.cell(row=1, column=1, value="Tournament/Week")
-    ws.cell(row=1, column=2, value="Date")
-    ws.cell(row=1, column=3, value="Format")
-    ws.cell(row=1, column=4, value="Turns")
-    ws.cell(row=1, column=5, value="Scouted Team")
-    ws.merge_cells(start_row=1, start_column=5, end_row=1, end_column=10)
-    ws.cell(row=1, column=11, value="Scouted Player")
-    ws.cell(row=1, column=12, value="vs")
-    ws.cell(row=1, column=13, value="Opponent")
-    ws.cell(row=1, column=14, value="Opponent Team")
-    ws.merge_cells(start_row=1, start_column=14, end_row=1, end_column=19)
-    ws.cell(row=1, column=20, value="Result")
-    ws.cell(row=1, column=21, value="Why it counts")
-    ws.cell(row=1, column=22, value="Source")
+    """Sheet 2: Replay Summary (newest first).
 
-    style_header_row(ws, 1, 1, 22)
+    Columns: 1 Date | 2 Tournament | 3-8 Scouted Team | 9 Player | 10 vs | 11 Opponent
+             | 12-17 Opponent Team | 18 Turns | 19 Why it counts (hidden) | 20 Source (hidden)
+    """
+    last_col = 20
+    ws.cell(row=1, column=1, value="Date")
+    ws.cell(row=1, column=2, value="Tournament")
+    ws.cell(row=1, column=3, value="Scouted Team")
+    ws.merge_cells(start_row=1, start_column=3, end_row=1, end_column=8)
+    ws.cell(row=1, column=9, value="Player")
+    ws.cell(row=1, column=10, value="vs")
+    ws.cell(row=1, column=11, value="Opponent")
+    ws.cell(row=1, column=12, value="Opponent Team")
+    ws.merge_cells(start_row=1, start_column=12, end_row=1, end_column=17)
+    ws.cell(row=1, column=18, value="Turns")
+    ws.cell(row=1, column=19, value="Why it counts")
+    ws.cell(row=1, column=20, value="Source")
 
-    # Set column widths
-    sprite_cols = [5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 19]
-    for c in sprite_cols:
-        ws.column_dimensions[get_column_letter(c)].width = 7.0
+    style_header_row(ws, 1, 1, last_col)
+
+    for c in [*range(3, 9), *range(12, 18)]:
+        ws.column_dimensions[get_column_letter(c)].width = SPRITE_COL_WIDTH
 
     fixed_widths = {
-        1: 25.0,
-        2: 13.0,
-        3: 12.0,
-        4: 8.0,
+        1: 14.0,
+        2: 42.0,
+        9: 18.0,
+        10: 5.0,
         11: 18.0,
-        12: 5.0,
-        13: 18.0,
-        20: 10.0,
-        21: 60.0,
-        22: 16.0,
+        18: 8.0,
+        19: 60.0,
+        20: 16.0,
     }
     for col_num, width in fixed_widths.items():
         ws.column_dimensions[get_column_letter(col_num)].width = width
+
+    # Kept for filtering/auditing, hidden from the visible layout (and from rendered PNGs)
+    ws.column_dimensions["S"].hidden = True
+    ws.column_dimensions["T"].hidden = True
 
     confirmed = sort_matches_newest_first(results.get("confirmed") or [])
 
     for idx, m in enumerate(confirmed):
         r = idx + 2
-        ws.row_dimensions[r].height = 28.0
+        ws.row_dimensions[r].height = SPRITE_ROW_HEIGHT
 
         res_upper = (m.get("result") or "").upper()
-        if res_upper == "WIN":
-            row_fill = WIN_FILL
-        elif res_upper == "LOSS":
-            row_fill = LOSS_FILL
-        else:
-            row_fill = GREY_FILL
+        row_fill, strong_fill = result_fills(res_upper)
 
-        for c in range(1, 23):
+        for c in range(1, last_col + 1):
             cell = ws.cell(row=r, column=c)
             cell.fill = row_fill
             cell.font = REGULAR_FONT
-            cell.alignment = CENTER_ALIGN if c in (2, 3, 4, 12, 20, 22) else LEFT_ALIGN
+            cell.alignment = CENTER_ALIGN if c in (1, 10, 18, 20) else LEFT_ALIGN
 
-        # Col 1: Tournament/Week
+        # Col 1: Date, linked to the replay
+        c1 = ws.cell(row=r, column=1, value=format_date_display(m.get("date")))
+        link_cell(c1, get_replay_url(m))
+
+        # Col 2: Tournament, linked to the forum post (replay as fallback)
         label, link = get_forum_label(m)
-        c1 = ws.cell(row=r, column=1, value=label)
-        if link:
-            c1.hyperlink = link
-            c1.font = HYPERLINK_FONT
+        c2 = ws.cell(row=r, column=2, value=label)
+        c2.alignment = LEFT_WRAP_ALIGN  # long thread titles wrap instead of spilling over the sprites
+        link_cell(c2, link)
 
-        # Col 2: Date
-        ws.cell(row=r, column=2, value=m.get("date", ""))
-
-        # Col 3: Format
-        ws.cell(row=r, column=3, value=m.get("formatid") or results.get("format", ""))
-
-        # Col 4: Turns
-        ws.cell(row=r, column=4, value=m.get("turn_count", ""))
-
-        # Cols 5..10: Scouted Team sprites
+        # Cols 3..8: Scouted Team sprites
         target_team = m.get("target_team") or m.get("p1_team") or []
         for slot in range(6):
-            col_num = 5 + slot
-            c_sprite = ws.cell(row=r, column=col_num, value=None)
+            c_sprite = ws.cell(row=r, column=3 + slot, value=None)
             if slot < len(target_team):
                 sp = extract_species(target_team[slot])
                 if sp:
                     embed_sprite(ws, sp, c_sprite.coordinate)
 
-        # Col 11: Scouted Player
-        ws.cell(row=r, column=11, value=m.get("player", ""))
+        # Col 9: Player, Col 10: vs, Col 11: Opponent
+        ws.cell(row=r, column=9, value=m.get("player", ""))
+        c_vs = ws.cell(row=r, column=10, value="vs")
+        c_vs.fill = VS_FILL
+        c_vs.font = VS_FONT
+        ws.cell(row=r, column=11, value=m.get("opponent", ""))
 
-        # Col 12: vs
-        ws.cell(row=r, column=12, value="vs")
+        # Winner's player cell gets the stronger shade (nobody on TIE / UNKNOWN)
+        if res_upper == "WIN":
+            winner_cell = ws.cell(row=r, column=9)
+        elif res_upper == "LOSS":
+            winner_cell = ws.cell(row=r, column=11)
+        else:
+            winner_cell = None
+        if winner_cell is not None:
+            winner_cell.fill = strong_fill
+            winner_cell.font = Font(name="Calibri", size=11, bold=True)
 
-        # Col 13: Opponent
-        ws.cell(row=r, column=13, value=m.get("opponent", ""))
-
-        # Cols 14..19: Opponent Team sprites
+        # Cols 12..17: Opponent Team sprites
         opponent_team = m.get("opponent_team") or m.get("p2_team") or []
         for slot in range(6):
-            col_num = 14 + slot
-            c_sprite = ws.cell(row=r, column=col_num, value=None)
+            c_sprite = ws.cell(row=r, column=12 + slot, value=None)
             if slot < len(opponent_team):
                 sp = extract_species(opponent_team[slot])
                 if sp:
                     embed_sprite(ws, sp, c_sprite.coordinate)
 
-        # Col 20: Result
-        ws.cell(row=r, column=20, value=m.get("result", ""))
+        # Col 18: Turns
+        ws.cell(row=r, column=18, value=m.get("turn_count", ""))
 
-        # Col 21: Why it counts
-        c21 = ws.cell(row=r, column=21, value=m.get("why_it_counts", ""))
-        post_url = m.get("post_url")
-        if post_url:
-            c21.hyperlink = post_url
-            c21.font = HYPERLINK_FONT
+        # Col 19: Why it counts (hidden)
+        c19 = ws.cell(row=r, column=19, value=m.get("why_it_counts", ""))
+        link_cell(c19, m.get("post_url"))
 
-        # Col 22: Source
+        # Col 20: Source (hidden)
         raw_source = m.get("source")
         display_source = SOURCE_DISPLAY_MAP.get(raw_source, raw_source if raw_source is not None else "")
-        ws.cell(row=r, column=22, value=display_source)
+        ws.cell(row=r, column=20, value=display_source)
 
 
 def build_replay_links(ws, results: dict) -> None:
@@ -377,9 +426,7 @@ def build_replay_links(ws, results: dict) -> None:
 
     confirmed = sort_matches_newest_first(results.get("confirmed") or [])
     for idx, m in enumerate(confirmed, start=2):
-        url = m.get("replay_url") or (
-            f"https://replay.pokemonshowdown.com/{m.get('replay_id')}" if m.get("replay_id") else ""
-        )
+        url = get_replay_url(m)
         c = ws.cell(row=idx, column=1, value=url)
         if url:
             c.hyperlink = url
@@ -664,34 +711,30 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
                 tag_text = "UNKNOWN"
                 tag_fill = GREY_FILL
 
-        # Header row (row 1 of block)
+        # Header row (row 1 of block): Tournament | Date | Player | vs | Opponent | Turns | result tag
+        row_fill, strong_fill = result_fills(tag_text)
         ws.row_dimensions[start_row].height = 25.0
+        for c in range(1, 8):
+            cell = ws.cell(row=start_row, column=c)
+            cell.fill = row_fill
+            cell.font = REGULAR_FONT
+            cell.alignment = CENTER_ALIGN if c in (2, 4, 6) else LEFT_ALIGN
 
         label, link = get_forum_label(m)
-        cell_a = ws.cell(row=start_row, column=1, value=label)
-        if link:
-            cell_a.hyperlink = link
-            cell_a.font = HYPERLINK_FONT
-        else:
-            cell_a.font = REGULAR_FONT
-        cell_a.alignment = LEFT_ALIGN
+        link_cell(ws.cell(row=start_row, column=1, value=label), link)
+        link_cell(ws.cell(row=start_row, column=2, value=format_date_display(m.get("date"))),
+                  get_replay_url(m))
 
-        date_str = str(m.get("date") or "")
-        fmt_str = str(m.get("formatid") or results.get("format") or "")
-        header_parts = [f"{p_first} vs {p_second}"]
-        if date_str:
-            header_parts.append(date_str)
-        if fmt_str:
-            header_parts.append(fmt_str)
-        header_text = "  ".join(header_parts)
-
-        ws.merge_cells(start_row=start_row, start_column=2, end_row=start_row, end_column=6)
-        for c in range(2, 7):
-            c_hdr = ws.cell(row=start_row, column=c)
-            c_hdr.fill = HEADER_FILL
-            c_hdr.font = HEADER_FONT
-            c_hdr.alignment = HEADER_ALIGN
-        ws.cell(row=start_row, column=2, value=header_text)
+        c_first = ws.cell(row=start_row, column=3, value=p_first)
+        c_vs = ws.cell(row=start_row, column=4, value="vs")
+        c_vs.fill = VS_FILL
+        c_vs.font = VS_FONT
+        c_second = ws.cell(row=start_row, column=5, value=p_second)
+        winner_cell = c_first if tag_text == "WIN" else c_second if tag_text == "LOSS" else None
+        if winner_cell is not None:
+            winner_cell.fill = strong_fill
+            winner_cell.font = tag_font
+        ws.cell(row=start_row, column=6, value=m.get("turn_count") or None)
 
         c_tag = ws.cell(row=start_row, column=7, value=tag_text)
         c_tag.fill = tag_fill
@@ -700,7 +743,9 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
 
         # Row 2 of block: Sprites
         sprite_row = start_row + 1
-        ws.row_dimensions[sprite_row].height = 28.0
+        ws.row_dimensions[sprite_row].height = SPRITE_ROW_HEIGHT
+        for c in range(1, 8):
+            ws.cell(row=sprite_row, column=c).fill = row_fill
         ws.cell(row=sprite_row, column=1, value=None)
 
         slots_data = []
@@ -768,6 +813,7 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
             lbl_cell = ws.cell(row=r, column=1, value=row_label)
             lbl_cell.font = REGULAR_FONT
             lbl_cell.alignment = LEFT_ALIGN
+            lbl_cell.fill = row_fill
 
             for slot in range(6):
                 col_num = 2 + slot
@@ -775,6 +821,8 @@ def build_teams_details(ws, results: dict, side: str = "target_team") -> None:
                 slot_cell = ws.cell(row=r, column=col_num, value=val if val else None)
                 slot_cell.font = REGULAR_FONT
                 slot_cell.alignment = CENTER_ALIGN
+                slot_cell.fill = row_fill
+            ws.cell(row=r, column=7).fill = row_fill
 
         start_row += 11
 

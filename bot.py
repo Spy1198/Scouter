@@ -16,12 +16,13 @@ import discord
 from discord import app_commands
 
 from bot_config import BotConfig, ConfigError, check_subforums_file, is_authorised, load_config
+from db import ScoutingDB
 from drive_upload import upload_to_drive
 from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, run_scout
 from sheet_menu import make_sheet_menu
 from sheet_render import SheetRenderer
 from summary import summarize
-from validation import DEFAULT_FORMAT, ScoutRequest, ValidationError, validate_request
+from validation import DEFAULT_FORMAT, ScoutRequest, ValidationError, validate_player, validate_request
 
 logger = logging.getLogger("scout.bot")
 
@@ -58,6 +59,34 @@ def handle_scout_request(
     return True, message, request
 
 
+def handle_alt_remove(
+    user_id: int,
+    config: BotConfig,
+    *,
+    player: Optional[str],
+    alt: Optional[str],
+    db_path: str = os.path.join(SCOUT_DIR, DEFAULT_DB),
+) -> str:
+    """/scout-alt-remove: allow-list, validate both names, tombstone the bot_alts row. Returns the ephemeral text."""
+    if not is_authorised(user_id, config):
+        return NOT_AUTHORISED
+    try:
+        p = validate_player(player)
+        a = validate_player(alt)
+    except ValidationError as e:
+        return f"Invalid input: {e}"
+    try:
+        outcome = ScoutingDB(db_path).remove_bot_alt_by_name(p, a)
+    except Exception:
+        logger.exception("alt remove failed")
+        return "Could not remove the alt (database error)."
+    if outcome == "removed":
+        return f"Removed `{a}` from `{p}`'s auto-found alts. It will not be re-added."
+    if outcome == "already_removed":
+        return f"`{a}` was already removed for `{p}`."
+    return f"Not found: no auto-found alt `{a}` for `{p}`."
+
+
 RUN_TIMEOUT = DEFAULT_TIMEOUT  # 840 s: the runner kills scout.py after this
 BACKSTOP_GRACE = 30  # extra seconds before the handler cancels a runner that itself hangs (840 + 30 < 900)
 PUBLISHABLE_PROBLEMS = frozenset({"truncated"})  # the only problem that still gets a report (with a warning)
@@ -70,8 +99,8 @@ def is_publishable(result: RunResult) -> bool:
 
 
 def timeout_message(player: str, seconds: float) -> str:
-    return (f"Scout for `{player}` timed out after {int(seconds // 60)} minutes and was stopped. "
-            "Nothing was uploaded. Try again; pages already fetched are cached.")
+    return (f"Scout for `{player}` timed out after {int(seconds // 60)} minutes and was stopped, so the run was partial. "
+            "Nothing was uploaded. Re-running continues from the pages already cached.")
 
 
 def failure_message(result: RunResult, player: str) -> str:
@@ -336,6 +365,13 @@ class ScoutBot(discord.Client):
                 interaction.user.id, InteractionResponder(interaction),
                 player=player, format=format, tour=tour, since=since, format_filter=format_filter,
             )
+
+        @self.tree.command(name="scout-alt-remove", description="Remove an auto-found alt from a player", guild=guild)
+        @app_commands.describe(player="Player the alt was found for", alt="Alt name to remove")
+        async def alt_remove_command(interaction: discord.Interaction, player: str, alt: str):
+            text = handle_alt_remove(interaction.user.id, self.config, player=player, alt=alt,
+                                     db_path=self.service.db_path)
+            await InteractionResponder(interaction).reject(text)
 
     async def setup_hook(self) -> None:
         synced = await self.tree.sync(guild=discord.Object(id=self.config.guild_id))

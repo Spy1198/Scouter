@@ -78,7 +78,7 @@ class TestBuildArgv(unittest.TestCase):
         argv = build_argv(make_request(), "/tmp/j.json", "cold", python="PY")
         self.assertEqual(argv[:2], ["PY", "scout.py"])
         for expected in ["--player=SorRel", "--format=gen9ou", "--subforums=all", "--crawl-approved",
-                         "--since=2025-11-16", "--max-requests=400", "--max-replay-fetches=200",
+                         "--since=2025-11-16", "--max-requests=200", "--max-replay-fetches=100",
                          "--yes", "--excel", "--output=/tmp/j.json", "--db=scout.db",
                          "--no-format-filter", "--truncate-to-cap"]:
             self.assertIn(expected, argv)
@@ -288,10 +288,24 @@ class TestTimeoutAndCancel(RunnerTestCase):
 
 class TestModuleConstants(unittest.TestCase):
     def test_tiers(self):
-        self.assertEqual(scout_runner.TIERS, {"cold": (400, 200), "cached": (50, 25)})
+        self.assertEqual(scout_runner.TIERS, {"cold": (200, 100), "cached": (50, 25)})
 
     def test_default_timeout_inside_discord_window(self):
         self.assertEqual(scout_runner.DEFAULT_TIMEOUT, 840)
+
+    def test_cached_tier_unchanged(self):
+        self.assertEqual(scout_runner.TIERS["cached"], (50, 25))
+
+    def test_cold_tier_fits_timeout_worst_case(self):
+        req, fetches = scout_runner.TIERS["cold"]
+        worst_case = req * 2.7 + fetches * 1.6 + 30  # thread-page time for every request, 30 s overhead
+        self.assertLessEqual(worst_case, scout_runner.DEFAULT_TIMEOUT * 0.9)
+
+    def test_cold_argv_follows_tiers(self):
+        req, fetches = scout_runner.TIERS["cold"]
+        argv = build_argv(make_request(), "/tmp/j.json", "cold")
+        self.assertIn(f"--max-requests={req}", argv)
+        self.assertIn(f"--max-replay-fetches={fetches}", argv)
 
 
 if __name__ == "__main__":

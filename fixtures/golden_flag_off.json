@@ -1,0 +1,293 @@
+{
+ "plain": {
+  "confirmed": [
+   {
+    "alt_source": null,
+    "date": "2026-04-12",
+    "formatid": "gen9ou",
+    "link_type": "replay",
+    "opponent": "Bob",
+    "opponent_team": [
+     {
+      "ability": "Good as Gold",
+      "brought": true,
+      "item": "Air Balloon",
+      "moves": [
+       "Shadow Ball"
+      ],
+      "species": "Gholdengo",
+      "tera_type": "Steel"
+     }
+    ],
+    "p1_team": [
+     {
+      "ability": "Protosynthesis",
+      "brought": true,
+      "item": "Booster Energy",
+      "moves": [
+       "Ice Spinner"
+      ],
+      "species": "Great Tusk",
+      "tera_type": "Ice"
+     }
+    ],
+    "p2_team": [
+     {
+      "ability": "Good as Gold",
+      "brought": true,
+      "item": "Air Balloon",
+      "moves": [
+       "Shadow Ball"
+      ],
+      "species": "Gholdengo",
+      "tera_type": "Steel"
+     }
+    ],
+    "player": "Embery",
+    "post_id": "post-2",
+    "post_url": null,
+    "replay_id": "smogtours-gen9ou-900001",
+    "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen9ou-900001",
+    "result": "WIN",
+    "round_label": "Round 1",
+    "source": "forum",
+    "target_team": [
+     {
+      "ability": "Protosynthesis",
+      "brought": true,
+      "item": "Booster Energy",
+      "moves": [
+       "Ice Spinner"
+      ],
+      "species": "Great Tusk",
+      "tera_type": "Ice"
+     }
+    ],
+    "thread_id": "999",
+    "thread_title": "OST Round 1",
+    "turn_count": 1,
+    "uploadtime": 1776000001,
+    "why_it_counts": "Player 'Embery' matches target player 'Embery'; found in thread 'OST Round 1'",
+    "why_not_labelled": null,
+    "winner": "Embery"
+   }
+  ],
+  "format": "gen9ou",
+  "scouted_alts": [
+   "Embery"
+  ],
+  "scouted_alts_map": {
+   "embery": "Embery"
+  },
+  "showdown_names_used": [
+   "Embery"
+  ],
+  "since": "0",
+  "since_timestamp": 0,
+  "stats": {
+   "alts": 1,
+   "confirmed_count": 1,
+   "losses": 0,
+   "missing_log": 0,
+   "other_format": 0,
+   "ties": 0,
+   "total_games": 1,
+   "total_replays": 1,
+   "unconfirmed_count": 0,
+   "unknown": 0,
+   "wins": 1
+  },
+  "suggested_alts": {
+   "strong": {},
+   "weak": {}
+  },
+  "target_player": "Embery",
+  "unconfirmed": []
+ },
+ "user_alt": {
+  "confirmed": [
+   {
+    "alt_source": null,
+    "date": "2026-04-12",
+    "formatid": "gen9ou",
+    "link_type": "replay",
+    "opponent": "Bob",
+    "opponent_team": [
+     {
+      "ability": "Good as Gold",
+      "brought": true,
+      "item": "Air Balloon",
+      "moves": [
+       "Shadow Ball"
+      ],
+      "species": "Gholdengo",
+      "tera_type": "Steel"
+     }
+    ],
+    "p1_team": [
+     {
+      "ability": "Protosynthesis",
+      "brought": true,
+      "item": "Booster Energy",
+      "moves": [
+       "Ice Spinner"
+      ],
+      "species": "Great Tusk",
+      "tera_type": "Ice"
+     }
+    ],
+    "p2_team": [
+     {
+      "ability": "Good as Gold",
+      "brought": true,
+      "item": "Air Balloon",
+      "moves": [
+       "Shadow Ball"
+      ],
+      "species": "Gholdengo",
+      "tera_type": "Steel"
+     }
+    ],
+    "player": "Embery",
+    "post_id": "post-2",
+    "post_url": null,
+    "replay_id": "smogtours-gen9ou-900001",
+    "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen9ou-900001",
+    "result": "WIN",
+    "round_label": "Round 1",
+    "source": "forum",
+    "target_team": [
+     {
+      "ability": "Protosynthesis",
+      "brought": true,
+      "item": "Booster Energy",
+      "moves": [
+       "Ice Spinner"
+      ],
+      "species": "Great Tusk",
+      "tera_type": "Ice"
+     }
+    ],
+    "thread_id": "999",
+    "thread_title": "OST Round 1",
+    "turn_count": 1,
+    "uploadtime": 1776000001,
+    "why_it_counts": "Player 'Embery' matches target player 'Embery'; found in thread 'OST Round 1'",
+    "why_not_labelled": null,
+    "winner": "Embery"
+   },
+   {
+    "alt_source": "user",
+    "date": "2026-04-12",
+    "formatid": "gen9ou",
+    "link_type": "replay",
+    "opponent": "Carol",
+    "opponent_team": [
+     {
+      "ability": "Good as Gold",
+      "brought": true,
+      "item": "Air Balloon",
+      "moves": [
+       "Shadow Ball"
+      ],
+      "species": "Gholdengo",
+      "tera_type": "Steel"
+     }
+    ],
+    "p1_team": [
+     {
+      "ability": "Protosynthesis",
+      "brought": true,
+      "item": "Booster Energy",
+      "moves": [
+       "Ice Spinner"
+      ],
+      "species": "Great Tusk",
+      "tera_type": "Ice"
+     }
+    ],
+    "p2_team": [
+     {
+      "ability": "Good as Gold",
+      "brought": true,
+      "item": "Air Balloon",
+      "moves": [
+       "Shadow Ball"
+      ],
+      "species": "Gholdengo",
+      "tera_type": "Steel"
+     }
+    ],
+    "player": "Me Ember",
+    "post_id": "post-3",
+    "post_url": null,
+    "replay_id": "smogtours-gen9ou-900002",
+    "replay_url": "https://replay.pokemonshowdown.com/smogtours-gen9ou-900002",
+    "result": "LOSS",
+    "round_label": "Round 1",
+    "source": "forum",
+    "target_team": [
+     {
+      "ability": "Protosynthesis",
+      "brought": true,
+      "item": "Booster Energy",
+      "moves": [
+       "Ice Spinner"
+      ],
+      "species": "Great Tusk",
+      "tera_type": "Ice"
+     }
+    ],
+    "thread_id": "999",
+    "thread_title": "OST Round 1",
+    "turn_count": 1,
+    "uploadtime": 1776000002,
+    "why_it_counts": "user-asserted alt Me Ember; found in thread 'OST Round 1'",
+    "why_not_labelled": null,
+    "winner": "Carol"
+   }
+  ],
+  "format": "gen9ou",
+  "scouted_alts": [
+   {
+    "alt": "Embery",
+    "name": "Embery",
+    "source": "primary"
+   },
+   {
+    "alt": "Me Ember",
+    "name": "Me Ember",
+    "source": "user"
+   }
+  ],
+  "scouted_alts_map": {
+   "embery": "Embery",
+   "meember": "Me Ember"
+  },
+  "showdown_names_used": [
+   "Embery",
+   "Me Ember"
+  ],
+  "since": "0",
+  "since_timestamp": 0,
+  "stats": {
+   "alts": 2,
+   "confirmed_count": 2,
+   "losses": 1,
+   "missing_log": 0,
+   "other_format": 0,
+   "ties": 0,
+   "total_games": 2,
+   "total_replays": 2,
+   "unconfirmed_count": 0,
+   "unknown": 0,
+   "wins": 1
+  },
+  "suggested_alts": {
+   "strong": {},
+   "weak": {}
+  },
+  "target_player": "Embery",
+  "unconfirmed": []
+ }
+}

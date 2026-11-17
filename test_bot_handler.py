@@ -256,6 +256,15 @@ class TestPolicy(ServiceTestCase):
                   "spawn_failed", "no_output_json"]:
             self.assertFalse(is_publishable(make_result(problems=(p,))), msg=p)
 
+    def test_timeout_message_says_partial_and_rerun_continues(self):
+        msg = bot.timeout_message("A", 840)
+        for text in ["timed out", "14 minutes", "partial", "Nothing was uploaded",
+                     "Re-running continues from the pages already cached"]:
+            self.assertIn(text, msg)
+
+    def test_failure_message_for_timeout_uses_new_wording(self):
+        self.assertIn("partial", failure_message(make_result(problems=("timeout",)), "A"))
+
     def test_failure_message_priorities(self):
         self.assertEqual(failure_message(make_result(problems=("rate_limited", "nonzero_exit")), "A"),
                          RATE_LIMITED_MESSAGE)
