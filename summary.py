@@ -112,6 +112,27 @@ def _alt_names(results: dict) -> List[str]:
     return names
 
 
+def _bot_alt_lines(results: dict) -> List[str]:
+    """Summary lines for bot-found (Showdown-verified) alts; empty when there are none."""
+    rows = [r for r in (results.get("bot_alts") or []) if isinstance(r, dict) and r.get("name")]
+    if not rows:
+        return []
+    parts = []
+    for r in rows[:MAX_ALTS_SHOWN]:
+        if r.get("source") == "title":
+            how = 'title "formerly"'
+        else:
+            n = (r.get("evidence") or {}).get("recurrence_count")
+            how = f"forum pairing ×{n}" if isinstance(n, int) else "forum pairing recurrence"
+        parts.append(f"{escape_text(r['name'], 30)} ({how})")
+    more = f" (+{len(rows) - MAX_ALTS_SHOWN} more)" if len(rows) > MAX_ALTS_SHOWN else ""
+    lines = [f"Auto-found alts (Showdown-verified): {', '.join(parts)}{more}"]
+    cut = [escape_text(r["name"], 30) for r in rows if r.get("search_truncated")]
+    if cut:
+        lines.append(f"⚠ Alt search was cut short for: {', '.join(cut)}; their games may be incomplete.")
+    return lines
+
+
 def _fit(text: str, limit: int = DISCORD_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -149,6 +170,7 @@ def build_summary(
         lines.append(f"Alts: {shown}{more}")
     else:
         lines.append("Alts: none found")
+    lines.extend(_bot_alt_lines(results))
 
     crawled = parse_crawl_date(run.xlsx_path, local_tz)
     lines.append(
