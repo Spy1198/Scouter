@@ -34,6 +34,8 @@ from matcher import (
 from suggestions import suggest_alts
 from auto_alts import discover_auto_alts
 from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
+from alt_aliases import forum_alias_ids
+from alt_hints import probable_alt_hints
 from discover_alts import discover_alts as discover_bot_alts
 
 logger = logging.getLogger("scout.pipeline")
@@ -363,6 +365,12 @@ def run_pipeline(
     # Also add opponent-authored posts with replay links from matching thread pairings
     existing_post_ids = {p.get("post_id") for p in forum_posts if p.get("post_id")}
     known_target_ids = {cid for cid in discovered_alts.keys() if cid}
+    forum_alias_map: Dict[str, str] = {}
+    if bot_alts and db:
+        # Forum-side aliases ("formerly X" title) only recognise the player's pairings when admitting
+        # opponent-authored posts below; they are never Showdown names and never searched.
+        forum_alias_map = forum_alias_ids(db, player, known_target_ids)
+        known_target_ids = known_target_ids | set(forum_alias_map)
     thread_pairings_cache: Dict[str, List[Any]] = {}
 
     candidate_posts = db.get_posts_with_replay_links() if db else []
@@ -720,6 +728,10 @@ def run_pipeline(
         pairings_by_thread=pairings_by_thread,
         post_pairings=post_pairings,
     )
+
+    if bot_alts and db:
+        probable_alt_hints(unconfirmed, posts_by_id, all_pairing_posts, player, discovered_alts.keys(),
+                           forum_alias_map, [r["alt_id"] for r in db.get_bot_alts(player, "removed")])
 
     user_alt_ids = {to_id(ua) for ua in user_alts} if user_alts else set()
     target_id = to_id(player)

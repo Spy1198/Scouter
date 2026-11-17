@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from db import ScoutingDB
+from matcher import to_id
 from pipeline import run_pipeline
 from test_pipeline import _make_mock_replay_log
 
@@ -176,6 +177,91 @@ class TestFlagOn(BotAltsCase):
         with mock.patch("pipeline.bounded_replay_search", return_value=fake):
             res = self.run_it(discoverer=lambda **k: [decision("Foo", source="strong")], bot_alts=True)
         self.assertTrue(res["bot_alts"][0]["search_truncated"])
+
+
+R10_RID = "gen9ou-2700088097-sf62gyxxqhpyq3uxfb2t1l54a5yhpr7pw"
+
+
+class TestForumAlias(BotAltsCase):
+    """Round 10 shape: the opponent posts the replay; the pairing names the player's forum alias."""
+
+    def setUp(self):
+        super().setUp()
+        self.db.save_thread("1000", "OU Fall Seasonal - Round 10", "/forums/threads/r10.1000/", 1776000100)
+        self.db.save_post(post_id="r10-1", thread_id="1000", author="TPP", date="2026-10-12",
+                          content="Zed Alias vs Silezijor", replay_links=[], round_label="Round 10",
+                          text_raw="Zed Alias vs Silezijor")
+        self.db.save_post(post_id="r10-2", thread_id="1000", author="Silezijor", date="2026-10-13",
+                          content="replays", replay_links=[f"https://replay.pokemonshowdown.com/{R10_RID}"],
+                          round_label="Round 10", text_raw="replays")
+        self.db.upsert_bot_alt(PLAYER, "Zed Alias", "zedalias", "title", "pending", {"title_posts": 116})
+        self.fetched = []
+
+    def go(self, **kw):
+        return run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
+                            log_fetcher=lambda rid, **k: self.fetched.append(rid) or {},
+                            alt_discoverer=lambda **k: [], auto_confirm=True, **kw)
+
+    def test_flag_on_fetches_opponent_authored_replay(self):
+        self.go(bot_alts=True)
+        self.assertIn(R10_RID, self.fetched)
+
+    def test_flag_off_does_not(self):
+        self.go(bot_alts=False)
+        self.assertNotIn(R10_RID, self.fetched)
+
+    def test_alias_is_never_a_showdown_name_or_player_alt(self):
+        res = self.go(bot_alts=True)
+        self.assertNotIn("zedalias", {to_id(a) for a in res["scouted_alts"]})
+        self.assertNotIn("Zed Alias", self.search_calls)
+        self.assertNotIn("zed alias", self.db.get_player_alts(PLAYER))
+        self.assertEqual([r["status"] for r in self.db.get_bot_alts(PLAYER)], ["pending"])
+
+    def test_removed_alias_is_not_used(self):
+        self.db.remove_bot_alt(PLAYER, "zedalias")
+        self.go(bot_alts=True)
+        self.assertNotIn(R10_RID, self.fetched)
+
+    def test_cached_opponent_replay_becomes_forum_linked_only_with_flag_on(self):
+        rid = "smogtours-gen9ou-987582"
+        self.db.save_replay(rid, "gen9ou", 1776000200, ["Rollingmooncrest2", "Embery"], "Embery",
+                            _make_mock_replay_log("Rollingmooncrest2", "Embery", winner="Embery"))
+        self.db.save_post(post_id="r10-3", thread_id="1000", author="Rolling Mooncrest", date="2026-11-01",
+                          content="g", replay_links=[f"https://replay.pokemonshowdown.com/{rid}"],
+                          round_label="Round 10", text_raw="g")
+        self.db.save_post(post_id="r10-4", thread_id="1000", author="TPP", date="2026-10-12",
+                          content="Zed Alias vs Rolling Mooncrest", replay_links=[], round_label="Round 10",
+                          text_raw="Zed Alias vs Rolling Mooncrest")
+
+        def source(res):
+            return [m.get("source") for m in res["confirmed"] if str(m.get("replay_id", "")).endswith("987582")]
+
+        off, on = self.go(bot_alts=False), self.go(bot_alts=True)
+        self.assertNotEqual(source(off), source(on))
+        self.assertIn(source(on)[0], ("forum", "both"))
+
+
+class TestProbableAltHintPipeline(BotAltsCase):
+    def test_hint_only_with_flag_and_only_in_reason_text(self):
+        self.db.save_thread("2000", "TLT X - Week 1", "/forums/threads/tlt.2000/", 1776000100)
+        self.db.save_post(post_id="t-1", thread_id="2000", author="qehol", date="2026-10-20", content="Me Ember vs junowoc",
+                          replay_links=[], round_label="Bracket", text_raw="Zed Alias vs junowoc")
+        self.db.save_post(post_id="t-2", thread_id="2000", author="Embery", date="2026-10-24", content="sorry",
+                          replay_links=["https://replay.pokemonshowdown.com/smogtours-gen9ou-984081"],
+                          round_label="Week 1", text_raw="sorry")
+        self.db.save_replay("smogtours-gen9ou-984081", "gen9ou", 1776000300, ["uuriw k jod", "junowoc"],
+                            "junowoc", _make_mock_replay_log("uuriw k jod", "junowoc", winner="junowoc"))
+        self.db.upsert_bot_alt(PLAYER, "Zed Alias", "zedalias", "title", "pending")
+        off = run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
+                           log_fetcher=lambda *a, **k: {}, auto_confirm=True)
+        on = run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
+                          log_fetcher=lambda *a, **k: {}, bot_alts=True, alt_discoverer=lambda **k: [])
+        reasons = lambda res: [m["why_not_counted"] for m in res["unconfirmed"] if "uuriwkjod" in
+                               "".join(to_id(p) for p in m.get("players", []))]
+        self.assertTrue(reasons(off) and all("Probable alt" not in r for r in reasons(off)))
+        self.assertTrue(any("Probable alt: uuriw k jod (forum pairing evidence, 1 thread)" in r for r in reasons(on)))
+        self.assertEqual([r["status"] for r in self.db.get_bot_alts(PLAYER)], ["pending"])  # nothing applied
+        self.assertNotIn("uuriw k jod", self.db.get_player_alts(PLAYER))
 
 
 if __name__ == "__main__":
