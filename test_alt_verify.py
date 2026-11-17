@@ -126,35 +126,16 @@ class TestTruncatedFlag(unittest.TestCase):
         self.assertGreaterEqual(ALT_TOTAL_BUDGET_S, ALT_VERIFY_BUDGET_S)
 
 
-class TestBOnlySupported(unittest.TestCase):
-    DAY = 86400
-    OPP = {"bob", "cy", "di"}
+class TestOpponentIdLength(unittest.TestCase):
+    def test_ids_over_18_chars_dropped(self):
+        from alt_verify import target_opponent_ids
+        posts = [{"text_raw": "Embery vs Bob\nEmbery vs " + "gurorekeh" * 6}]
+        self.assertEqual(target_opponent_ids(posts, {"embery"}), {"bob"})
 
-    def games(self, n, days=2, who=("Me Ember", "Bob")):
-        return [item(f"gen9ou-{k}", who[0], who[1], ut=1_700_000_000 + (k % days) * self.DAY) for k in range(n)]
-
-    def test_supported(self):
-        from alt_verify import b_only_supported
-        ok, ev = b_only_supported("Me Ember", self.games(3), self.OPP, ["gen9ou-1"])
-        self.assertTrue(ok)
-        self.assertEqual((ev["corroborated"], ev["days"], ev["forum_linked"]), (3, 2, 1))
-
-    def test_too_few_games(self):
-        from alt_verify import b_only_supported
-        self.assertFalse(b_only_supported("Me Ember", self.games(2), self.OPP, ["gen9ou-1"])[0])
-
-    def test_single_day(self):
-        from alt_verify import b_only_supported
-        self.assertFalse(b_only_supported("Me Ember", self.games(5, days=1), self.OPP, ["gen9ou-1"])[0])
-
-    def test_no_forum_linked_game(self):
-        from alt_verify import b_only_supported
-        self.assertFalse(b_only_supported("Me Ember", self.games(5), self.OPP, ["gen9ou-999"])[0])
-
-    def test_games_vs_strangers_do_not_count(self):
-        from alt_verify import b_only_supported
-        self.assertFalse(b_only_supported("Me Ember", self.games(5, who=("Me Ember", "Zed")), self.OPP,
-                                          ["gen9ou-1"])[0])
+    def test_exactly_18_chars_kept(self):
+        from alt_verify import target_opponent_ids
+        name = "a" * 18
+        self.assertEqual(target_opponent_ids([{"text_raw": f"Embery vs {name}"}], {"embery"}), {name})
 
 
 if __name__ == "__main__":

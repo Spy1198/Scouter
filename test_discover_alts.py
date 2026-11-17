@@ -49,48 +49,56 @@ class TestBOnly(unittest.TestCase):
         self.assertEqual(d, [])
 
 
-def bgames(n, days=2, cand="Bb"):
-    return [{"id": f"gen9ou-{k}", "players": [cand, "Bob"], "uploadtime": 1_700_000_000 + (k % days) * 86400}
-            for k in range(n)]
+from test_alt_forum_evidence import REAL, build
+
+BWEAK = {"strong": {}, "weak": {"youember": {"name": "you ember", "reason": "B_PAIRING only"}}}
+PUBLIC24 = [{"id": f"gen9ou-{k}", "players": ["you ember", f"Rand{k}"], "uploadtime": 1_700_000_000 + k * 86400}
+            for k in range(24)]  # Showdown games that are NOT forum-linked
 
 
-BPOST = [{"thread_id": "1", "author": "Embery", "text_raw": "Embery vs Bob",
-          "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-1"]}]
-BWEAK = {"strong": {}, "weak": {"bb": {"name": "Bb", "reason": "B_PAIRING only"}}}
+def run_local(games=REAL, auto=BWEAK, search=None, titles=None, **kw):
+    posts, rows = build(games)
+    return run(auto=auto, posts=posts, db_or_rows=rows, known=["fesatamubo"], titles=titles,
+               search=search or search_with(PUBLIC24), **kw)
 
 
 class TestBOnlyPromotion(unittest.TestCase):
-    def test_supported_b_only_applies_with_search_items(self):
-        items = bgames(4)
-        d = run(auto=BWEAK, posts=BPOST, search=search_with(items))
-        self.assertEqual([(x["id"], x["status"], x["source"]) for x in d], [("bb", "applied", "pairing")])
-        self.assertEqual(d[0]["search_items"], items)
-        self.assertEqual(d[0]["evidence"]["reason"], "B_PAIRING+showdown")
+    def test_real_case_applies_from_cached_forum_links(self):
+        d = run_local()
+        self.assertEqual([(x["id"], x["status"], x["source"]) for x in d], [("youember", "applied", "pairing")])
+        self.assertEqual((d[0]["evidence"]["games"], d[0]["evidence"]["threads"]), (9, 4))
+        self.assertEqual(d[0]["search_items"], PUBLIC24)  # secondary search reused by the pipeline
 
-    def test_no_showdown_support_stays_candidate(self):
-        for items in ([], bgames(2), bgames(5, days=1)):
-            d = run(auto=BWEAK, posts=BPOST, search=search_with(items))
-            self.assertEqual([x["status"] for x in d], ["candidate"], items)
-            self.assertEqual(d[0]["search_items"], [])
-
-    def test_forum_unlinked_games_stay_candidate(self):
-        posts = [{"thread_id": "1", "author": "Embery", "text_raw": "Embery vs Bob"}]
-        d = run(auto=BWEAK, posts=posts, search=search_with(bgames(5)))
-        self.assertEqual(d[0]["status"], "candidate")
-
-    def test_skipped_search_is_pending_never_applied(self):
-        d = run(auto=BWEAK, posts=BPOST, search=search_with(bgames(5), skipped=True, reason="deadline"))
-        self.assertEqual((d[0]["status"], d[0]["evidence"]["skipped"]), ("pending", "deadline"))
-        self.assertIn("elapsed_s", d[0]["evidence"])
+    def test_stranger_in_two_threads_not_applied_and_not_rescued_by_search(self):
+        d = run_local(games=[g for g in REAL if g[0] in ("3788326", "3789018")])
+        self.assertEqual([x["status"] for x in d], ["candidate"])
         self.assertEqual(d[0]["search_items"], [])
 
-    def test_removed_b_only_not_searched(self):
-        calls = []
-        d = run(auto=BWEAK, posts=BPOST, removed_ids=["bb"],
-                search=lambda *a, **k: calls.append(1) or {"items": [], "skipped": False})
-        self.assertEqual((d, calls), ([], []))
+    def test_showdown_games_alone_never_apply(self):
+        d = run_local(games=[], search=search_with(PUBLIC24))
+        self.assertEqual([x["status"] for x in d], ["candidate"])
 
-    def test_b_only_searched_before_titles_and_total_capped(self):
+    def test_skipped_search_never_blocks(self):
+        d = run_local(search=search_with([], skipped=True, reason="deadline"))
+        self.assertEqual(d[0]["status"], "applied")
+        self.assertEqual(d[0]["evidence"]["search_skipped"], "deadline")
+
+    def test_search_contradiction_blocks(self):
+        items = [{"id": "g", "players": ["you ember", "Embery"], "uploadtime": 1}]
+        d = run_local(search=search_with(items))
+        self.assertEqual((d[0]["status"], d[0]["evidence"]["reject"]), ("candidate", "contradiction"))
+
+    def test_round_exclusivity_rejects_without_search(self):
+        calls = []
+        d = run_local(games=REAL + [("3789018", "gen9ou-111-tgt", ["Embery", "IOGUHER"], 16)],
+                      search=lambda *a, **k: calls.append(1) or {"items": [], "skipped": False})
+        self.assertEqual((d[0]["status"], d[0]["evidence"]["reject"], calls), ("candidate", "round_exclusivity", []))
+
+    def test_removed_b_only_not_checked(self):
+        d = run_local(removed_ids=["youember"])
+        self.assertEqual(d, [])
+
+    def test_failing_b_only_not_searched_and_caps_hold(self):
         calls = []
 
         def s(name, *a, **k):
@@ -98,10 +106,9 @@ class TestBOnlyPromotion(unittest.TestCase):
             return {"items": [], "skipped": False, "reason": ""}
 
         weak = {f"b{i}": {"name": f"B{i}", "reason": "B_PAIRING only"} for i in range(5)}
-        d = run(auto={"strong": {}, "weak": weak}, posts=BPOST, search=s,
-                titles={"Aaa": 3, "Bbb": 2, "Ccc": 1})
-        self.assertEqual(calls, ["B0", "B1", "B2", "Aaa", "Bbb"])
-        self.assertEqual(len(d), 5 + 2)  # b3/b4 recorded unsearched; titles beyond the cap dropped
+        d = run_local(auto={"strong": {}, "weak": weak}, search=s, titles={"Aaa": 3, "Bbb": 2, "Ccc": 1})
+        self.assertEqual(calls, ["Aaa", "Bbb", "Ccc"])  # B-only without local support costs no search
+        self.assertEqual(len([x for x in d if x["source"] == "strong"]), 5)
         self.assertTrue(all(x["status"] == "candidate" for x in d if x["source"] == "strong"))
 
     def test_budget_clock_starts_after_auto_discovery(self):
@@ -109,7 +116,7 @@ class TestBOnlyPromotion(unittest.TestCase):
         seen = {}
 
         def slow_auto(**kw):
-            t[0] += 50.0  # slow scan: would have eaten a clock started before it
+            t[0] += 50.0
             return {"strong": {}, "weak": {}}
 
         def s(name, *a, **k):
@@ -123,6 +130,24 @@ class TestBOnlyPromotion(unittest.TestCase):
 
     def test_budget_constants(self):
         self.assertEqual((da.ALT_HARD_CAP_S, da.ALT_VERIFY_BUDGET_S, da.ALT_PER_CANDIDATE_S), (60, 60, 25))
+
+
+class TestTitleLocalRule(unittest.TestCase):
+    def test_title_with_local_games_applied_source_title(self):
+        d = run_local(auto=None, titles={"you ember": 100})
+        self.assertEqual([(x["id"], x["status"], x["source"]) for x in d], [("youember", "applied", "title")])
+        self.assertEqual(d[0]["evidence"]["title_posts"], 100)
+
+    def test_title_without_local_games_uses_showdown_path(self):
+        d = run_local(games=[], auto=None, titles={"Me Ember": 116}, search=search_with([]))
+        self.assertEqual([(x["status"], x["evidence"].get("corroborated")) for x in d], [("candidate", 0)])
+
+    def test_title_that_is_target_opponent_is_dropped_without_search(self):
+        calls = []
+        posts, rows = build(REAL, extra_posts=[{"thread_id": "3788326", "author": "x", "text_raw": "Embery vs You Ember"}])
+        d = run(auto=None, posts=posts, db_or_rows=rows, known=["fesatamubo"], titles={"you ember": 5},
+                search=lambda *a, **k: calls.append(1) or {"items": [GAME], "skipped": False})
+        self.assertEqual((d, calls), ([], []))  # is_valid_alt_name already rejects the target's opponent
 
 
 class TestTitleSource(unittest.TestCase):

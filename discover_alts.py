@@ -4,10 +4,12 @@ Sources:
   strong  - auto_alts STRONG (A_PERSPECTIVE + B_PAIRING on one cached replay) AND recurrence >= 2
   title   - forum "formerly X" user title, applied only if a Showdown replay search for X returns
             games corroborated by this player's forum pairings
-  pairing - B_PAIRING-only candidate, applied only if bounded Showdown search shows >= 3 games vs
-            the target's forum opponents on >= 2 distinct days, one of them linked in the forum
-            (alt_verify.b_only_supported). Without that support it stays "candidate"; if the search
-            could not finish it is "pending". Never applied on forum evidence alone.
+            Titles first try the local rule below; otherwise this Showdown path.
+  pairing - B_PAIRING-only candidate, applied only on the local forum-linked rule
+            (alt_forum_evidence.forum_linked_support): >= 3 cached replays linked in the target's forum
+            threads, on >= 2 days, in >= 3 threads, against >= 3 opponents, no round-exclusivity or
+            contradiction problem. Showdown search is secondary: it can add games or contradict, a
+            skipped search never blocks, and it never promotes a candidate that fails the local rule.
 
 Statuses: applied | pending (could not verify in budget) | candidate (seen, not applied).
 """
@@ -17,17 +19,17 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from alt_titles import title_candidates_for_target
+from alt_forum_evidence import HARD_REJECTS, forum_linked_support, search_contradiction
 from alt_verify import (
     ALT_HARD_CAP_S,
     ALT_PER_CANDIDATE_S,
     ALT_VERIFY_BUDGET_S,
     TITLE_MIN_CORROBORATED,
-    b_only_supported,
     bounded_replay_search,
     corroborated_replays,
     target_opponent_ids,
 )
-from auto_alts import _extract_all_post_replay_ids, discover_auto_alts, is_valid_alt_name
+from auto_alts import discover_auto_alts, is_valid_alt_name
 from matcher import strip_clan_tag, to_id
 
 MIN_STRONG_RECURRENCE = 2
@@ -113,11 +115,29 @@ def discover_alts(
                       deadline=min(effective_deadline, now() + ALT_PER_CANDIDATE_S))
 
     opponent_ids = target_opponent_ids(posts, known)
-    forum_rids: set = set()
-    for p in posts:
-        forum_rids.update(r.lower() for r in _extract_all_post_replay_ids(p))
 
-    # B-only candidates: searched first (they already have forum pairing evidence), name order
+    def local_decision(name: str, source: str, base: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Local forum-linked rule. Returns a final decision, or None to fall through (only when the
+        evidence merely falls below the thresholds)."""
+        ok, ev = forum_linked_support(name, target, known, posts, db_or_rows, removed)
+        if not ok:
+            if ev.get("reject") in HARD_REJECTS:
+                return _decision(name, "strong" if source == "pairing" else source, "candidate", {**base, **ev})
+            return None
+        items: List[Dict[str, Any]] = []
+        extra: Dict[str, Any] = {}
+        if searches < MAX_SEARCHES:
+            res = do_search(name)  # secondary: may add games or contradict; never blocks
+            if res.get("skipped"):
+                extra = {"search_skipped": res.get("reason"), **timing()}
+            else:
+                items = res.get("items") or []
+                if search_contradiction(name, items, known):
+                    return _decision(name, "strong" if source == "pairing" else source, "candidate",
+                                     {**base, **ev, "reject": "contradiction"})
+        return _decision(name, source, "applied", {**base, **ev, **extra}, items)
+
+    # B-only candidates: checked first (they already have forum pairing evidence), name order
     b_only = []
     for cid, info in (auto.get("weak") or {}).items():
         if cid in removed or cid in known or cid in seen:
@@ -127,21 +147,8 @@ def discover_alts(
             b_only.append(info.get("name") or cid)
     for i, name in enumerate(sorted(b_only)):
         base = {"reason": "B_PAIRING only"}
-        if i >= MAX_B_CANDIDATES or searches >= MAX_SEARCHES:
-            decisions.append(_decision(name, "strong", "candidate", base))
-            continue
-        res = do_search(name)
-        if res.get("skipped"):
-            decisions.append(_decision(name, "pairing", "pending",
-                                       {**base, "skipped": res.get("reason"), **timing()}))
-            continue
-        items = res.get("items") or []
-        ok, ev = b_only_supported(name, items, opponent_ids, forum_rids)
-        if ok:
-            decisions.append(_decision(name, "pairing", "applied",
-                                       {"reason": "B_PAIRING+showdown", **ev}, items))
-        else:
-            decisions.append(_decision(name, "strong", "candidate", {**base, **ev}))
+        d = local_decision(name, "pairing", {"reason": "B_PAIRING+forum_linked"}) if i < MAX_B_CANDIDATES else None
+        decisions.append(d or _decision(name, "strong", "candidate", base))
 
     # S2: "formerly X" titles
     try:
@@ -155,11 +162,17 @@ def discover_alts(
             continue
         if not is_valid_alt_name(name, target, known, opponent_ids):
             continue
-        if tried >= MAX_TITLE_CANDIDATES or searches >= MAX_SEARCHES:
+        if tried >= MAX_TITLE_CANDIDATES:
             break
         tried += 1
         seen.add(cid)
         base = {"title_posts": count}
+        d = local_decision(name, "title", {**base, "reason": "title+forum_linked"})
+        if d is not None:
+            decisions.append(d)
+            continue
+        if searches >= MAX_SEARCHES:
+            break
         res = do_search(name)
         if res.get("skipped"):
             decisions.append(_decision(name, "title", "pending",
