@@ -22,6 +22,7 @@ from config import (
 )
 from db import ScoutingDB
 from fetcher import fetch_replay_search, fetch_replay_log
+from replay_fetch_pool import fetch_logs_in_order
 from crawler import SmogonCrawler, parse_since_timestamp
 from parser import parse_replay_log
 from matcher import (
@@ -39,6 +40,11 @@ from alt_hints import probable_alt_hints
 from discover_alts import discover_alts as discover_bot_alts
 
 logger = logging.getLogger("scout.pipeline")
+
+
+def log_timing(phase: str, started: float) -> None:
+    """One `[TIMING] phase=... seconds=...` line on stderr (log only; stdout and the JSON are unchanged)."""
+    logger.info("[TIMING] phase=%s seconds=%.1f", phase, time.monotonic() - started)
 
 
 def extract_format_from_replay_id(replay_id: str) -> Optional[str]:
@@ -263,6 +269,7 @@ def run_pipeline(
     bot_alts: bool = False,
     alt_deadline: Optional[float] = None,
     alt_discoverer: Optional[Callable] = None,
+    replay_workers: int = 1,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -351,7 +358,9 @@ def run_pipeline(
             crawl_kwargs["title_exclude"] = title_exclude
         if max_thread_pages != 5:
             crawl_kwargs["max_thread_pages"] = max_thread_pages
+        _t_crawl = time.monotonic()
         crawl_results = crawler.crawl(subforums, **crawl_kwargs)
+        log_timing("forum_crawl", _t_crawl)
         threads_map = crawl_results.get("threads", {})
 
         # Load posts matching player or known alts from DB or crawl
@@ -477,6 +486,7 @@ def run_pipeline(
     search_replay_ids: set[str] = set()
     forum_replay_ids: set[str] = set()
 
+    _t_search = time.monotonic()
     for round_num in range(max_alt_rounds):
         unsearched = [name for cid, name in discovered_alts.items() if cid not in searched_alts]
         if not unsearched:
@@ -558,6 +568,7 @@ def run_pipeline(
         if not new_alts_found:
             # No new alts discovered in this round; stop loop
             break
+    log_timing("showdown_search_and_alt_rounds", _t_search)
 
     # -------------------------------------------------------------
     # Step 2b: Confirm and fetch missing replay logs
@@ -625,8 +636,13 @@ def run_pipeline(
             )
 
     if not dry_run:
-        for rid in missing_replay_ids:
-            log_data = log_fetcher(rid, delay=delay)
+        _t_replays = time.monotonic()
+        if replay_workers > 1 and len(missing_replay_ids) > 1:
+            # Showdown host only; results come back in input order, so saves happen in the serial order.
+            fetched_logs = fetch_logs_in_order(missing_replay_ids, log_fetcher, workers=replay_workers, delay=delay)
+        else:
+            fetched_logs = ((rid, log_fetcher(rid, delay=delay)) for rid in missing_replay_ids)
+        for rid, log_data in fetched_logs:
             if log_data:
                 parsed = parse_replay_log(log_data)
                 p1 = parsed["players"][0] if (parsed and parsed.get("players")) else ""
@@ -642,10 +658,12 @@ def run_pipeline(
                     winner=winner,
                     log_data=log_data,
                 )
+        log_timing("replay_fetch", _t_replays)
 
     # -------------------------------------------------------------
     # Step 3: Final Classification & Output Assembly
     # -------------------------------------------------------------
+    _t_classify = time.monotonic()
     classifier_known = [name for cid, name in discovered_alts.items()
                         if cid not in auto_alt_ids and cid not in bot_alt_ids]
     final_classifier = MatchClassifier(
@@ -804,6 +822,7 @@ def run_pipeline(
             }
             for r in bot_alt_rows
         ]
+    log_timing("classification", _t_classify)
     truncated_threads = crawl_results.get("truncated_threads", [])
     if truncated_threads:
         res["truncated_threads"] = truncated_threads

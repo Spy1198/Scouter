@@ -19,7 +19,10 @@ ENV_TOKEN = "SCOUT_BOT_TOKEN"
 ENV_GUILD_ID = "SCOUT_GUILD_ID"
 ENV_ALLOWED_USER_IDS = "SCOUT_ALLOWED_USER_IDS"  # comma- or space-separated Discord user IDs
 ENV_BOT_ALTS = "SCOUT_BOT_ALTS"  # opt-in: 1/true/yes (any case) turns on auto-found alts; anything else is off
-_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS)
+ENV_SKIP_OFFFORMAT = "SCOUT_SKIP_OFFFORMAT"  # opt-in: 1/true/yes skips subforums that cannot hold the format
+ENV_REPLAY_WORKERS = "SCOUT_REPLAY_WORKERS"  # opt-in: 2-4 parallel Showdown replay-log fetches (default 1)
+MAX_REPLAY_WORKERS = 4
+_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS, ENV_SKIP_OFFFORMAT, ENV_REPLAY_WORKERS)
 
 
 class ConfigError(Exception):
@@ -32,6 +35,8 @@ class BotConfig:
     guild_id: int
     allowed_user_ids: FrozenSet[int]
     bot_alts: bool = False
+    skip_offformat: bool = False
+    replay_workers: int = 1
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -91,8 +96,15 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
         raise ConfigError(f"{ENV_ALLOWED_USER_IDS} is not set or empty (environment or bot.env).")
     allowed = frozenset(_parse_int(ENV_ALLOWED_USER_IDS, p) for p in parts)
 
+    workers_text = merged.get(ENV_REPLAY_WORKERS, "").strip()
+    workers = _parse_int(ENV_REPLAY_WORKERS, workers_text) if workers_text else 1
+    if not 1 <= workers <= MAX_REPLAY_WORKERS:
+        raise ConfigError(f"{ENV_REPLAY_WORKERS} must be between 1 and {MAX_REPLAY_WORKERS}.")
+
     return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed,
-                     bot_alts=_parse_flag(merged.get(ENV_BOT_ALTS)))
+                     bot_alts=_parse_flag(merged.get(ENV_BOT_ALTS)),
+                     skip_offformat=_parse_flag(merged.get(ENV_SKIP_OFFFORMAT)),
+                     replay_workers=workers)
 
 
 def is_authorised(user_id: int, config: BotConfig) -> bool:

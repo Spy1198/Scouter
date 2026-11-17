@@ -12,9 +12,10 @@ import math
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, FrozenSet, List, Optional
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple
 
-from scout_runner import DEFAULT_TIMEOUT, REPORT_TIER, SCOUT_DIR, TIERS, RunProgress, RunResult
+from scout_runner import (DEFAULT_TIMEOUT, LONG_CAPS, LONG_RUN_TIMEOUT, LONG_TIER, REPORT_TIER, SCOUT_DIR, TIERS,
+                          RunProgress, RunResult)
 from validation import DEFAULT_TIME_LIMIT, ScoutRequest, time_limit_seconds
 
 logger = logging.getLogger("scout.job")
@@ -22,7 +23,12 @@ logger = logging.getLogger("scout.job")
 DEFAULT_LIMIT_SECONDS = time_limit_seconds(DEFAULT_TIME_LIMIT)  # 15 min: a single run, like before
 PAUSE_BETWEEN_RUNS = 30  # seconds between runs
 SAFETY_CEILING = 8 * 3600  # "Until done" never runs longer than this
-MAX_RUNS = 20
+MAX_RUNS = 20  # lower bound of the run limit; longer time limits scale it up (see scaled_max_runs)
+MAX_RUNS_CEILING = 60
+RUN_SECONDS_ESTIMATE = 480  # a default-size run (200 requests + ~2 min overhead) takes about this long
+NO_YIELD_WARN_REQUESTS = 600  # warn after this many requests without a new game or replay fetch (~3 runs)
+RUN_OVERHEAD_SECONDS = 150  # measured fixed cost per run: start, search, DB load, classification, workbook, pause
+DEFAULT_SECONDS_PER_REQUEST = 1.8  # measured mean for Smogon requests (1 s delay + latency)
 REPORT_RESERVE = 240  # seconds kept free at the end of a long job for the cached-only report run
 MIN_RUN = 120  # a continuation run shorter than this is not worth starting
 REPORT_TIMEOUT_MIN, REPORT_TIMEOUT_MAX = 180, 600
@@ -34,6 +40,11 @@ PUBLISHABLE_PROBLEMS: FrozenSet[str] = frozenset({"truncated", "crawl_capped"}) 
 FATAL_PROBLEMS = frozenset({"rate_limited", "pow_gate", "nonzero_exit", "no_xlsx", "xlsx_missing", "spawn_failed",
                             "no_output_json", "skipped_fetch", "crashed"})
 CONTINUABLE_PROBLEMS = PUBLISHABLE_PROBLEMS
+
+
+def scaled_max_runs(effective_seconds: float) -> int:
+    """Run limit that grows with the time limit: clamp(ceil(limit / 480 s) + 2, 20, 60)."""
+    return max(MAX_RUNS, min(MAX_RUNS_CEILING, math.ceil(effective_seconds / RUN_SECONDS_ESTIMATE) + 2))
 
 
 def is_publishable(result: RunResult) -> bool:
@@ -67,6 +78,16 @@ class JobState:
     done_requests: int = 0  # totals of finished runs
     done_fetches: int = 0
     games: int = 0  # total_games of the last finished run that has results
+    requests_since_gain: int = 0  # requests in finished runs since the last new game or replay fetch
+
+    @property
+    def no_yield(self) -> bool:
+        """Many requests without a new game or replay fetch (warning only; the job keeps going)."""
+        live = self.progress.requests if self.progress else 0
+        return self.requests_since_gain + live >= NO_YIELD_WARN_REQUESTS
+
+
+NO_YIELD_TEXT = "⚠ {n} requests since the last new game; the forum may hold no more games for this player."
 
 
 @dataclass
@@ -79,6 +100,7 @@ class JobOutcome:
     limit_label: str
     report_run: bool = False
     backstop_timeout: bool = False  # a run hung past its own timeout and was cancelled
+    requests_since_gain: int = 0  # requests since the last new game or replay fetch (warning only)
 
     def notes(self) -> List[str]:
         """Extra lines for the final report; empty for a default single-run job (output stays as before)."""
@@ -86,8 +108,10 @@ class JobOutcome:
             return []
         minutes = max(1, round(self.elapsed / 60))
         runs = f"{self.runs} run{'s' if self.runs != 1 else ''}"
+        warn = ([NO_YIELD_TEXT.format(n=self.requests_since_gain)]
+                if self.requests_since_gain >= NO_YIELD_WARN_REQUESTS else [])
         if self.stop_reason == "done":
-            return [f"✅ Completed in {runs}, {minutes} min."]
+            return [f"✅ Completed in {runs}, {minutes} min."] + warn
         why = STOP_TEXT.get(self.stop_reason, f"a run failed ({self.stop_reason})")
         if self.stop_reason == "time_limit":
             why = f"the {self.limit_label.replace(' (default)', '')} time limit was reached"
@@ -95,13 +119,13 @@ class JobOutcome:
                  "run /scout again to continue from the cache."]
         if self.report_run:
             lines.append("ℹ The final report was built from cached data only (no new crawling).")
-        return lines
+        return lines + warn
 
 
 STOP_TEXT = {
     "failed": "a run failed",
     "safety_ceiling": "the 8 hour safety ceiling was reached",
-    "max_runs": f"the maximum of {MAX_RUNS} runs was reached",
+    "max_runs": "the maximum number of runs was reached",
     "no_progress": "a run made no progress",
     "two_timeouts": "two runs in a row timed out",
     "stopped": "the job was stopped by the stop file",
@@ -134,6 +158,29 @@ def estimate_eta(state: JobState, now: float) -> Optional[float]:
     return max(0.0, min(eta, state.deadline - now))
 
 
+def estimate_forum(state: JobState, now: float) -> Optional[Tuple[int, float]]:
+    """(requests still needed at least, seconds they take) in the forum phase, or None.
+
+    The crawler logs `[CRAWL-PLAN] pending_requests=N` per listing page (reply counts give each thread's page
+    count, cached pages are not counted). The sum over the listing pages seen so far, minus the thread-page
+    requests already made, is a LOWER BOUND: later listing pages are not known yet. Seconds use the measured
+    request rate and the measured fixed cost of the runs the work will need.
+    """
+    p = state.progress
+    if state.reporting or p is None or p.phase != "forum":
+        return None
+    remaining = p.plan_pending - p.thread_requests
+    if p.plan_pending <= 0 or remaining <= 0:
+        return None
+    times = list(p.request_times)[-30:]
+    per_request = DEFAULT_SECONDS_PER_REQUEST
+    if len(times) >= 5 and times[-1] - times[0] >= 5:
+        per_request = (times[-1] - times[0]) / (len(times) - 1)
+    cap = LONG_CAPS[0] if state.run_no > 1 else TIERS["cold"][0]
+    seconds = remaining * per_request + math.ceil(remaining / cap) * RUN_OVERHEAD_SECONDS
+    return remaining, max(0.0, min(seconds, state.deadline - now))
+
+
 def _fmt_duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
@@ -148,7 +195,16 @@ def format_progress(state: JobState, now: Optional[float] = None) -> str:
     limit = "until done (max 8 h)" if state.limit_seconds is None else state.limit_label.replace(" (default)", "")
     run_text = "building the final report from cached data" if state.reporting else f"run {state.run_no}"
     eta = estimate_eta(state, now)
-    eta_text = "estimating..." if eta is None else f"about {max(1, round(eta / 60))} min left (estimate)"
+    forum = estimate_forum(state, now)
+    if eta is not None:
+        eta_text = f"about {max(1, round(eta / 60))} min left (estimate)"
+    elif forum is not None:
+        eta_text = (f"at least {forum[0]:,} more requests (~{max(1, round(forum[1] / 60))} min), "
+                    "more listing pages may follow")
+    else:
+        eta_text = "estimating..."
+    if state.no_yield:
+        eta_text += "\n" + NO_YIELD_TEXT.format(n=state.requests_since_gain + (p.requests if p else 0))
     games_text = f"{games}" if games else "none yet"
     live = f" (Showdown replays found this run: {p.search_replays})" if p and p.search_replays is not None else ""
     return (f"⏳ Scouting `{state.player}`: {run_text}\n"
@@ -177,13 +233,17 @@ async def run_job(
     stop_file: str = STOP_FILE,
     pause: float = PAUSE_BETWEEN_RUNS,
     ceiling: float = SAFETY_CEILING,
-    max_runs: int = MAX_RUNS,
+    max_runs: Optional[int] = None,  # None: scaled with the time limit (scaled_max_runs)
     reporter: Optional[Reporter] = None,
     interval: float = PROGRESS_INTERVAL,
     state_hook: Optional[Callable[[JobState], None]] = None,
+    run_kwargs: Optional[Dict[str, Any]] = None,  # extra keyword arguments for every run_fn call (all off by default)
+    long_run_timeout: float = LONG_RUN_TIMEOUT,  # per-run timeout of continuation runs
 ) -> JobOutcome:
     multi = limit_seconds is None or limit_seconds > DEFAULT_LIMIT_SECONDS
     effective = ceiling if limit_seconds is None else min(limit_seconds, ceiling)
+    if max_runs is None:
+        max_runs = scaled_max_runs(effective)
     limit_stop = "safety_ceiling" if limit_seconds is None or limit_seconds > ceiling else "time_limit"
     started = clock()
     state = JobState(request.player, request.time_limit, limit_seconds, started, started + effective, clock)
@@ -209,7 +269,7 @@ async def run_job(
 
     async def call(timeout: float, **extra: Any) -> RunResult:
         nonlocal backstop_hit
-        kwargs = {"timeout": timeout, **extra}
+        kwargs = {"timeout": timeout, **(run_kwargs or {}), **extra}
         if bot_alts:
             kwargs["bot_alts"] = True
         try:
@@ -246,7 +306,8 @@ async def run_job(
                 stop = "stopped"
                 break
             left = state.deadline - clock()
-            timeout = min(run_timeout, left - reserve)
+            run_cap = long_run_timeout if (multi and state.run_no) else run_timeout
+            timeout = min(run_cap, left - reserve)
             if state.run_no and timeout < MIN_RUN:
                 stop = limit_stop
                 break
@@ -258,14 +319,19 @@ async def run_job(
                 state.progress = RunProgress(clock)
                 extra["progress"] = state.progress
                 if state.run_no > 1:
-                    extra["tier"] = "cold"  # continuation: cold caps even though a marker may exist
+                    extra["tier"] = LONG_TIER  # continuation: bigger caps (500 requests), whatever the marker says
             last = await call(timeout, **extra)
             state.done_requests += last.requests
             state.done_fetches += last.replay_fetches
+            previous_games = state.games
             if isinstance(last.results, dict):
                 games = (last.results.get("stats") or {}).get("total_games")
                 if isinstance(games, int):
                     state.games = games
+            if state.games > previous_games or last.replay_fetches > 0:
+                state.requests_since_gain = 0
+            else:
+                state.requests_since_gain += last.requests
             state.progress = None
 
             problems = set(last.problems)
@@ -327,6 +393,7 @@ async def run_job(
         return JobOutcome(
             result=final, runs=state.run_no, elapsed=clock() - started, stop_reason=stop or "done",
             multi=multi, limit_label=request.time_limit, report_run=report_run, backstop_timeout=backstop_hit,
+            requests_since_gain=state.requests_since_gain,
         )
     finally:
         if ticker_task is not None:

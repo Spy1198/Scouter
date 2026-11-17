@@ -194,6 +194,12 @@ def build_summary(
     if "crawl_capped" in run.problems:
         lines.append(CRAWL_CAPPED_WARNING)
 
+    skipped = [s for s in (results.get("skipped_subforums") or []) if isinstance(s, dict)]
+    if skipped:
+        names = ", ".join(escape_text(s.get("name") or s.get("id") or "?", 30) for s in skipped[:MAX_ALTS_SHOWN])
+        more = f" (+{len(skipped) - MAX_ALTS_SHOWN} more)" if len(skipped) > MAX_ALTS_SHOWN else ""
+        lines.append(f"ℹ Skipped {len(skipped)} subforum(s) that cannot hold {fmt}: {names}{more}")
+
     rft = results.get("replay_fetch_truncated")
     if rft:
         lines.append(

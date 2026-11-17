@@ -41,6 +41,13 @@ TIERS: Dict[str, Tuple[int, int]] = {
 REPORT_TIER = "report"
 REPORT_CAPS: Tuple[int, int] = (0, 0)
 
+# "long" is the tier of continuation runs in a long job: same request rate, fewer runs, so the fixed
+# per-run cost (~2 min: process start, Showdown search, DB load, classification, workbook) is paid less often.
+# 500 requests x ~2.06 s (observed p90) + 100 replay fetches + ~150 s overhead fits LONG_RUN_TIMEOUT.
+LONG_TIER = "long"
+LONG_CAPS: Tuple[int, int] = (500, 100)
+LONG_RUN_TIMEOUT = 1500  # seconds
+
 # Substrings in stdout+stderr that make a run not clean.
 SKIPPED_FETCH_TEXT = "skipping replay log fetch"
 RATE_LIMIT_TEXTS = ("Aborting crawl", "RateLimitError")
@@ -49,7 +56,8 @@ POW_GATE_TEXTS = ("PowGateError", "unsolved proof-of-work")  # checked before RA
 CRAWL_CAP_TEXT = "Reached --max-requests limit"
 
 # Progress lines scout.py / crawler.py / fetcher.py write (log lines go to stderr, the summary to stdout).
-_REQ_RE = re.compile(r"Fetching URL \[req #(\d+)\]")
+_REQ_RE = re.compile(r"Fetching URL \[req #(\d+)\]:?\s*(\S*)")
+_PLAN_RE = re.compile(r"\[CRAWL-PLAN\].*?pending_requests=(\d+)")
 _SEARCH_PAGE_TEXT = "Fetching replay search:"
 _REPLAY_TEXT = "Fetching replay log:"
 _SEARCH_DONE_RE = re.compile(r"Showdown search complete\. (\d+) replays found, (\d+) logs missing")
@@ -90,11 +98,23 @@ class RunProgress:
         self.will_fetch: Optional[int] = None
         self.crawl_capped = False
         self.replay_times: "collections.deque[float]" = collections.deque(maxlen=60)
+        # Forum crawl plan: requests the threads on the listing pages seen so far still needed (a lower bound,
+        # more listing pages may follow), and how many thread-page requests have been made against it.
+        self.plan_pending = 0
+        self.thread_requests = 0
+        self.request_times: "collections.deque[float]" = collections.deque(maxlen=60)
 
     def feed(self, line: str) -> None:
         m = _REQ_RE.search(line)
         if m:
             self.requests = max(self.requests, int(m.group(1)))
+            self.request_times.append(self._clock())
+            if "/threads/" in m.group(2):
+                self.thread_requests += 1
+            return
+        m = _PLAN_RE.search(line)
+        if m:
+            self.plan_pending += int(m.group(1))
             return
         if _REPLAY_TEXT in line:
             self.phase = "replays"
@@ -206,8 +226,15 @@ def build_argv(
     truncate_to_cap: bool = True,
     bot_alts: bool = False,
     alt_deadline: Optional[float] = None,
+    skip_offformat: bool = False,
+    replay_workers: int = 1,
 ) -> List[str]:
-    max_requests, max_fetches = REPORT_CAPS if tier == REPORT_TIER else TIERS[tier]
+    if tier == REPORT_TIER:
+        max_requests, max_fetches = REPORT_CAPS
+    elif tier == LONG_TIER:
+        max_requests, max_fetches = LONG_CAPS
+    else:
+        max_requests, max_fetches = TIERS[tier]
     subforums = "all" if request.tour is None else ",".join(request.tour)
     argv = [
         python or sys.executable,
@@ -230,6 +257,10 @@ def build_argv(
     # "Fetch missing replay logs? [y/N]" even with --yes, and a prompt can hang the child.
     if truncate_to_cap or tier == REPORT_TIER:
         argv.append("--truncate-to-cap")
+    if skip_offformat and request.tour is None:  # only applies to --subforums all
+        argv.append("--skip-offformat-subforums")
+    if replay_workers > 1:
+        argv.append(f"--replay-workers={replay_workers}")
     if bot_alts:
         argv.append("--bot-alts")
         if alt_deadline is not None:
@@ -263,6 +294,8 @@ async def run_scout(
     bot_alts: bool = False,  # stays off until the live Embery check passes
     tier: Optional[str] = None,  # None: from the .done marker; "cold" / "report" forced by the job controller
     progress: Optional[RunProgress] = None,  # filled live while the run goes
+    skip_offformat: bool = False,  # off by default; the bot turns it on from SCOUT_SKIP_OFFFORMAT
+    replay_workers: int = 1,  # off by default; the bot turns it on from SCOUT_REPLAY_WORKERS
 ) -> RunResult:
     spawn = spawn or asyncio.create_subprocess_exec
     job_id = job_id or uuid.uuid4().hex[:8]
@@ -281,7 +314,8 @@ async def run_scout(
         # wall-clock moment after which scout.py skips the alt step: the kill time minus a safety margin
         alt_deadline = time.time() + timeout - ALT_DEADLINE_MARGIN if bot_alts else None
         argv = build_argv(request, json_path, tier, python=python, db=db, truncate_to_cap=truncate_to_cap,
-                          bot_alts=bot_alts, alt_deadline=alt_deadline)
+                          bot_alts=bot_alts, alt_deadline=alt_deadline,
+                          skip_offformat=skip_offformat, replay_workers=replay_workers)
         proc = None
         try:
             proc = await spawn(

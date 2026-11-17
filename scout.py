@@ -20,6 +20,7 @@ import os
 import json
 import argparse
 import logging
+import time
 
 from config import DEFAULT_DB_PATH, SUBFORUMS_CONFIG_FILE
 from db import ScoutingDB
@@ -31,6 +32,17 @@ from pipeline import (
 )
 from crawler import SmogonCrawler, parse_since_timestamp, discover_subforums
 from excel_writer import build_workbook
+from subforum_filter import filter_candidates
+
+
+def _since_year(since_ts):
+    """Calendar year of a --since timestamp, or None when there is no cutoff."""
+    if not since_ts:
+        return None
+    try:
+        return time.gmtime(since_ts).tm_year
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def parse_args():
@@ -182,6 +194,20 @@ def parse_args():
         help="Unix timestamp after which bot-alt verification and searches are skipped (default: none)",
     )
     parser.add_argument(
+        "--skip-offformat-subforums",
+        action="store_true",
+        default=False,
+        help="With --subforums all: skip subforums whose name explicitly names another generation, tier, "
+             "National Dex or an archive that ended before --since. Neutral names are always kept (default: off)",
+    )
+    parser.add_argument(
+        "--replay-workers",
+        type=int,
+        default=1,
+        help="Parallel workers for Showdown replay-log fetches only (1-4, default 1 = serial). "
+             "Smogon forum requests always stay serial",
+    )
+    parser.add_argument(
         "-y", "--yes",
         action="store_true",
         help="Skip confirmation prompts (auto-approve replay log fetching)",
@@ -189,6 +215,8 @@ def parse_args():
     args = parser.parse_args()
     if args.max_thread_pages < 1:
         parser.error("--max-thread-pages must be at least 1")
+    if not 1 <= args.replay_workers <= 4:
+        parser.error("--replay-workers must be between 1 and 4")
     return args
 
 
@@ -408,6 +436,7 @@ def main():
 
     # Resolve selected subforums
     selected_subforum_urls = []
+    skipped_subforums = []
     if args.subforums:
         raw_selections = [s.strip() for s in args.subforums.split(",")]
         if "all" in [s.lower() for s in raw_selections]:
@@ -418,7 +447,14 @@ def main():
                     file=sys.stderr,
                 )
                 return 1
-            selected_subforum_urls = [c["url"] for c in order_yield_first(candidates)]
+            selectable = candidates
+            if args.skip_offformat_subforums:
+                selectable, skipped_subforums = filter_candidates(
+                    candidates, args.format, _since_year(since_ts))
+                for s in skipped_subforums:
+                    logging.getLogger("scout").info(
+                        "[SKIP-SUBFORUM] %s (%s): %s", s["name"] or "(unnamed)", s["id"], s["reason"])
+            selected_subforum_urls = [c["url"] for c in order_yield_first(selectable)]
         else:
             for s in raw_selections:
                 matched = False
@@ -626,7 +662,10 @@ def main():
         truncate_to_cap=args.truncate_to_cap,
         bot_alts=args.bot_alts,
         alt_deadline=args.alt_deadline,
+        **({"replay_workers": args.replay_workers} if args.replay_workers > 1 else {}),
     )
+    if skipped_subforums:
+        results["skipped_subforums"] = skipped_subforums  # only with --skip-offformat-subforums
 
     # Print summary at the end
     print_summary(results)
@@ -644,7 +683,9 @@ def main():
 
     if args.excel and not args.dry_run:
         try:
+            _t_excel = time.monotonic()
             excel_path = build_workbook(results, out_dir="./output")
+            logging.getLogger("scout").info("[TIMING] phase=excel seconds=%.1f", time.monotonic() - _t_excel)
             print(f"Excel workbook written to: {excel_path}")
         except Exception as e:
             print(f"Error writing Excel workbook: {e}", file=sys.stderr)

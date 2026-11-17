@@ -114,7 +114,7 @@ class TestAutoContinue(JobTestCase):
         self.assertEqual(len(self.runner.calls), 3)
         self.assertIs(out.result, clean)
         self.assertEqual((out.runs, out.stop_reason, out.report_run), (3, "done", False))
-        self.assertEqual(self.tiers(), [None, "cold", "cold"])  # continuations use the cold caps
+        self.assertEqual(self.tiers(), [None, "long", "long"])  # continuations use the long caps (500 requests)
         self.assertTrue(all("progress" in c for c in self.runner.calls))
         self.assertIn("Completed in 3 runs", out.notes()[0])
 
@@ -133,8 +133,42 @@ class TestAutoContinue(JobTestCase):
         await self.job([res(TRUNC)] * 6, limit="30 min", cost=840)
         timeouts = [c["timeout"] for c in self.runner.calls]
         self.assertEqual(timeouts[0], 840)
-        self.assertTrue(all(t <= 840 for t in timeouts))
+        self.assertTrue(all(t <= 1500 for t in timeouts))
         self.assertLess(timeouts[1], 840)  # what was left of the 30 minutes (minus the report reserve)
+
+    async def test_continuation_runs_get_the_long_timeout_first_run_keeps_840(self):
+        await self.job([res(TRUNC)] * 3 + [res()], limit="4 hours", cost=2000)
+        timeouts = [c["timeout"] for c in self.runner.calls]
+        self.assertEqual(timeouts[0], 840)
+        self.assertEqual(timeouts[1:4], [1500, 1500, 1500])
+
+    async def test_extra_run_kwargs_reach_every_run_including_the_report_run(self):
+        await self.job([res(TRUNC)] * 30, limit="30 min", run_kwargs={"skip_offformat": True, "replay_workers": 3})
+        self.assertTrue(all(c["skip_offformat"] and c["replay_workers"] == 3 for c in self.runner.calls))
+        self.assertEqual(self.runner.calls[-1]["tier"], "report")
+
+    async def test_no_extra_kwargs_by_default(self):
+        await self.job([res()], limit="15 min (default)")
+        self.assertEqual(self.runner.calls, [{"timeout": 840}])
+
+    async def test_max_runs_scales_with_the_limit_when_not_given(self):
+        out = await self.job([res(TRUNC)] * 200, limit="4 hours", cost=60)
+        self.assertEqual((out.runs, out.stop_reason), (scout_job.scaled_max_runs(4 * 3600), "max_runs"))
+        self.assertGreater(out.runs, 20)
+
+    async def test_no_new_game_warning_is_tracked_not_acted_on(self):
+        runs = [res(TRUNC, requests=250, fetches=0, games=0)] * 5 + [res(requests=250, fetches=0, games=0)]
+        out = await self.job(runs, limit="4 hours", cost=60)
+        self.assertEqual(out.stop_reason, "done")  # warn only, no auto-stop
+        self.assertEqual(out.runs, 6)
+        self.assertGreaterEqual(out.requests_since_gain, 600)
+        self.assertTrue(any("requests since the last new game" in n for n in out.notes()))
+
+    async def test_a_new_game_or_replay_fetch_resets_the_warning_counter(self):
+        runs = [res(TRUNC, requests=250, fetches=0, games=0), res(TRUNC, requests=250, fetches=0, games=0),
+                res(TRUNC, requests=250, fetches=0, games=3), res()]
+        out = await self.job(runs, limit="4 hours", cost=60)
+        self.assertLess(out.requests_since_gain, 600)
 
     async def test_continuing_run_keeps_going_after_one_timeout(self):
         out = await self.job([res(("timeout",), requests=30), res()])

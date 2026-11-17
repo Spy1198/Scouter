@@ -311,6 +311,40 @@ def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) ->
     return threads
 
 
+POSTS_PER_PAGE = 25  # XenForo thread page size assumed for the crawl-plan estimate
+
+
+def _parse_count(text: str) -> int | None:
+    """'13' -> 13, '1.2K' -> 1200, '3M' -> 3000000; anything else None."""
+    m = re.fullmatch(r"\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KkMm]?)\s*", text or "")
+    if not m:
+        return None
+    value = float(m.group(1).replace(",", ""))
+    value *= {"": 1, "k": 1_000, "m": 1_000_000}[m.group(2).lower()]
+    return int(value)
+
+
+def extract_reply_counts(html: str) -> dict[str, int]:
+    """thread_id -> reply count from a listing page (threads without a readable count are left out).
+
+    Kept apart from extract_threads_from_subforum so that function's return value stays unchanged.
+    """
+    counts: dict[str, int] = {}
+    for item in BeautifulSoup(html, "html.parser").select(".structItem--thread"):
+        thread_id = next((c.replace("js-threadListItem-", "") for c in item.get("class", [])
+                          if c.startswith("js-threadListItem-")), None)
+        if not thread_id:
+            continue
+        for dl in item.select(".structItem-cell--meta dl.pairs"):
+            dt, dd = dl.find("dt"), dl.find("dd")
+            if dt and dd and dt.get_text(strip=True).lower() == "replies":
+                n = _parse_count(dd.get_text(strip=True))
+                if n is not None:
+                    counts[thread_id] = n
+                break
+    return counts
+
+
 def extract_text_raw(body_el) -> str:
     """Extracts raw post text while preserving line breaks (br and block tags)."""
     if not body_el:
@@ -881,6 +915,48 @@ class SmogonCrawler:
 
         return all_posts
 
+    def _log_crawl_plan(
+        self,
+        content: str,
+        threads: list[dict],
+        *,
+        target_format: str | None,
+        no_format_filter: bool,
+        title_contains: list[str] | None,
+        title_exclude: list[str] | None,
+        since_timestamp: int,
+        thread_pages: int,
+    ) -> None:
+        """Log how many requests the threads on this listing page still need (a lower bound).
+
+        Log only: nothing is fetched or stored. `[CRAWL-PLAN]` lines feed the bot's progress estimate.
+        """
+        try:
+            replies = extract_reply_counts(content)
+            eligible = pending = 0
+            for th in threads:
+                if not no_format_filter and not matches_format_filter(th["title"], target_format):
+                    continue
+                if not matches_title_contains(th["title"], title_contains):
+                    continue
+                if matches_title_exclude(th["title"], title_exclude):
+                    continue
+                if since_timestamp and th["last_post_date"] and th["last_post_date"] < since_timestamp:
+                    continue
+                eligible += 1
+                if not self.db.thread_needs_recheck(th["thread_id"], th["last_post_date"]):
+                    continue
+                pages = min(thread_pages, max(1, -(-(replies.get(th["thread_id"], 0) + 1) // POSTS_PER_PAGE)))
+                base = th["url"].rstrip("/")
+                for i in range(1, pages + 1):
+                    cached = self.db.get_cached_page(th["url"] if i == 1 else f"{base}/page-{i}")
+                    if not (cached and cached.get("content")):
+                        pending += 1
+            logger.info("[CRAWL-PLAN] listing_threads=%d eligible=%d pending_requests=%d",
+                        len(threads), eligible, pending)
+        except Exception:  # an estimate must never break a crawl
+            logger.debug("crawl plan estimate failed", exc_info=True)
+
     def crawl_subforum(
         self,
         subforum_url: str,
@@ -972,6 +1048,11 @@ class SmogonCrawler:
 
             threads = extract_threads_from_subforum(content, base_url=self.base_url)
             stats["threads_found"] += len(threads)
+            self._log_crawl_plan(
+                content, threads, target_format=effective_format, no_format_filter=effective_no_format,
+                title_contains=effective_title_contains, title_exclude=effective_title_exclude,
+                since_timestamp=since_timestamp, thread_pages=effective_thread_pages,
+            )
 
             for th in threads:
                 thread_id = th["thread_id"]

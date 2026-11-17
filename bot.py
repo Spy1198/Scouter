@@ -96,6 +96,11 @@ def bot_alts_line(config: BotConfig) -> str:
     return f"bot alts: {'on' if config.bot_alts else 'off'}"
 
 
+def crawl_options_line(config: BotConfig) -> str:
+    return (f"skip off-format subforums: {'on' if config.skip_offformat else 'off'}, "
+            f"replay workers: {config.replay_workers}")
+
+
 RUN_TIMEOUT = DEFAULT_TIMEOUT  # 840 s: the runner kills scout.py after this
 BACKSTOP_GRACE = 30  # extra seconds before the handler cancels a runner that itself hangs (840 + 30 < 900)
 LONG_JOB_NOTICE = 20 * 60  # only tell queued users about the wait when the running job has longer than this
@@ -345,6 +350,12 @@ class ScoutService:
         def hook(state: JobState) -> None:
             self.job_deadline = state.deadline
 
+        run_kwargs: Dict[str, Any] = {}  # the off paths pass nothing extra to the runner
+        if self.config.skip_offformat:
+            run_kwargs["skip_offformat"] = True
+        if self.config.replay_workers > 1:
+            run_kwargs["replay_workers"] = self.config.replay_workers
+
         try:
             # run_job calls the runner once per run; each call has its own backstop (timeout + grace) that
             # cancels a hung runner (which also kills the process).
@@ -355,6 +366,7 @@ class ScoutService:
                 bot_alts=self.config.bot_alts, clock=self.clock, sleep=self.sleep,
                 stop_file=self.stop_file, pause=self.pause,
                 reporter=ProgressMessage(responder), interval=self.progress_interval, state_hook=hook,
+                run_kwargs=run_kwargs,
             )
         except Exception:
             logger.exception("scout runner crashed")
@@ -468,6 +480,7 @@ def main() -> int:
         print(f"Startup check failed: {e}", file=sys.stderr)
         return 1
     logger.info(bot_alts_line(config))
+    logger.info(crawl_options_line(config))
     bot = ScoutBot(config, entries)
     bot.run(config.token, log_handler=None)  # we configured logging above; the token is never logged
     return 0
