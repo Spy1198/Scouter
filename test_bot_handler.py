@@ -624,5 +624,43 @@ class TestInteractionResponderExpiry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.waiting, 0)
 
 
+class KwargsRunner:
+    """Accepts any keyword arguments and records them, to see exactly what the service passes."""
+    def __init__(self, result):
+        self.result = result
+        self.kwargs = []
+
+    async def __call__(self, request, **kw):
+        self.kwargs.append(kw)
+        return self.result
+
+
+class TestBotAltsSwitch(ServiceTestCase):
+    async def _run(self, on, tier):
+        cfg = BotConfig(token="T", guild_id=1, allowed_user_ids=frozenset({42}), bot_alts=on)
+        runner = KwargsRunner(make_result(tier=tier))
+        service = ScoutService(cfg, ENTRIES, run_fn=runner, upload_fn=self.uploader,
+                               render_fn=self.renderer, db_path=self.db_path)
+        await service.handle(42, FakeResponder(), player="Alice")
+        return runner.kwargs
+
+    async def test_on_passes_bot_alts_for_both_tiers(self):
+        for tier in ("cold", "cached"):
+            self.assertEqual(await self._run(True, tier), [{"timeout": bot.RUN_TIMEOUT, "bot_alts": True}])
+
+    async def test_off_passes_only_timeout(self):
+        for tier in ("cold", "cached"):
+            self.assertEqual(await self._run(False, tier), [{"timeout": bot.RUN_TIMEOUT}])
+
+    async def test_off_default_config_works_with_strict_runner(self):
+        service, r = await self.go()  # FakeRunner only accepts (request, *, timeout)
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_startup_line(self):
+        on = BotConfig(token="T", guild_id=1, allowed_user_ids=frozenset({42}), bot_alts=True)
+        self.assertEqual(bot.bot_alts_line(on), "bot alts: on")
+        self.assertEqual(bot.bot_alts_line(CONFIG), "bot alts: off")
+
+
 if __name__ == "__main__":
     unittest.main()

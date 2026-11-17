@@ -18,7 +18,8 @@ EXPECTED_SUBFORUM_COUNT = 60
 ENV_TOKEN = "SCOUT_BOT_TOKEN"
 ENV_GUILD_ID = "SCOUT_GUILD_ID"
 ENV_ALLOWED_USER_IDS = "SCOUT_ALLOWED_USER_IDS"  # comma- or space-separated Discord user IDs
-_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS)
+ENV_BOT_ALTS = "SCOUT_BOT_ALTS"  # opt-in: 1/true/yes (any case) turns on auto-found alts; anything else is off
+_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS)
 
 
 class ConfigError(Exception):
@@ -30,6 +31,7 @@ class BotConfig:
     token: str = field(repr=False)  # keeps the token out of repr()/str()/logs
     guild_id: int
     allowed_user_ids: FrozenSet[int]
+    bot_alts: bool = False
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -62,6 +64,10 @@ def _parse_int(name: str, text: str) -> int:
     return int(text.strip())
 
 
+def _parse_flag(text: Optional[str]) -> bool:
+    return (text or "").strip().lower() in ("1", "true", "yes")
+
+
 def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str, str]] = None) -> BotConfig:
     """Environment variables override bot.env. The allow-list is required (fails closed when empty)."""
     environ = os.environ if environ is None else environ
@@ -85,7 +91,8 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
         raise ConfigError(f"{ENV_ALLOWED_USER_IDS} is not set or empty (environment or bot.env).")
     allowed = frozenset(_parse_int(ENV_ALLOWED_USER_IDS, p) for p in parts)
 
-    return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed)
+    return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed,
+                     bot_alts=_parse_flag(merged.get(ENV_BOT_ALTS)))
 
 
 def is_authorised(user_id: int, config: BotConfig) -> bool:

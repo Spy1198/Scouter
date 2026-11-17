@@ -87,6 +87,10 @@ def handle_alt_remove(
     return f"Not found: no auto-found alt `{a}` for `{p}`."
 
 
+def bot_alts_line(config: BotConfig) -> str:
+    return f"bot alts: {'on' if config.bot_alts else 'off'}"
+
+
 RUN_TIMEOUT = DEFAULT_TIMEOUT  # 840 s: the runner kills scout.py after this
 BACKSTOP_GRACE = 30  # extra seconds before the handler cancels a runner that itself hangs (840 + 30 < 900)
 PUBLISHABLE_PROBLEMS = frozenset({"truncated"})  # the only problem that still gets a report (with a warning)
@@ -279,11 +283,14 @@ class ScoutService:
             self.semaphore.release()
 
     async def _run_and_report(self, request: ScoutRequest, responder: Any) -> None:
+        run_kwargs: Dict[str, Any] = {"timeout": self.run_timeout}
+        if self.config.bot_alts:
+            run_kwargs["bot_alts"] = True  # off path passes exactly what it always did
         try:
             # The runner has its own timeout (kills scout.py, then returns a 'timeout' result); this
             # wait_for is the backstop that cancels the runner (which also kills the process) if it hangs.
             result = await asyncio.wait_for(
-                self.run_fn(request, timeout=self.run_timeout),
+                self.run_fn(request, **run_kwargs),
                 self.run_timeout + self.backstop_grace,
             )
         except asyncio.TimeoutError:
@@ -386,6 +393,7 @@ def main() -> int:
     except ConfigError as e:
         print(f"Startup check failed: {e}", file=sys.stderr)
         return 1
+    logger.info(bot_alts_line(config))
     bot = ScoutBot(config, entries)
     bot.run(config.token, log_handler=None)  # we configured logging above; the token is never logged
     return 0

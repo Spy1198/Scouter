@@ -161,5 +161,39 @@ class TestHandleScoutRequest(unittest.TestCase):
         self.assertIsNone(req)
 
 
+class TestBotAltsSwitch(unittest.TestCase):
+    BASE = f"SCOUT_BOT_TOKEN={SECRET}\nSCOUT_GUILD_ID=1\nSCOUT_ALLOWED_USER_IDS=1\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env_path = os.path.join(self.tmp.name, "bot.env")
+
+    def _cfg(self, file_extra="", environ=None):
+        with open(self.env_path, "w", encoding="utf-8") as f:
+            f.write(self.BASE + file_extra)
+        return load_config(self.env_path, environ=environ or {})
+
+    def test_unset_is_off(self):
+        self.assertFalse(self._cfg().bot_alts)
+
+    def test_on_values(self):
+        for v in ("1", "true", "TRUE", "Yes", " True "):
+            self.assertTrue(self._cfg(f"SCOUT_BOT_ALTS={v}\n").bot_alts, v)
+
+    def test_off_values(self):
+        for v in ("0", "false", "no", "garbage", "2", ""):
+            self.assertFalse(self._cfg(f"SCOUT_BOT_ALTS={v}\n").bot_alts, v)
+
+    def test_environment_overrides_file(self):
+        self.assertTrue(self._cfg("SCOUT_BOT_ALTS=0\n", {"SCOUT_BOT_ALTS": "yes"}).bot_alts)
+        self.assertFalse(self._cfg("SCOUT_BOT_ALTS=1\n", {"SCOUT_BOT_ALTS": "no"}).bot_alts)
+
+    def test_default_dataclass_is_off_and_token_hidden(self):
+        cfg = BotConfig(token=SECRET, guild_id=1, allowed_user_ids=frozenset({1}))
+        self.assertFalse(cfg.bot_alts)
+        self.assertNotIn(SECRET, repr(cfg))
+
+
 if __name__ == "__main__":
     unittest.main()
