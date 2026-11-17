@@ -6,6 +6,7 @@ written only when the run is clean.
 """
 
 import asyncio
+import collections
 import logging
 import os
 import re
@@ -35,9 +36,25 @@ TIERS: Dict[str, Tuple[int, int]] = {
     "cached": (50, 25),
 }
 
+# "report" is the cached-only run that builds the final report of a long job: no forum requests and
+# no replay-log fetches (the Showdown search still runs). Kept out of TIERS, which only names the crawl tiers.
+REPORT_TIER = "report"
+REPORT_CAPS: Tuple[int, int] = (0, 0)
+
 # Substrings in stdout+stderr that make a run not clean.
 SKIPPED_FETCH_TEXT = "skipping replay log fetch"
 RATE_LIMIT_TEXTS = ("Aborting crawl", "RateLimitError")
+POW_GATE_TEXTS = ("PowGateError", "unsolved proof-of-work")  # checked before RATE_LIMIT_TEXTS
+# crawler.py logs this when the forum crawl stops at --max-requests (a test pins it against crawler.py).
+CRAWL_CAP_TEXT = "Reached --max-requests limit"
+
+# Progress lines scout.py / crawler.py / fetcher.py write (log lines go to stderr, the summary to stdout).
+_REQ_RE = re.compile(r"Fetching URL \[req #(\d+)\]")
+_SEARCH_PAGE_TEXT = "Fetching replay search:"
+_REPLAY_TEXT = "Fetching replay log:"
+_SEARCH_DONE_RE = re.compile(r"Showdown search complete\. (\d+) replays found, (\d+) logs missing")
+_WILL_FETCH_RE = re.compile(r"will fetch (\d+)\)")
+MAX_KEPT_STDERR_LINES = 2000
 
 _XLSX_LINE_RE = re.compile(r"^Excel workbook written to: (.+)$", re.MULTILINE)
 
@@ -53,6 +70,115 @@ class RunResult:
     results: Optional[Dict[str, Any]] = field(repr=False, default=None)  # parsed --output JSON
     output: str = field(repr=False, default="")  # combined stdout + stderr
     elapsed_seconds: float = 0.0
+    requests: int = 0  # forum requests the run made (from its log)
+    replay_fetches: int = 0  # replay logs it fetched
+    search_replays: Optional[int] = None  # replays the Showdown search found
+    missing_logs: Optional[int] = None
+
+
+class RunProgress:
+    """Live counters of one running scout.py, updated line by line while it runs (read by the job's ticker)."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self.phase = "forum"  # forum -> search -> replays
+        self.requests = 0
+        self.replay_fetches = 0
+        self.search_pages = 0
+        self.search_replays: Optional[int] = None
+        self.missing_logs: Optional[int] = None
+        self.will_fetch: Optional[int] = None
+        self.crawl_capped = False
+        self.replay_times: "collections.deque[float]" = collections.deque(maxlen=60)
+
+    def feed(self, line: str) -> None:
+        m = _REQ_RE.search(line)
+        if m:
+            self.requests = max(self.requests, int(m.group(1)))
+            return
+        if _REPLAY_TEXT in line:
+            self.phase = "replays"
+            self.replay_fetches += 1
+            self.replay_times.append(self._clock())
+        elif _SEARCH_PAGE_TEXT in line:
+            if self.phase == "forum":
+                self.phase = "search"
+            self.search_pages += 1
+        elif CRAWL_CAP_TEXT in line:
+            self.crawl_capped = True
+        else:
+            m = _SEARCH_DONE_RE.search(line)
+            if m:
+                self.phase = "replays"
+                self.search_replays, self.missing_logs = int(m.group(1)), int(m.group(2))
+            else:
+                m = _WILL_FETCH_RE.search(line)
+                if m:
+                    self.will_fetch = int(m.group(1))
+
+
+class _Scan:
+    """Per-line scan of a run's output: flags, progress counters, and a bounded copy of the text."""
+
+    def __init__(self, progress: RunProgress):
+        self.progress = progress
+        self.stdout: List[str] = []
+        self.stderr: "collections.deque[str]" = collections.deque(maxlen=MAX_KEPT_STDERR_LINES)
+        self.rate_limited = self.pow_gate = self.skipped_fetch = self.crawl_capped = False
+
+    def feed(self, line: str, stream: str) -> None:
+        line = line.rstrip("\r\n")
+        (self.stdout if stream == "out" else self.stderr).append(line)
+        if any(t in line for t in POW_GATE_TEXTS):
+            self.pow_gate = True
+        elif any(t in line for t in RATE_LIMIT_TEXTS):
+            self.rate_limited = True
+        if SKIPPED_FETCH_TEXT in line:
+            self.skipped_fetch = True
+        if CRAWL_CAP_TEXT in line:
+            self.crawl_capped = True
+        self.progress.feed(line)
+
+    def feed_text(self, text: str, stream: str) -> None:
+        for line in text.splitlines():
+            self.feed(line, stream)
+
+    @property
+    def stdout_text(self) -> str:
+        return "\n".join(self.stdout)
+
+    @property
+    def stderr_text(self) -> str:
+        return "\n".join(self.stderr)
+
+
+async def _pump(stream: Any, scan: _Scan, tag: str) -> None:
+    """Read a pipe in chunks and feed whole lines (no readline: it fails on very long lines)."""
+    buf = ""
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            break
+        buf += chunk.decode("utf-8", errors="replace")
+        *lines, buf = buf.split("\n")
+        for line in lines:
+            scan.feed(line, tag)
+        if len(buf) > 1_000_000:  # a runaway line without newline: scan it and move on
+            scan.feed(buf, tag)
+            buf = ""
+    if buf:
+        scan.feed(buf, tag)
+
+
+async def _drain(proc: Any, scan: _Scan) -> None:
+    out, err = getattr(proc, "stdout", None), getattr(proc, "stderr", None)
+    if hasattr(out, "read") and hasattr(err, "read"):
+        await asyncio.gather(_pump(out, scan, "out"), _pump(err, scan, "err"))
+        await proc.wait()
+    else:  # test doubles (and anything without stream readers): one shot
+        out_b, err_b = await proc.communicate()
+        scan.feed_text(out_b.decode("utf-8", errors="replace"), "out")
+        scan.feed_text(err_b.decode("utf-8", errors="replace"), "err")
 
 
 def marker_path(player: str, base_dir: str = SCOUT_DIR) -> str:
@@ -81,7 +207,7 @@ def build_argv(
     bot_alts: bool = False,
     alt_deadline: Optional[float] = None,
 ) -> List[str]:
-    max_requests, max_fetches = TIERS[tier]
+    max_requests, max_fetches = REPORT_CAPS if tier == REPORT_TIER else TIERS[tier]
     subforums = "all" if request.tour is None else ",".join(request.tour)
     argv = [
         python or sys.executable,
@@ -100,7 +226,9 @@ def build_argv(
     ]
     if not request.format_filter:
         argv.append("--no-format-filter")
-    if truncate_to_cap:
+    # The report tier needs --truncate-to-cap: with --max-replay-fetches=0 scout.py would otherwise ask
+    # "Fetch missing replay logs? [y/N]" even with --yes, and a prompt can hang the child.
+    if truncate_to_cap or tier == REPORT_TIER:
         argv.append("--truncate-to-cap")
     if bot_alts:
         argv.append("--bot-alts")
@@ -133,15 +261,17 @@ async def run_scout(
     write_marker_on_clean: bool = True,
     spawn: Optional[Callable[..., Any]] = None,
     bot_alts: bool = False,  # stays off until the live Embery check passes
+    tier: Optional[str] = None,  # None: from the .done marker; "cold" / "report" forced by the job controller
+    progress: Optional[RunProgress] = None,  # filled live while the run goes
 ) -> RunResult:
     spawn = spawn or asyncio.create_subprocess_exec
     job_id = job_id or uuid.uuid4().hex[:8]
-    tier = choose_tier(request.player, base_dir)
+    tier = tier or choose_tier(request.player, base_dir)
     started = time.monotonic()
+    scan = _Scan(progress if progress is not None else RunProgress())
 
     problems: List[str] = []
     exit_code: Optional[int] = None
-    stdout = stderr = ""
     xlsx_path: Optional[str] = None
     results: Optional[Dict[str, Any]] = None
     finished = False
@@ -163,7 +293,7 @@ async def run_scout(
                 env=_child_env(),
             )
             try:
-                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout)
+                await asyncio.wait_for(_drain(proc, scan), timeout)
             except asyncio.TimeoutError:
                 problems.append("timeout")
                 _kill(proc)
@@ -171,8 +301,6 @@ async def run_scout(
             else:
                 finished = True
                 exit_code = proc.returncode
-                stdout = out_b.decode("utf-8", errors="replace")
-                stderr = err_b.decode("utf-8", errors="replace")
         except OSError:
             problems.append("spawn_failed")
         finally:
@@ -180,12 +308,14 @@ async def run_scout(
                 _kill(proc)  # also covers cancellation of this task
 
         if finished:
-            combined = stdout + "\n" + stderr
+            stdout = scan.stdout_text
             if exit_code != 0:
                 problems.append("nonzero_exit")
-            if any(text in combined for text in RATE_LIMIT_TEXTS):
+            if scan.rate_limited:
                 problems.append("rate_limited")
-            if SKIPPED_FETCH_TEXT in combined:
+            if scan.pow_gate:
+                problems.append("pow_gate")
+            if scan.skipped_fetch:
                 problems.append("skipped_fetch")
 
             match = _XLSX_LINE_RE.search(stdout)
@@ -207,6 +337,8 @@ async def run_scout(
                 problems.append("no_output_json")
             if isinstance(results, dict) and results.get("replay_fetch_truncated"):
                 problems.append("truncated")
+            if scan.crawl_capped:
+                problems.append("crawl_capped")  # forum crawl stopped at --max-requests: not clean, no marker
 
     clean = not problems
     if clean and write_marker_on_clean:
@@ -224,6 +356,11 @@ async def run_scout(
         exit_code=exit_code,
         xlsx_path=xlsx_path,
         results=results if isinstance(results, dict) else None,
-        output=(stdout + ("\n" if stdout and stderr else "") + stderr) if finished else "",
+        output=(scan.stdout_text + ("\n" if scan.stdout and scan.stderr else "") + scan.stderr_text)
+        if finished else "",
         elapsed_seconds=round(time.monotonic() - started, 3),
+        requests=scan.progress.requests,
+        replay_fetches=scan.progress.replay_fetches,
+        search_replays=scan.progress.search_replays,
+        missing_logs=scan.progress.missing_logs,
     )

@@ -12,6 +12,17 @@ DEFAULT_FORMAT = "gen9ou"
 MAX_PLAYER_LEN = 30
 MAX_TOUR_TERMS = 60
 
+# /scout time_limit: fixed choices (label -> seconds; None means "until done", bounded by the safety ceiling).
+DEFAULT_TIME_LIMIT = "15 min (default)"
+TIME_LIMITS: Dict[str, Optional[int]] = {
+    "15 min (default)": 15 * 60,
+    "30 min": 30 * 60,
+    "1 hour": 60 * 60,
+    "2 hours": 2 * 60 * 60,
+    "4 hours": 4 * 60 * 60,
+    "Until done": None,
+}
+
 # First character may not be '-' (it could be read as a command-line option).
 _PLAYER_RE = re.compile(r"[A-Za-z0-9 ._][A-Za-z0-9 ._-]*")
 _FORMAT_RE = re.compile(r"gen[1-9][a-z]{2}[a-z0-9]{0,28}")  # letters must follow the digit, so "gen10ou" is rejected
@@ -30,6 +41,7 @@ class ScoutRequest:
     since: str  # YYYY-MM-DD
     tour: Optional[List[str]]  # subforum IDs, or None meaning "all"
     format_filter: bool
+    time_limit: str = DEFAULT_TIME_LIMIT  # one of TIME_LIMITS (canonical label)
 
 
 def validate_player(raw: Optional[str]) -> str:
@@ -56,6 +68,22 @@ def validate_format(raw: Optional[str]) -> str:
     if not _FORMAT_RE.fullmatch(fmt):
         raise ValidationError("Format must look like gen9ou (generation digit 1-9, then letters/digits).")
     return fmt
+
+
+def validate_time_limit(raw: Optional[str]) -> str:
+    """One of the fixed TIME_LIMITS labels (case and spacing are forgiven); blank means the default."""
+    text = " ".join((raw or "").split())
+    if not text:
+        return DEFAULT_TIME_LIMIT
+    for label in TIME_LIMITS:
+        if text.casefold() == label.casefold():
+            return label
+    raise ValidationError("Time limit must be one of: " + ", ".join(TIME_LIMITS) + ".")
+
+
+def time_limit_seconds(label: str) -> Optional[int]:
+    """Seconds for a validated label; None means 'until done'."""
+    return TIME_LIMITS[label]
 
 
 def _utc_today() -> date:
@@ -142,6 +170,7 @@ def validate_request(
     format_filter: bool = False,
     entries: Sequence[Dict[str, Any]] = (),
     today: Optional[date] = None,
+    time_limit: Optional[str] = None,
 ) -> ScoutRequest:
     return ScoutRequest(
         player=validate_player(player),
@@ -149,4 +178,5 @@ def validate_request(
         since=validate_since(since, today),
         tour=validate_tour(tour, entries),
         format_filter=bool(format_filter),
+        time_limit=validate_time_limit(time_limit),
     )

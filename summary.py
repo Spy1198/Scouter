@@ -30,6 +30,10 @@ SKIPPED_FETCH_WARNING = (
     "⚠ Replay logs were not fetched (too many missing for the cap). "
     "The report may be incomplete: the game count is a lower bound."
 )
+CRAWL_CAPPED_WARNING = (
+    "⚠ The forum crawl stopped at its request cap, so some threads may be missing: "
+    "the game count is a lower bound."
+)
 
 
 def escape_text(text: Any, max_len: int = 60) -> str:
@@ -186,6 +190,9 @@ def build_summary(
 
     if "skipped_fetch" in run.problems:
         lines.append(SKIPPED_FETCH_WARNING)
+
+    if "crawl_capped" in run.problems:
+        lines.append(CRAWL_CAPPED_WARNING)
 
     rft = results.get("replay_fetch_truncated")
     if rft:

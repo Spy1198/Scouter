@@ -1,0 +1,339 @@
+"""Auto-continuing scout job for the Discord bot (no Discord imports).
+
+One job = one /scout request. With the default 15 minute limit that is exactly one run, as before.
+With a longer limit the job keeps starting runs for the same request (each resumes from the cache)
+until the result is clean or a stop condition fires, then publishes ONE report. When the last run
+left no usable report, a final cached-only run (--max-requests=0 --max-replay-fetches=0) builds one.
+"""
+
+import asyncio
+import logging
+import math
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, FrozenSet, List, Optional
+
+from scout_runner import DEFAULT_TIMEOUT, REPORT_TIER, SCOUT_DIR, TIERS, RunProgress, RunResult
+from validation import DEFAULT_TIME_LIMIT, ScoutRequest, time_limit_seconds
+
+logger = logging.getLogger("scout.job")
+
+DEFAULT_LIMIT_SECONDS = time_limit_seconds(DEFAULT_TIME_LIMIT)  # 15 min: a single run, like before
+PAUSE_BETWEEN_RUNS = 30  # seconds between runs
+SAFETY_CEILING = 8 * 3600  # "Until done" never runs longer than this
+MAX_RUNS = 20
+REPORT_RESERVE = 240  # seconds kept free at the end of a long job for the cached-only report run
+MIN_RUN = 120  # a continuation run shorter than this is not worth starting
+REPORT_TIMEOUT_MIN, REPORT_TIMEOUT_MAX = 180, 600
+PROGRESS_INTERVAL = 30  # seconds between edits of the progress message (Discord rate limits)
+SEARCH_OVERHEAD = 60  # rough seconds a continuation run spends on the Showdown search and the workbook
+STOP_FILE = os.path.join(SCOUT_DIR, "scout_stop")  # `touch` it to stop the running job after the current run
+
+PUBLISHABLE_PROBLEMS: FrozenSet[str] = frozenset({"truncated", "crawl_capped"})  # still get a report (with a warning)
+FATAL_PROBLEMS = frozenset({"rate_limited", "pow_gate", "nonzero_exit", "no_xlsx", "xlsx_missing", "spawn_failed",
+                            "no_output_json", "skipped_fetch", "crashed"})
+CONTINUABLE_PROBLEMS = PUBLISHABLE_PROBLEMS
+
+
+def is_publishable(result: RunResult) -> bool:
+    """Report goes out only if the xlsx exists and the only problems (if any) are cap truncations."""
+    return bool(result.xlsx_path) and set(result.problems) <= PUBLISHABLE_PROBLEMS
+
+
+def _synthetic(problem: str) -> RunResult:
+    return RunResult(clean=False, problems=(problem,), tier="cold", job_id=problem, exit_code=None, xlsx_path=None)
+
+
+class Reporter:
+    """What the job needs from the progress message (the bot adapts a Discord responder to this)."""
+
+    async def start(self, text: str) -> None: ...
+    async def update(self, text: str) -> None: ...
+    async def finish(self) -> None: ...
+
+
+@dataclass
+class JobState:
+    player: str
+    limit_label: str
+    limit_seconds: Optional[int]  # None: until done
+    started: float
+    deadline: float
+    clock: Callable[[], float] = time.monotonic
+    run_no: int = 0
+    reporting: bool = False  # the cached-only report run is in progress
+    progress: Optional[RunProgress] = None  # the running run's live counters
+    done_requests: int = 0  # totals of finished runs
+    done_fetches: int = 0
+    games: int = 0  # total_games of the last finished run that has results
+
+
+@dataclass
+class JobOutcome:
+    result: RunResult
+    runs: int
+    elapsed: float
+    stop_reason: str
+    multi: bool
+    limit_label: str
+    report_run: bool = False
+    backstop_timeout: bool = False  # a run hung past its own timeout and was cancelled
+
+    def notes(self) -> List[str]:
+        """Extra lines for the final report; empty for a default single-run job (output stays as before)."""
+        if not self.multi and self.runs <= 1 and not self.report_run:
+            return []
+        minutes = max(1, round(self.elapsed / 60))
+        runs = f"{self.runs} run{'s' if self.runs != 1 else ''}"
+        if self.stop_reason == "done":
+            return [f"✅ Completed in {runs}, {minutes} min."]
+        why = STOP_TEXT.get(self.stop_reason, f"a run failed ({self.stop_reason})")
+        if self.stop_reason == "time_limit":
+            why = f"the {self.limit_label.replace(' (default)', '')} time limit was reached"
+        lines = [f"⚠ Stopped after {runs}, {minutes} min: {why}. The game count is a lower bound; "
+                 "run /scout again to continue from the cache."]
+        if self.report_run:
+            lines.append("ℹ The final report was built from cached data only (no new crawling).")
+        return lines
+
+
+STOP_TEXT = {
+    "failed": "a run failed",
+    "safety_ceiling": "the 8 hour safety ceiling was reached",
+    "max_runs": f"the maximum of {MAX_RUNS} runs was reached",
+    "no_progress": "a run made no progress",
+    "two_timeouts": "two runs in a row timed out",
+    "stopped": "the job was stopped by the stop file",
+    "rate_limited": "Smogon rate-limited the crawler",
+    "pow_gate": "Smogon's proof-of-work challenge could not be cleared",
+}
+
+
+def estimate_eta(state: JobState, now: float) -> Optional[float]:
+    """Seconds left, or None when it cannot be told.
+
+    Only the replay-log phase has a known amount of work ("N missing, will fetch M"), so only it gets a
+    number (throughput measured over the last <=30 fetches). The forum crawl and the Showdown search
+    have no known total, so they stay "estimating". A forum crawl that hit its cap means more crawl
+    work in later runs that nobody can size, so that also stays "estimating".
+    """
+    p = state.progress
+    if state.reporting or p is None or p.phase != "replays" or p.crawl_capped:
+        return None
+    if p.will_fetch is None or p.missing_logs is None:
+        return None
+    times = list(p.replay_times)[-30:]
+    if len(times) < 5 or times[-1] - times[0] < 5:
+        return None
+    rate = (len(times) - 1) / (times[-1] - times[0])  # fetches per second
+    cold_fetch_cap = TIERS["cold"][1]
+    remaining_here = max(p.will_fetch - p.replay_fetches, 0)
+    more_runs = math.ceil(max(p.missing_logs - p.will_fetch, 0) / cold_fetch_cap)
+    eta = 30 + remaining_here / rate + more_runs * (cold_fetch_cap / rate + SEARCH_OVERHEAD + PAUSE_BETWEEN_RUNS)
+    return max(0.0, min(eta, state.deadline - now))
+
+
+def _fmt_duration(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
+
+
+def format_progress(state: JobState, now: Optional[float] = None) -> str:
+    now = state.clock() if now is None else now
+    p = state.progress
+    requests = state.done_requests + (p.requests if p else 0)
+    fetches = state.done_fetches + (p.replay_fetches if p else 0)
+    games = state.games
+    limit = "until done (max 8 h)" if state.limit_seconds is None else state.limit_label.replace(" (default)", "")
+    run_text = "building the final report from cached data" if state.reporting else f"run {state.run_no}"
+    eta = estimate_eta(state, now)
+    eta_text = "estimating..." if eta is None else f"about {max(1, round(eta / 60))} min left (estimate)"
+    games_text = f"{games}" if games else "none yet"
+    live = f" (Showdown replays found this run: {p.search_replays})" if p and p.search_replays is not None else ""
+    return (f"⏳ Scouting `{state.player}`: {run_text}\n"
+            f"Time: {_fmt_duration(now - state.started)} / {limit}\n"
+            f"Requests: {requests} · replay fetches: {fetches} · games so far: {games_text}{live}\n"
+            f"{eta_text}")
+
+
+def format_wait(seconds_left: float) -> str:
+    """'up to 2 h' / 'up to 40 min' for the queue message of users waiting behind a long job."""
+    if seconds_left >= 3600:
+        return f"up to {math.ceil(seconds_left / 3600)} h"
+    return f"up to {max(1, math.ceil(seconds_left / 60))} min"
+
+
+async def run_job(
+    request: ScoutRequest,
+    run_fn: Callable[..., Awaitable[RunResult]],
+    *,
+    limit_seconds: Optional[int] = DEFAULT_LIMIT_SECONDS,
+    run_timeout: float = DEFAULT_TIMEOUT,
+    backstop_grace: float = 30,
+    bot_alts: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    stop_file: str = STOP_FILE,
+    pause: float = PAUSE_BETWEEN_RUNS,
+    ceiling: float = SAFETY_CEILING,
+    max_runs: int = MAX_RUNS,
+    reporter: Optional[Reporter] = None,
+    interval: float = PROGRESS_INTERVAL,
+    state_hook: Optional[Callable[[JobState], None]] = None,
+) -> JobOutcome:
+    multi = limit_seconds is None or limit_seconds > DEFAULT_LIMIT_SECONDS
+    effective = ceiling if limit_seconds is None else min(limit_seconds, ceiling)
+    limit_stop = "safety_ceiling" if limit_seconds is None or limit_seconds > ceiling else "time_limit"
+    started = clock()
+    state = JobState(request.player, request.time_limit, limit_seconds, started, started + effective, clock)
+    if state_hook:
+        state_hook(state)
+    reserve = REPORT_RESERVE if multi else 0
+    backstop_hit = False
+
+    def stop_requested() -> bool:
+        if not os.path.exists(stop_file):
+            return False
+        try:
+            os.remove(stop_file)  # used: delete it so it cannot stop the next job
+        except OSError:
+            pass
+        return True
+
+    # A stop file left over from before this job must not kill it.
+    try:
+        os.remove(stop_file)
+    except OSError:
+        pass
+
+    async def call(timeout: float, **extra: Any) -> RunResult:
+        nonlocal backstop_hit
+        kwargs = {"timeout": timeout, **extra}
+        if bot_alts:
+            kwargs["bot_alts"] = True
+        try:
+            return await asyncio.wait_for(run_fn(request, **kwargs), timeout + backstop_grace)
+        except asyncio.TimeoutError:
+            backstop_hit = True
+            return _synthetic("timeout")
+        except Exception:
+            if not multi:
+                raise  # the bot reports "failed unexpectedly", as before
+            logger.exception("scout run crashed")
+            return _synthetic("crashed")
+
+    async def ticker() -> None:
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await reporter.update(format_progress(state))
+            except Exception:
+                logger.warning("progress update failed")
+
+    ticker_task: Optional["asyncio.Task[None]"] = None
+    try:
+        if multi and reporter is not None:
+            await reporter.start(format_progress(state))
+            ticker_task = asyncio.create_task(ticker())
+
+        best: Optional[RunResult] = None
+        last: Optional[RunResult] = None
+        timeouts_in_a_row = 0
+        stop = ""
+        while True:
+            if state.run_no and stop_requested():
+                stop = "stopped"
+                break
+            left = state.deadline - clock()
+            timeout = min(run_timeout, left - reserve)
+            if state.run_no and timeout < MIN_RUN:
+                stop = limit_stop
+                break
+            if not state.run_no:
+                timeout = max(min(run_timeout, left - reserve), min(run_timeout, MIN_RUN))
+            state.run_no += 1
+            extra: dict = {}
+            if multi:
+                state.progress = RunProgress(clock)
+                extra["progress"] = state.progress
+                if state.run_no > 1:
+                    extra["tier"] = "cold"  # continuation: cold caps even though a marker may exist
+            last = await call(timeout, **extra)
+            state.done_requests += last.requests
+            state.done_fetches += last.replay_fetches
+            if isinstance(last.results, dict):
+                games = (last.results.get("stats") or {}).get("total_games")
+                if isinstance(games, int):
+                    state.games = games
+            state.progress = None
+
+            problems = set(last.problems)
+            if last.clean:
+                stop = "done"
+                break
+            if is_publishable(last):
+                best = last
+            if problems & FATAL_PROBLEMS:
+                stop = next(p for p in ("rate_limited", "pow_gate") if p in problems) \
+                    if problems & {"rate_limited", "pow_gate"} else "failed"
+                break
+            timeouts_in_a_row = timeouts_in_a_row + 1 if "timeout" in problems else 0
+            if timeouts_in_a_row >= 2:
+                stop = "two_timeouts"
+                break
+            if last.requests + last.replay_fetches == 0 and multi:
+                stop = "no_progress"
+                break
+            if state.run_no >= max_runs:
+                stop = "max_runs"
+                break
+            if not multi:
+                stop = limit_stop  # one run is all a default job gets
+                break
+            if state.deadline - clock() - pause - reserve < MIN_RUN:
+                stop = limit_stop
+                break
+            waited = 0.0
+            while waited < pause:
+                step = min(1.0, pause - waited)
+                await sleep(step)
+                waited += step
+                if stop_requested():
+                    stop = "stopped"
+                    break
+            if stop:
+                break
+
+        # ---- finalize: pick (or build) the one result to publish ----
+        report_run = False
+        assert last is not None
+        fatal_stop = stop in ("rate_limited", "pow_gate", "failed")
+        if stop == "done" or not multi:
+            final = last
+        elif fatal_stop and best is not None:
+            final = best  # a failed run after a usable one: publish the usable one
+        else:
+            # Limit-type stop (or a failure with nothing usable yet): build the report from cached data only.
+            report_run = True
+            state.reporting = True
+            left = state.deadline - clock()
+            report_timeout = max(REPORT_TIMEOUT_MIN, min(left, REPORT_TIMEOUT_MAX))
+            report = await call(report_timeout, tier=REPORT_TIER, write_marker_on_clean=False)
+            if is_publishable(report) or report.clean:
+                final = report
+            else:
+                final = last if is_publishable(last) else (best or report)
+        return JobOutcome(
+            result=final, runs=state.run_no, elapsed=clock() - started, stop_reason=stop or "done",
+            multi=multi, limit_label=request.time_limit, report_run=report_run, backstop_timeout=backstop_hit,
+        )
+    finally:
+        if ticker_task is not None:
+            ticker_task.cancel()
+            await asyncio.gather(ticker_task, return_exceptions=True)
+        if reporter is not None and multi:
+            try:
+                await reporter.finish()
+            except Exception:
+                logger.warning("progress finish failed")
