@@ -11,6 +11,12 @@ Sources:
             contradiction problem. Showdown search is secondary: it can add games or contradict, a
             skipped search never blocks, and it never promotes a candidate that fails the local rule.
 
+  declared - a post by the target's forum user (or an applied alt / forum alias) with a labelled
+            self-declaration ("Player Name: X", alt_declared). It only NOMINATES X: the same local
+            forum-linked rule decides, so a declaration alone never applies anything. Below the
+            thresholds the decision stays a candidate carrying reject="below_threshold" and its counts,
+            which lets reevaluate_candidates take a second look after replay logs were fetched.
+
 Statuses: applied | pending (could not verify in budget) | candidate (seen, not applied).
 """
 
@@ -18,6 +24,7 @@ import os
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from alt_declared import extract_declared_names
 from alt_titles import title_candidates_for_target
 from alt_forum_evidence import HARD_REJECTS, forum_linked_support, search_contradiction
 from alt_verify import (
@@ -36,6 +43,7 @@ MIN_STRONG_RECURRENCE = 2
 MAX_TITLE_CANDIDATES = 3
 MAX_B_CANDIDATES = 3
 MAX_SEARCHES = 5  # hard cap on Showdown searches per run (B-only + title)
+MAX_DECLARED_CANDIDATES = 3  # self-declared names evaluated per run (newest declaration first)
 
 
 def _decision(name: str, source: str, status: str, evidence: Dict[str, Any],
@@ -64,6 +72,116 @@ def _require_replay_source(db_or_rows: Any) -> None:
         raise TypeError(f"discover_alts: unsupported replay source {type(db_or_rows).__name__}")
 
 
+def _apply_local_rule(
+    name: str,
+    source: str,
+    base: Dict[str, Any],
+    *,
+    target: str,
+    known: set,
+    posts: List[Dict[str, Any]],
+    db_or_rows: Any,
+    removed: set,
+    can_search: Callable[[], bool],
+    do_search: Callable[[str], Dict[str, Any]],
+    timing: Callable[[], Dict[str, Any]],
+) -> tuple:
+    """The local forum-linked rule plus the secondary Showdown contradiction check.
+
+    Returns (decision, evidence). decision is None when the evidence merely falls below the thresholds
+    (the caller decides what that means); hard rejects and contradictions give a 'candidate' decision.
+    """
+    ok, ev = forum_linked_support(name, target, known, posts, db_or_rows, removed)
+    if not ok:
+        if ev.get("reject") in HARD_REJECTS:
+            return _decision(name, "strong" if source == "pairing" else source, "candidate", {**base, **ev}), ev
+        return None, ev
+    items: List[Dict[str, Any]] = []
+    extra: Dict[str, Any] = {}
+    if can_search():
+        res = do_search(name)  # secondary: may add games or contradict; never blocks
+        if res.get("skipped"):
+            extra = {"search_skipped": res.get("reason"), **timing()}
+        else:
+            items = res.get("items") or []
+            if search_contradiction(name, items, known):
+                return _decision(name, "strong" if source == "pairing" else source, "candidate",
+                                 {**base, **ev, "reject": "contradiction"}), ev
+    return _decision(name, source, "applied", {**base, **ev, **extra}, items), ev
+
+
+def reevaluate_candidates(
+    target: str,
+    candidates: Iterable[Dict[str, Any]],
+    forum_posts: Iterable[Dict[str, Any]],
+    known_alt_ids: Iterable[str],
+    format_tier: str,
+    since_timestamp: int = 0,
+    *,
+    db_or_rows: Any = None,
+    deadline: Optional[float] = None,
+    removed_ids: Iterable[str] = (),
+    search: Callable[..., Dict[str, Any]] = bounded_replay_search,
+    now: Callable[[], float] = time.time,
+    stats: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Second look at candidates that were below the thresholds on the first pass.
+
+    Meant to run after the replay logs were fetched, when more of them are cached. Local rule only
+    (no discover_auto_alts rescan). `stats` is the dict the first discover_alts call filled: its
+    budget end and search count are shared, so both passes together stay inside ALT_VERIFY_BUDGET_S and
+    ALT_HARD_CAP_S. Returns decisions only for candidates that changed: applied, or hard-rejected.
+    A candidate still below the thresholds returns nothing (its stored row is left as it is).
+    A newly applied alt carries search_pending=True: its Showdown ladder games are searched from the
+    next run on, so they are not in this run's counts.
+    """
+    _require_replay_source(db_or_rows)
+    posts = list(forum_posts or [])
+    known = {to_id(strip_clan_tag(k)) for k in known_alt_ids if k} | {to_id(strip_clan_tag(target))}
+    removed = {to_id(strip_clan_tag(r)) for r in removed_ids if r}
+    stats = stats if stats is not None else {}
+    budget_end = stats.get("budget_end")
+    if budget_end is None:
+        budget_end = now() + min(ALT_VERIFY_BUDGET_S, ALT_HARD_CAP_S)
+    effective_deadline = budget_end if deadline is None else min(deadline, budget_end)
+    started = stats.get("budget_start", now())
+    searches = int(stats.get("searches", 0))
+
+    def do_search(name: str) -> Dict[str, Any]:
+        nonlocal searches
+        searches += 1
+        stats["searches"] = searches
+        return search(name, format_tier, since_timestamp,
+                      deadline=min(effective_deadline, now() + ALT_PER_CANDIDATE_S))
+
+    def timing() -> Dict[str, Any]:
+        return {"elapsed_s": round(now() - started, 1), "remaining_s": round(effective_deadline - now(), 1)}
+
+    out: List[Dict[str, Any]] = []
+    for cand in candidates:
+        name = cand.get("name")
+        cid = to_id(strip_clan_tag(name or ""))
+        if not cid or cid in removed or cid in known:
+            continue
+        old = cand.get("evidence") or {}
+        base = {k: old[k] for k in ("label", "post_id", "thread_id") if k in old}
+        base["reason"] = "self_declared+forum_linked"
+        d, _ev = _apply_local_rule(
+            name, cand.get("source") or "declared", base,
+            target=target, known=known, posts=posts, db_or_rows=db_or_rows, removed=removed,
+            can_search=lambda: searches < MAX_SEARCHES and now() < effective_deadline,
+            do_search=do_search, timing=timing,
+        )
+        if d is None:
+            continue
+        if d["status"] == "applied":
+            d["evidence"]["pass"] = 2
+            d["evidence"]["search_pending"] = True
+            d["search_items"] = []  # pass two does not feed the Step 2 search cache
+        out.append(d)
+    return out
+
+
 def discover_alts(
     target: str,
     db_path: str,
@@ -78,6 +196,8 @@ def discover_alts(
     search: Callable[..., Dict[str, Any]] = bounded_replay_search,
     title_loader: Callable[[str, str], Dict[str, int]] = title_candidates_for_target,
     now: Callable[[], float] = time.time,
+    stats: Optional[Dict[str, Any]] = None,
+    forum_alias_ids: Iterable[str] = (),
 ) -> List[Dict[str, Any]]:
     _require_replay_source(db_or_rows)
     posts = list(forum_posts or [])
@@ -108,34 +228,48 @@ def discover_alts(
         return {"elapsed_s": round(now() - started, 1),
                 "remaining_s": round(effective_deadline - now(), 1)}
 
+    if stats is not None:  # lets reevaluate_candidates share this budget (one 60 s allowance for both passes)
+        stats.update(budget_start=started, budget_end=effective_deadline, searches=0)
+
     def do_search(name: str) -> Dict[str, Any]:
         nonlocal searches
         searches += 1
+        if stats is not None:
+            stats["searches"] = searches
         return search(name, format_tier, since_timestamp,
                       deadline=min(effective_deadline, now() + ALT_PER_CANDIDATE_S))
 
     opponent_ids = target_opponent_ids(posts, known)
 
+    def local_rule(name: str, source: str, base: Dict[str, Any]) -> tuple:
+        return _apply_local_rule(
+            name, source, base, target=target, known=known, posts=posts, db_or_rows=db_or_rows,
+            removed=removed, can_search=lambda: searches < MAX_SEARCHES, do_search=do_search, timing=timing,
+        )
+
     def local_decision(name: str, source: str, base: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Local forum-linked rule. Returns a final decision, or None to fall through (only when the
         evidence merely falls below the thresholds)."""
-        ok, ev = forum_linked_support(name, target, known, posts, db_or_rows, removed)
-        if not ok:
-            if ev.get("reject") in HARD_REJECTS:
-                return _decision(name, "strong" if source == "pairing" else source, "candidate", {**base, **ev})
-            return None
-        items: List[Dict[str, Any]] = []
-        extra: Dict[str, Any] = {}
-        if searches < MAX_SEARCHES:
-            res = do_search(name)  # secondary: may add games or contradict; never blocks
-            if res.get("skipped"):
-                extra = {"search_skipped": res.get("reason"), **timing()}
-            else:
-                items = res.get("items") or []
-                if search_contradiction(name, items, known):
-                    return _decision(name, "strong" if source == "pairing" else source, "candidate",
-                                     {**base, **ev, "reject": "contradiction"})
-        return _decision(name, source, "applied", {**base, **ev, **extra}, items)
+        return local_rule(name, source, base)[0]
+
+    # Self-declared names ("Player Name: X" in the target's own posts): nominated first, and decided by the
+    # same local rule as everything else. Below the thresholds they stay candidates (with their counts).
+    declared_authors = known | {to_id(strip_clan_tag(a)) for a in forum_alias_ids if a}
+    tried_declared = 0
+    for entry in extract_declared_names(posts, declared_authors):
+        name = entry["name"]
+        cid = to_id(strip_clan_tag(name))
+        if not cid or cid in removed or cid in known or cid in seen:
+            continue
+        if not is_valid_alt_name(name, target, known, opponent_ids):
+            continue
+        if tried_declared >= MAX_DECLARED_CANDIDATES:
+            break
+        tried_declared += 1
+        seen.add(cid)
+        base = {"label": entry["label"], "post_id": entry["post_id"], "thread_id": entry["thread_id"]}
+        d, ev = local_rule(name, "declared", {**base, "reason": "self_declared+forum_linked"})
+        decisions.append(d or _decision(name, "declared", "candidate", {**base, "reason": "self_declared", **ev}))
 
     # B-only candidates: checked first (they already have forum pairing evidence), name order
     b_only = []

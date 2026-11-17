@@ -37,7 +37,7 @@ from auto_alts import discover_auto_alts
 from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
 from alt_aliases import forum_alias_ids
 from alt_hints import probable_alt_hints
-from discover_alts import discover_alts as discover_bot_alts
+from discover_alts import discover_alts as discover_bot_alts, reevaluate_candidates
 
 logger = logging.getLogger("scout.pipeline")
 
@@ -453,8 +453,13 @@ def run_pipeline(
     # Bot alts (opt-in): stored in bot_alts, applied in memory only, never written to player_alts.
     bot_search_cache: Dict[str, List[Dict[str, Any]]] = {}
     bot_search_truncated: Dict[str, bool] = {}
+    alt_stats: Dict[str, Any] = {}  # shared budget of discovery pass one and the post-fetch pass two
+    recheck_candidates: List[Dict[str, Any]] = []  # self-declared candidates that had too few cached logs
     if bot_alts:
         if not dry_run:
+            # Only the real discoverer takes the extra arguments; injected test doubles are called as before.
+            extra_discover = ({"stats": alt_stats, "forum_alias_ids": list(forum_alias_map)}
+                              if alt_discoverer is None else {})
             decisions = (alt_discoverer or discover_bot_alts)(
                 target=player,
                 db_path=db.db_path,
@@ -465,7 +470,13 @@ def run_pipeline(
                 db_or_rows=db,
                 deadline=alt_deadline,
                 removed_ids=[r["alt_id"] for r in db.get_bot_alts(player, "removed")],
+                **extra_discover,
             )
+            recheck_candidates = [
+                d for d in decisions
+                if d.get("source") == "declared" and d.get("status") == "candidate"
+                and (d.get("evidence") or {}).get("reject") == "below_threshold"
+            ]
             for d in decisions:
                 db.upsert_bot_alt(player, d["name"], d["id"], d["source"], d["status"], d["evidence"])
                 if d["status"] == "applied":
@@ -659,6 +670,31 @@ def run_pipeline(
                     log_data=log_data,
                 )
         log_timing("replay_fetch", _t_replays)
+
+        # Pass two (SCOUT_BOT_ALTS only): a self-declared alt that had too few cached logs when discovery ran
+        # (discovery precedes the fetch) is re-checked now that this run cached more. Nothing has been
+        # shown yet, so the report built in Step 3 counts it consistently. Its Showdown ladder games are
+        # searched from the next run on (search_pending).
+        if bot_alts and recheck_candidates and missing_replay_ids:
+            for d in reevaluate_candidates(
+                target=player,
+                candidates=recheck_candidates,
+                forum_posts=all_pairing_posts,
+                known_alt_ids=list(discovered_alts.keys()),
+                format_tier=format_tier,
+                since_timestamp=since_timestamp,
+                db_or_rows=db,
+                deadline=alt_deadline,
+                removed_ids=[r["alt_id"] for r in db.get_bot_alts(player, "removed")],
+                stats=alt_stats,
+            ):
+                db.upsert_bot_alt(player, d["name"], d["id"], d["source"], d["status"], d["evidence"])
+                if d["status"] == "applied":
+                    discovered_alts[d["id"]] = d["name"]
+                    bot_alt_ids.add(d["id"])
+                    bot_alt_rows.append(
+                        {"alt_id": d["id"], "alt_name": d["name"], "source": d["source"], "evidence": d["evidence"]}
+                    )
 
     # -------------------------------------------------------------
     # Step 3: Final Classification & Output Assembly

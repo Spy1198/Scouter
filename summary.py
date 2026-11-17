@@ -123,7 +123,10 @@ def _bot_alt_lines(results: dict) -> List[str]:
         return []
     parts = []
     for r in rows[:MAX_ALTS_SHOWN]:
-        if r.get("source") == "title":
+        if r.get("source") == "declared":
+            games = (r.get("evidence") or {}).get("games")
+            how = f"self-declared, {games} games" if isinstance(games, int) else "self-declared"
+        elif r.get("source") == "title":
             how = 'title "formerly"'
         else:
             n = (r.get("evidence") or {}).get("recurrence_count")
@@ -134,6 +137,9 @@ def _bot_alt_lines(results: dict) -> List[str]:
     cut = [escape_text(r["name"], 30) for r in rows if r.get("search_truncated")]
     if cut:
         lines.append(f"⚠ Alt search was cut short for: {', '.join(cut)}; their games may be incomplete.")
+    pending = [escape_text(r["name"], 30) for r in rows if (r.get("evidence") or {}).get("search_pending")]
+    if pending:
+        lines.append(f"ℹ Showdown-only games of {', '.join(pending)} will be added on the next run.")
     return lines
 
 
