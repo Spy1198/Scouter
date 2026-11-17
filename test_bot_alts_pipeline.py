@@ -116,6 +116,14 @@ class TestFlagOn(BotAltsCase):
         self.assertNotIn("Me Ember", self.search_calls)  # verification search was reused
         self.assertEqual([r["status"] for r in self.db.get_bot_alts(PLAYER)], ["applied"])
 
+    def test_pairing_source_alt_applied_without_extra_search(self):
+        game = {"id": "smogtours-gen9ou-900002", "players": ["Me Ember", "Carol"], "uploadtime": 1776000002}
+        res = self.run_it(discoverer=lambda **k: [decision(source="pairing", items=[game])], bot_alts=True)
+        self.assertEqual(res["bot_alts"][0]["source"], "pairing")
+        self.assertEqual(res["stats"]["total_games"], 2)
+        self.assertNotIn("Me Ember", self.search_calls)
+        self.assertNotIn("me ember", self.db.get_player_alts(PLAYER))
+
     def test_never_written_to_player_alts(self):
         self.run_it(discoverer=lambda **k: [decision()], bot_alts=True)
         self.assertNotIn("me ember", self.db.get_player_alts(PLAYER))  # the target itself is always stored

@@ -49,6 +49,82 @@ class TestBOnly(unittest.TestCase):
         self.assertEqual(d, [])
 
 
+def bgames(n, days=2, cand="Bb"):
+    return [{"id": f"gen9ou-{k}", "players": [cand, "Bob"], "uploadtime": 1_700_000_000 + (k % days) * 86400}
+            for k in range(n)]
+
+
+BPOST = [{"thread_id": "1", "author": "Embery", "text_raw": "Embery vs Bob",
+          "replay_links": ["https://replay.pokemonshowdown.com/gen9ou-1"]}]
+BWEAK = {"strong": {}, "weak": {"bb": {"name": "Bb", "reason": "B_PAIRING only"}}}
+
+
+class TestBOnlyPromotion(unittest.TestCase):
+    def test_supported_b_only_applies_with_search_items(self):
+        items = bgames(4)
+        d = run(auto=BWEAK, posts=BPOST, search=search_with(items))
+        self.assertEqual([(x["id"], x["status"], x["source"]) for x in d], [("bb", "applied", "pairing")])
+        self.assertEqual(d[0]["search_items"], items)
+        self.assertEqual(d[0]["evidence"]["reason"], "B_PAIRING+showdown")
+
+    def test_no_showdown_support_stays_candidate(self):
+        for items in ([], bgames(2), bgames(5, days=1)):
+            d = run(auto=BWEAK, posts=BPOST, search=search_with(items))
+            self.assertEqual([x["status"] for x in d], ["candidate"], items)
+            self.assertEqual(d[0]["search_items"], [])
+
+    def test_forum_unlinked_games_stay_candidate(self):
+        posts = [{"thread_id": "1", "author": "Embery", "text_raw": "Embery vs Bob"}]
+        d = run(auto=BWEAK, posts=posts, search=search_with(bgames(5)))
+        self.assertEqual(d[0]["status"], "candidate")
+
+    def test_skipped_search_is_pending_never_applied(self):
+        d = run(auto=BWEAK, posts=BPOST, search=search_with(bgames(5), skipped=True, reason="deadline"))
+        self.assertEqual((d[0]["status"], d[0]["evidence"]["skipped"]), ("pending", "deadline"))
+        self.assertIn("elapsed_s", d[0]["evidence"])
+        self.assertEqual(d[0]["search_items"], [])
+
+    def test_removed_b_only_not_searched(self):
+        calls = []
+        d = run(auto=BWEAK, posts=BPOST, removed_ids=["bb"],
+                search=lambda *a, **k: calls.append(1) or {"items": [], "skipped": False})
+        self.assertEqual((d, calls), ([], []))
+
+    def test_b_only_searched_before_titles_and_total_capped(self):
+        calls = []
+
+        def s(name, *a, **k):
+            calls.append(name)
+            return {"items": [], "skipped": False, "reason": ""}
+
+        weak = {f"b{i}": {"name": f"B{i}", "reason": "B_PAIRING only"} for i in range(5)}
+        d = run(auto={"strong": {}, "weak": weak}, posts=BPOST, search=s,
+                titles={"Aaa": 3, "Bbb": 2, "Ccc": 1})
+        self.assertEqual(calls, ["B0", "B1", "B2", "Aaa", "Bbb"])
+        self.assertEqual(len(d), 5 + 2)  # b3/b4 recorded unsearched; titles beyond the cap dropped
+        self.assertTrue(all(x["status"] == "candidate" for x in d if x["source"] == "strong"))
+
+    def test_budget_clock_starts_after_auto_discovery(self):
+        t = [0.0]
+        seen = {}
+
+        def slow_auto(**kw):
+            t[0] += 50.0  # slow scan: would have eaten a clock started before it
+            return {"strong": {}, "weak": {}}
+
+        def s(name, *a, **k):
+            seen.update(k)
+            return {"items": [], "skipped": False, "reason": ""}
+
+        with mock.patch.object(da, "discover_auto_alts", side_effect=slow_auto):
+            da.discover_alts("Embery", "x.db", [], [], "gen9ou", db_or_rows={}, search=s,
+                             title_loader=lambda d_, t_: {"Me Ember": 1}, now=lambda: t[0])
+        self.assertEqual(seen["deadline"], 50.0 + da.ALT_PER_CANDIDATE_S)
+
+    def test_budget_constants(self):
+        self.assertEqual((da.ALT_HARD_CAP_S, da.ALT_VERIFY_BUDGET_S, da.ALT_PER_CANDIDATE_S), (60, 60, 25))
+
+
 class TestTitleSource(unittest.TestCase):
     def test_corroborated_applies_and_carries_search_items(self):
         d = run(titles={"Me Ember": 114}, search=search_with([GAME]))
@@ -81,15 +157,15 @@ class TestTitleSource(unittest.TestCase):
         d = run(titles={"Bob": 5}, search=lambda *a, **k: calls.append(1) or {"items": [], "skipped": False})
         self.assertEqual((d, calls), ([], []))
 
-    def test_max_two_title_searches(self):
+    def test_max_three_title_searches(self):
         calls = []
 
         def s(*a, **k):
             calls.append(a[0])
             return {"items": [], "skipped": False, "reason": ""}
 
-        run(titles={"Aaa": 3, "Bbb": 2, "Ccc": 1}, search=s)
-        self.assertEqual(calls, ["Aaa", "Bbb"])
+        run(titles={"Aaa": 4, "Bbb": 3, "Ccc": 2, "Ddd": 1}, search=s)
+        self.assertEqual(calls, ["Aaa", "Bbb", "Ccc"])
 
     def test_deadline_passed_to_search_is_capped_by_budget(self):
         seen = {}
@@ -99,7 +175,7 @@ class TestTitleSource(unittest.TestCase):
             return {"items": [], "skipped": False, "reason": ""}
 
         run(titles={"Me Ember": 1}, search=s, deadline=10_000, now=lambda: 100.0)
-        self.assertEqual(seen["deadline"], 100.0 + da.ALT_VERIFY_BUDGET_S)
+        self.assertEqual(seen["deadline"], 100.0 + da.ALT_PER_CANDIDATE_S)
 
     def test_loader_failure_is_nonfatal(self):
         with mock.patch.object(da, "discover_auto_alts", return_value={"strong": {}, "weak": {}}):

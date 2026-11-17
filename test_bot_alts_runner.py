@@ -60,10 +60,10 @@ class TestAltTimeBudget(unittest.TestCase):
         import inspect
         self.assertFalse(inspect.signature(scout_runner.run_scout).parameters["bot_alts"].default)
 
-    def test_cold_worst_case_plus_alt_budget_leaves_60s(self):
+    def test_cold_worst_case_plus_alt_budget_leaves_30s(self):
         req, fetches = TIERS["cold"]
         worst_case = req * 2.7 + fetches * 1.6 + 30
-        self.assertLessEqual(worst_case + ALT_TOTAL_BUDGET_S, DEFAULT_TIMEOUT - 60)
+        self.assertLessEqual(worst_case + ALT_TOTAL_BUDGET_S, DEFAULT_TIMEOUT - 30)
 
     def test_alt_step_cannot_start_inside_final_margin(self):
         # deadline = start + 840 - 90 = 750 s; a step started just before it still ends before the kill

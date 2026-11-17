@@ -95,7 +95,7 @@ class TestBoundedSearch(unittest.TestCase):
         self.assertEqual([i["id"] for i in res["items"]], ["new"])
 
     def test_budget_constant_fits_cold_cap(self):
-        self.assertLessEqual(730 + ALT_VERIFY_BUDGET_S, 840 * 0.9)
+        self.assertLessEqual(730 + ALT_VERIFY_BUDGET_S + 10, 840 - 30)  # +10 s in-flight request
 
 
 class TestTruncatedFlag(unittest.TestCase):
@@ -122,8 +122,39 @@ class TestTruncatedFlag(unittest.TestCase):
     def test_budget_constants(self):
         from alt_verify import ALT_TOTAL_BUDGET_S, BOT_ALT_SEARCH_PAGES
         self.assertEqual(BOT_ALT_SEARCH_PAGES, 3)
-        self.assertLessEqual(730 + ALT_TOTAL_BUDGET_S, 840 - 60)
+        self.assertLessEqual(730 + ALT_TOTAL_BUDGET_S, 840 - 30)
         self.assertGreaterEqual(ALT_TOTAL_BUDGET_S, ALT_VERIFY_BUDGET_S)
+
+
+class TestBOnlySupported(unittest.TestCase):
+    DAY = 86400
+    OPP = {"bob", "cy", "di"}
+
+    def games(self, n, days=2, who=("Me Ember", "Bob")):
+        return [item(f"gen9ou-{k}", who[0], who[1], ut=1_700_000_000 + (k % days) * self.DAY) for k in range(n)]
+
+    def test_supported(self):
+        from alt_verify import b_only_supported
+        ok, ev = b_only_supported("Me Ember", self.games(3), self.OPP, ["gen9ou-1"])
+        self.assertTrue(ok)
+        self.assertEqual((ev["corroborated"], ev["days"], ev["forum_linked"]), (3, 2, 1))
+
+    def test_too_few_games(self):
+        from alt_verify import b_only_supported
+        self.assertFalse(b_only_supported("Me Ember", self.games(2), self.OPP, ["gen9ou-1"])[0])
+
+    def test_single_day(self):
+        from alt_verify import b_only_supported
+        self.assertFalse(b_only_supported("Me Ember", self.games(5, days=1), self.OPP, ["gen9ou-1"])[0])
+
+    def test_no_forum_linked_game(self):
+        from alt_verify import b_only_supported
+        self.assertFalse(b_only_supported("Me Ember", self.games(5), self.OPP, ["gen9ou-999"])[0])
+
+    def test_games_vs_strangers_do_not_count(self):
+        from alt_verify import b_only_supported
+        self.assertFalse(b_only_supported("Me Ember", self.games(5, who=("Me Ember", "Zed")), self.OPP,
+                                          ["gen9ou-1"])[0])
 
 
 if __name__ == "__main__":

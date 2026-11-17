@@ -4,7 +4,10 @@ Sources:
   strong  - auto_alts STRONG (A_PERSPECTIVE + B_PAIRING on one cached replay) AND recurrence >= 2
   title   - forum "formerly X" user title, applied only if a Showdown replay search for X returns
             games corroborated by this player's forum pairings
-  B-only  - never applied (recorded as status "candidate" for dedupe)
+  pairing - B_PAIRING-only candidate, applied only if bounded Showdown search shows >= 3 games vs
+            the target's forum opponents on >= 2 distinct days, one of them linked in the forum
+            (alt_verify.b_only_supported). Without that support it stays "candidate"; if the search
+            could not finish it is "pending". Never applied on forum evidence alone.
 
 Statuses: applied | pending (could not verify in budget) | candidate (seen, not applied).
 """
@@ -15,17 +18,22 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from alt_titles import title_candidates_for_target
 from alt_verify import (
+    ALT_HARD_CAP_S,
+    ALT_PER_CANDIDATE_S,
     ALT_VERIFY_BUDGET_S,
     TITLE_MIN_CORROBORATED,
+    b_only_supported,
     bounded_replay_search,
     corroborated_replays,
     target_opponent_ids,
 )
-from auto_alts import discover_auto_alts, is_valid_alt_name
+from auto_alts import _extract_all_post_replay_ids, discover_auto_alts, is_valid_alt_name
 from matcher import strip_clan_tag, to_id
 
 MIN_STRONG_RECURRENCE = 2
-MAX_TITLE_CANDIDATES = 2
+MAX_TITLE_CANDIDATES = 3
+MAX_B_CANDIDATES = 3
+MAX_SEARCHES = 5  # hard cap on Showdown searches per run (B-only + title)
 
 
 def _decision(name: str, source: str, status: str, evidence: Dict[str, Any],
@@ -73,9 +81,6 @@ def discover_alts(
     posts = list(forum_posts or [])
     known ={to_id(strip_clan_tag(k)) for k in known_alt_ids if k} | {to_id(strip_clan_tag(target))}
     removed = {to_id(strip_clan_tag(r)) for r in removed_ids if r}
-    budget_end = now() + ALT_VERIFY_BUDGET_S
-    effective_deadline = budget_end if deadline is None else min(deadline, budget_end)
-
     decisions: List[Dict[str, Any]] = []
     seen: set = set()
 
@@ -90,16 +95,55 @@ def discover_alts(
         applied = int(ev.get("recurrence_count") or 0) >= MIN_STRONG_RECURRENCE
         decisions.append(_decision(info.get("name") or cid, "strong", "applied" if applied else "candidate",
                                    {"signals": info.get("signals"), **ev}))
+    # The budget clock starts only now: discover_auto_alts scans every post and replay and must not
+    # eat into the verification budget (it used to, which skipped searches with "deadline").
+    started = now()
+    budget_end = started + min(ALT_VERIFY_BUDGET_S, ALT_HARD_CAP_S)
+    effective_deadline = budget_end if deadline is None else min(deadline, budget_end)
+    searches = 0
+
+    def timing() -> Dict[str, Any]:
+        return {"elapsed_s": round(now() - started, 1),
+                "remaining_s": round(effective_deadline - now(), 1)}
+
+    def do_search(name: str) -> Dict[str, Any]:
+        nonlocal searches
+        searches += 1
+        return search(name, format_tier, since_timestamp,
+                      deadline=min(effective_deadline, now() + ALT_PER_CANDIDATE_S))
+
+    opponent_ids = target_opponent_ids(posts, known)
+    forum_rids: set = set()
+    for p in posts:
+        forum_rids.update(r.lower() for r in _extract_all_post_replay_ids(p))
+
+    # B-only candidates: searched first (they already have forum pairing evidence), name order
+    b_only = []
     for cid, info in (auto.get("weak") or {}).items():
         if cid in removed or cid in known or cid in seen:
             continue
         if info.get("reason") == "B_PAIRING only":
             seen.add(cid)
-            decisions.append(_decision(info.get("name") or cid, "strong", "candidate",
-                                       {"reason": "B_PAIRING only"}))
+            b_only.append(info.get("name") or cid)
+    for i, name in enumerate(sorted(b_only)):
+        base = {"reason": "B_PAIRING only"}
+        if i >= MAX_B_CANDIDATES or searches >= MAX_SEARCHES:
+            decisions.append(_decision(name, "strong", "candidate", base))
+            continue
+        res = do_search(name)
+        if res.get("skipped"):
+            decisions.append(_decision(name, "pairing", "pending",
+                                       {**base, "skipped": res.get("reason"), **timing()}))
+            continue
+        items = res.get("items") or []
+        ok, ev = b_only_supported(name, items, opponent_ids, forum_rids)
+        if ok:
+            decisions.append(_decision(name, "pairing", "applied",
+                                       {"reason": "B_PAIRING+showdown", **ev}, items))
+        else:
+            decisions.append(_decision(name, "strong", "candidate", {**base, **ev}))
 
     # S2: "formerly X" titles
-    opponent_ids = target_opponent_ids(posts, known)
     try:
         titles = title_loader(db_path, target)
     except Exception:
@@ -111,14 +155,15 @@ def discover_alts(
             continue
         if not is_valid_alt_name(name, target, known, opponent_ids):
             continue
-        if tried >= MAX_TITLE_CANDIDATES:
+        if tried >= MAX_TITLE_CANDIDATES or searches >= MAX_SEARCHES:
             break
         tried += 1
         seen.add(cid)
         base = {"title_posts": count}
-        res = search(name, format_tier, since_timestamp, deadline=effective_deadline)
+        res = do_search(name)
         if res.get("skipped"):
-            decisions.append(_decision(name, "title", "pending", {**base, "skipped": res.get("reason")}))
+            decisions.append(_decision(name, "title", "pending",
+                                       {**base, "skipped": res.get("reason"), **timing()}))
             continue
         items = res.get("items") or []
         hits = corroborated_replays(name, items, opponent_ids)

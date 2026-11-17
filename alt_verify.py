@@ -14,10 +14,14 @@ from matcher import extract_pairings_from_text, strip_clan_tag, to_id
 SEARCH_PAGE_SIZE = 51
 MAX_SEARCH_PAGES = 3
 MAX_429_RETRIES = 1
-ALT_VERIFY_BUDGET_S = 20  # title verification only
-ALT_TOTAL_BUDGET_S = 30  # verification + searches of newly applied bot alts; 730 s cold worst case + 30 s <= 840 s - 60 s
+ALT_VERIFY_BUDGET_S = 60  # all alt verification searches in one run (title + B-only candidates)
+ALT_HARD_CAP_S = 60  # discovery never runs longer than this, whatever the pipeline deadline says
+ALT_PER_CANDIDATE_S = 25  # one slow candidate cannot starve the others
+ALT_TOTAL_BUDGET_S = 60  # documentation/guard constant: 730 s cold worst case + 60 s <= 840 s - 30 s
 BOT_ALT_SEARCH_PAGES = 3  # ~150 games per applied alt; a prefix is flagged truncated
 TITLE_MIN_CORROBORATED = 1
+B_MIN_CORROBORATED = 3  # a B-pairing-only candidate needs this many verified games...
+B_MIN_DISTINCT_DAYS = 2  # ...on at least this many distinct UTC days
 
 HttpGet = Callable[[str], Tuple[int, Any]]  # url -> (status_code, parsed_json_or_None)
 
@@ -131,3 +135,26 @@ def corroborated_replays(
             if rid and rid not in found:
                 found.append(rid)
     return found
+
+
+def b_only_supported(
+    candidate: str,
+    search_items: Iterable[Dict[str, Any]],
+    opponent_ids: Set[str],
+    forum_replay_ids: Iterable[str],
+) -> Tuple[bool, Dict[str, Any]]:
+    """Whether Showdown history supports a B_PAIRING-only candidate.
+
+    All must hold: >= B_MIN_CORROBORATED games vs the target's forum opponents, on >=
+    B_MIN_DISTINCT_DAYS distinct UTC days, and at least one of those games is also linked in the
+    target's forum posts. Returns (ok, evidence); evidence is informative even when ok is False.
+    """
+    items = list(search_items)
+    hits = corroborated_replays(candidate, items, opponent_ids)
+    by_id = {str(i.get("id") or ""): i for i in items}
+    days = {int(by_id[h].get("uploadtime") or 0) // 86400 for h in hits if by_id.get(h, {}).get("uploadtime")}
+    forum = {str(r).strip().lower() for r in forum_replay_ids if r}
+    linked = [h for h in hits if h.lower() in forum]
+    ok = len(hits) >= B_MIN_CORROBORATED and len(days) >= B_MIN_DISTINCT_DAYS and bool(linked)
+    return ok, {"corroborated": len(hits), "days": len(days), "forum_linked": len(linked),
+                "replay_ids": hits[:5]}
