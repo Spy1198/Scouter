@@ -802,6 +802,7 @@ class SmogonCrawler:
         self._last_thread_incomplete = False
         self._last_thread_truncated = False
         self._last_thread_truncated_info = None
+        self._last_thread_gated = False
         effective_max_pages = (
             max_thread_pages
             if max_thread_pages != 5
@@ -847,9 +848,15 @@ class SmogonCrawler:
             page1_posts = extract_posts_from_thread(content, thread_id, thread_title)
             all_posts.extend(page1_posts)
 
+            # Pairing-first (opt-in): pages 2+ only for threads where the scouted player is paired or posted.
+            gate = getattr(self, "thread_page_gate", None)
+            if gate is not None and not gate(thread_id, page1_posts):
+                self._last_thread_gated = True
+
             # Check for pagination
             seen_pages = {thread_url.rstrip("/")}
-            page_urls = extract_thread_pagination(content, base_url=self.base_url)
+            page_urls = ([] if getattr(self, "_last_thread_gated", False)
+                         else extract_thread_pagination(content, base_url=self.base_url))
             all_pagination_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages]
             target_pages = all_pagination_pages[:effective_max_pages - 1]
             if len(all_pagination_pages) > len(target_pages):
@@ -909,7 +916,8 @@ class SmogonCrawler:
                     "title": thread_title,
                     "url": thread_url,
                 }
-            if last_post_date:
+            # A gated thread has only page 1: it is not marked checked, so a later run that needs it re-crawls it.
+            if last_post_date and not self._last_thread_gated:
                 self.db.save_thread(thread_id, thread_title, thread_url, last_post_date)
             logger.info(f"Crawled thread {thread_id} ('{thread_title}'): {len(all_posts)} posts stored")
 

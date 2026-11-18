@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import json
 from datetime import datetime, timezone
@@ -290,6 +291,17 @@ class ScoutingDB:
             out.append(d)
         return out
 
+    def demote_bot_alt(self, player: str, alt_id: str, evidence: dict = None) -> bool:
+        """applied -> candidate, only for a row that is currently applied (revalidation; upsert never downgrades)."""
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE bot_alts SET status = 'candidate', evidence = ?, updated_at = ? "
+                "WHERE player = ? AND alt_id = ? AND status = 'applied'",
+                (json.dumps(evidence or {}), datetime.now(timezone.utc).isoformat(), player.lower(), alt_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
     def remove_bot_alt(self, player: str, alt_id: str) -> bool:
         """Mark removed (kept as a tombstone so it is never re-applied). True if a row changed."""
         with self.get_connection() as conn:
@@ -315,6 +327,31 @@ class ScoutingDB:
             row = conn.execute("SELECT 1 FROM bot_alts WHERE player = ? AND alt_id = ? AND status = 'removed'",
                                (player.lower(), alt_id)).fetchone()
         return "already_removed" if row else "not_found"
+
+    def find_cached_replays_for_players(self, player_ids, format_tier: str, since_timestamp: int = 0) -> list:
+        """Cached replays of `format_tier` (uploaded since `since_timestamp`) whose two players include one
+        of `player_ids` (to_id form). Search-item shaped dicts; reads only, no network."""
+        wanted = {str(p) for p in player_ids if p}
+        fmt = re.sub(r"[^a-z0-9]", "", (format_tier or "").lower())
+        if not wanted or not fmt:
+            return []
+        out = []
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, format, uploadtime, players FROM replays WHERE players IS NOT NULL"
+            ).fetchall()
+        for r in rows:
+            if re.sub(r"[^a-z0-9]", "", (r["format"] or "").lower()) != fmt:
+                continue
+            if since_timestamp and (r["uploadtime"] or 0) < since_timestamp:
+                continue
+            try:
+                players = json.loads(r["players"])
+            except (TypeError, ValueError):
+                continue
+            if len(players) == 2 and any(re.sub(r"[^a-z0-9]", "", str(p).lower()) in wanted for p in players):
+                out.append({"id": r["id"], "format": r["format"], "uploadtime": r["uploadtime"], "players": players})
+        return out
 
     def get_cached_replay_ids(self) -> list:
         with self.get_connection() as conn:

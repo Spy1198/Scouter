@@ -36,8 +36,10 @@ from suggestions import suggest_alts
 from auto_alts import discover_auto_alts
 from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
 from alt_aliases import forum_alias_ids
+from alt_forum_evidence import forum_linked_support
+from pairing_first import PairingGate, load_aliases
 from alt_hints import probable_alt_hints
-from discover_alts import discover_alts as discover_bot_alts, reevaluate_candidates
+from discover_alts import discover_alts as discover_bot_alts, load_thread_titles, reevaluate_candidates
 
 logger = logging.getLogger("scout.pipeline")
 
@@ -270,6 +272,7 @@ def run_pipeline(
     alt_deadline: Optional[float] = None,
     alt_discoverer: Optional[Callable] = None,
     replay_workers: int = 1,
+    pairing_first: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -320,6 +323,8 @@ def run_pipeline(
     # -------------------------------------------------------------
     forum_posts: List[Dict[str, Any]] = []
     threads_map: Dict[str, Any] = {}
+    pf_gate: Optional[PairingGate] = None
+    pairing_first_info: Optional[Dict[str, Any]] = None
     forum_search_names = [name for cid, name in discovered_alts.items() if cid not in user_alt_ids]
     crawl_results: Dict[str, Any] = {}
 
@@ -348,6 +353,16 @@ def run_pipeline(
                 crawler.max_thread_pages = max_thread_pages
         if getattr(crawler, "target_format", None) is None:
             crawler.target_format = format_tier
+
+        if pairing_first:
+            # Needs the forum aliases (pairings use the forum name); without them crawl exactly as without the flag.
+            alias_map, aliases_ok = load_aliases(db, player, list(discovered_alts))
+            if aliases_ok:
+                pf_gate = PairingGate(discovered_alts.keys(), alias_map.keys())
+                crawler.thread_page_gate = pf_gate
+            else:
+                pairing_first_info = {"active": False, "reason": "forum aliases unavailable"}
+                logger.warning("Pairing-first requested but forum aliases are unavailable; crawling as usual")
 
         crawl_kwargs = {"since_timestamp": since_timestamp}
         if no_format_filter:
@@ -432,6 +447,31 @@ def run_pipeline(
     if not all_pairing_posts and forum_posts:
         all_pairing_posts = forum_posts
 
+    # Revalidation (SCOUT_BOT_ALTS only): a stored applied "pairing" alt is re-checked with the current rules
+    # (R1-R4), so alts admitted under the old, weaker rule stop being applied. A failing row is used as a
+    # candidate from now on (written back through the normal upsert path); rows that still pass are untouched.
+    revalidated_out: List[str] = []
+    if bot_alts and not dry_run and all_pairing_posts:
+        titles_by_thread = load_thread_titles(db.db_path)
+        removed_now = [r["alt_id"] for r in db.get_bot_alts(player, "removed")]
+        for row in list(bot_alt_rows):
+            if row.get("source") != "pairing":
+                continue
+            rid_ = row["alt_id"]
+            trusted_ids = [c for c in discovered_alts if c != rid_ and c not in bot_alt_ids]
+            ok_, ev_ = forum_linked_support(
+                row["alt_name"], player, [c for c in discovered_alts if c != rid_], all_pairing_posts, db,
+                removed_now, trusted_ids=trusted_ids, thread_titles=titles_by_thread or None,
+            )
+            if ok_:
+                continue
+            bot_alt_rows.remove(row)
+            bot_alt_ids.discard(rid_)
+            discovered_alts.pop(rid_, None)
+            revalidated_out.append(rid_)
+            db.demote_bot_alt(player, rid_, {**ev_, "reject": f"revalidated:{ev_.get('detail') or ev_.get('reject')}"})
+            logger.info(f"Bot alt '{row['alt_name']}' no longer passes the alt rules; now a candidate")
+
     auto_res = None
     auto_alt_ids: set[str] = set()
     if auto_alts:
@@ -458,7 +498,8 @@ def run_pipeline(
     if bot_alts:
         if not dry_run:
             # Only the real discoverer takes the extra arguments; injected test doubles are called as before.
-            extra_discover = ({"stats": alt_stats, "forum_alias_ids": list(forum_alias_map)}
+            extra_discover = ({"stats": alt_stats, "forum_alias_ids": list(forum_alias_map),
+                               "untrusted_ids": sorted(bot_alt_ids)}
                               if alt_discoverer is None else {})
             decisions = (alt_discoverer or discover_bot_alts)(
                 target=player,
@@ -687,6 +728,8 @@ def run_pipeline(
                 deadline=alt_deadline,
                 removed_ids=[r["alt_id"] for r in db.get_bot_alts(player, "removed")],
                 stats=alt_stats,
+                untrusted_ids=sorted(bot_alt_ids),
+                thread_titles=load_thread_titles(db.db_path),
             ):
                 db.upsert_bot_alt(player, d["name"], d["id"], d["source"], d["status"], d["evidence"])
                 if d["status"] == "applied":
@@ -695,6 +738,20 @@ def run_pipeline(
                     bot_alt_rows.append(
                         {"alt_id": d["id"], "alt_name": d["name"], "source": d["source"], "evidence": d["evidence"]}
                     )
+
+    # Cache sweep (SCOUT_BOT_ALTS only, zero requests): a cached log of this format naming the target or an applied
+    # alt that neither a forum post nor the Showdown search returned (e.g. fetched by another player's run) used to be
+    # ignored. Flag off: nothing changes.
+    swept_replays = 0
+    if bot_alts and not dry_run and db:
+        have = {extract_replay_id(i.get("id", "")) for i in all_search_replays}
+        have |= forum_replay_ids
+        for item in db.find_cached_replays_for_players(set(discovered_alts), format_tier, since_timestamp):
+            rid = extract_replay_id(item.get("id", ""))
+            if rid and rid not in have:
+                have.add(rid)
+                all_search_replays.append(item)
+                swept_replays += 1
 
     # -------------------------------------------------------------
     # Step 3: Final Classification & Output Assembly
@@ -847,7 +904,11 @@ def run_pipeline(
     }
     if auto_alts:
         res["auto_alts"] = auto_res
+    if pairing_first:
+        res["pairing_first"] = pf_gate.summary() if pf_gate else (pairing_first_info or {"active": False})
     if bot_alts:
+        res["swept_replays"] = swept_replays
+        res["revalidated_out"] = revalidated_out
         res["bot_alts"] = [
             {
                 "name": r["alt_name"],

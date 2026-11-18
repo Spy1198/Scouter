@@ -58,6 +58,20 @@ def _decision(name: str, source: str, status: str, evidence: Dict[str, Any],
     }
 
 
+def load_thread_titles(db_path: Any) -> Dict[str, str]:
+    """{thread_id: title} from a read-only connection; {} when unavailable (R4 is then skipped)."""
+    try:
+        import sqlite3
+
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return {str(r[0]): r[1] or "" for r in conn.execute("SELECT thread_id, title FROM threads")}
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+
 def _require_replay_source(db_or_rows: Any) -> None:
     """auto_alts._get_replay silently returns None for a path, which would make the strong source
     find nothing. Refuse anything that is not a ScoutingDB-like object, a connection, or rows."""
@@ -85,13 +99,16 @@ def _apply_local_rule(
     can_search: Callable[[], bool],
     do_search: Callable[[str], Dict[str, Any]],
     timing: Callable[[], Dict[str, Any]],
+    trusted: Optional[set] = None,
+    titles: Optional[Dict[Any, str]] = None,
 ) -> tuple:
     """The local forum-linked rule plus the secondary Showdown contradiction check.
 
     Returns (decision, evidence). decision is None when the evidence merely falls below the thresholds
     (the caller decides what that means); hard rejects and contradictions give a 'candidate' decision.
     """
-    ok, ev = forum_linked_support(name, target, known, posts, db_or_rows, removed)
+    ok, ev = forum_linked_support(name, target, known, posts, db_or_rows, removed,
+                                  trusted_ids=trusted, thread_titles=titles)
     if not ok:
         if ev.get("reject") in HARD_REJECTS:
             return _decision(name, "strong" if source == "pairing" else source, "candidate", {**base, **ev}), ev
@@ -124,6 +141,8 @@ def reevaluate_candidates(
     search: Callable[..., Dict[str, Any]] = bounded_replay_search,
     now: Callable[[], float] = time.time,
     stats: Optional[Dict[str, Any]] = None,
+    untrusted_ids: Iterable[str] = (),
+    thread_titles: Optional[Dict[Any, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Second look at candidates that were below the thresholds on the first pass.
 
@@ -139,6 +158,7 @@ def reevaluate_candidates(
     posts = list(forum_posts or [])
     known = {to_id(strip_clan_tag(k)) for k in known_alt_ids if k} | {to_id(strip_clan_tag(target))}
     removed = {to_id(strip_clan_tag(r)) for r in removed_ids if r}
+    trusted = known - {to_id(strip_clan_tag(u)) for u in untrusted_ids if u} | {to_id(strip_clan_tag(target))}
     stats = stats if stats is not None else {}
     budget_end = stats.get("budget_end")
     if budget_end is None:
@@ -170,7 +190,7 @@ def reevaluate_candidates(
             name, cand.get("source") or "declared", base,
             target=target, known=known, posts=posts, db_or_rows=db_or_rows, removed=removed,
             can_search=lambda: searches < MAX_SEARCHES and now() < effective_deadline,
-            do_search=do_search, timing=timing,
+            do_search=do_search, timing=timing, trusted=trusted, titles=thread_titles or None,
         )
         if d is None:
             continue
@@ -198,17 +218,23 @@ def discover_alts(
     now: Callable[[], float] = time.time,
     stats: Optional[Dict[str, Any]] = None,
     forum_alias_ids: Iterable[str] = (),
+    untrusted_ids: Iterable[str] = (),
+    thread_titles: Optional[Dict[Any, str]] = None,
 ) -> List[Dict[str, Any]]:
     _require_replay_source(db_or_rows)
     posts = list(forum_posts or [])
     known ={to_id(strip_clan_tag(k)) for k in known_alt_ids if k} | {to_id(strip_clan_tag(target))}
     removed = {to_id(strip_clan_tag(r)) for r in removed_ids if r}
+    # R2: applied bot alts stay "known" (never re-nominated, never an opponent) but do not widen which threads
+    # count as involved or which posts count as target-linked: that is how one false alt unlocked the next.
+    trusted = (known - {to_id(strip_clan_tag(u)) for u in untrusted_ids if u}) | {to_id(strip_clan_tag(target))}
+    thread_title_map = thread_titles if thread_titles is not None else load_thread_titles(db_path)
     decisions: List[Dict[str, Any]] = []
     seen: set = set()
 
     # S1 + B-only, from the existing diagnostic discovery
     auto = discover_auto_alts(target=target, db_or_rows=db_or_rows,
-                              forum_posts=posts, known_alt_ids=sorted(known))
+                              forum_posts=posts, known_alt_ids=sorted(trusted))
     for cid, info in (auto.get("strong") or {}).items():
         if cid in removed or cid in known or cid in seen:
             continue
@@ -239,12 +265,13 @@ def discover_alts(
         return search(name, format_tier, since_timestamp,
                       deadline=min(effective_deadline, now() + ALT_PER_CANDIDATE_S))
 
-    opponent_ids = target_opponent_ids(posts, known)
+    opponent_ids = target_opponent_ids(posts, trusted)
 
     def local_rule(name: str, source: str, base: Dict[str, Any]) -> tuple:
         return _apply_local_rule(
             name, source, base, target=target, known=known, posts=posts, db_or_rows=db_or_rows,
             removed=removed, can_search=lambda: searches < MAX_SEARCHES, do_search=do_search, timing=timing,
+            trusted=trusted, titles=thread_title_map or None,
         )
 
     def local_decision(name: str, source: str, base: Dict[str, Any]) -> Optional[Dict[str, Any]]:

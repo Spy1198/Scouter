@@ -2369,5 +2369,37 @@ class TestWorkbookPolish(unittest.TestCase):
         self.assertIsNone(stats.cell(row=2, column=10).border.left.style)  # blank spacer stays unbordered
 
 
+class TestPlayerResumeTies(unittest.TestCase):
+    """moboher804 run: 84 games = 52 W + 31 L + 1 TIE; the Resume showed no tie, so W+L looked like 83."""
+
+    def _resume(self, stats=None):
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        confirmed = [{"player": "Alice", "result": r, "date": f"2026-05-0{i + 1}", "formatid": "gen9ou",
+                      "target_team": []} for i, r in enumerate(["WIN", "LOSS", "TIE"])]
+        results = {"target_player": "Alice", "format": "gen9ou", "confirmed": confirmed}
+        if stats is not None:
+            results["stats"] = stats
+        wb = openpyxl.load_workbook(build_workbook(results, out_dir=tmp))
+        return wb["Player Resume"]
+
+    def test_ties_column_and_total_is_w_plus_l_plus_t(self):
+        ws = self._resume()
+        self.assertEqual(ws.cell(row=1, column=11).value, "Ties")
+        self.assertEqual(ws.cell(row=1, column=9).value, "Win %")  # existing columns did not move
+        self.assertEqual(ws.cell(row=1, column=10).value, "Showdown-only")
+        total, wins, losses, ties = (ws.cell(row=2, column=c).value for c in (5, 6, 7, 11))
+        self.assertEqual((total, wins, losses, ties), (3, 1, 1, 1))
+        self.assertEqual(total, wins + losses + ties)
+        self.assertTrue(ws.cell(row=1, column=11).font.bold)
+
+    def test_ties_taken_from_stats_when_present(self):
+        ws = self._resume(stats={"total_games": 84, "wins": 52, "losses": 31, "ties": 1, "unknown": 0})
+        self.assertEqual([ws.cell(row=2, column=c).value for c in (5, 6, 7, 11)], [84, 52, 31, 1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -181,6 +181,13 @@ def parse_args():
              "--max-replay-fetches instead of prompting or skipping all (default: off)",
     )
     parser.add_argument(
+        "--pairing-first",
+        action="store_true",
+        default=False,
+        help="Fetch pages 2+ of a thread only when the player (or a forum alias) is paired or posted on page 1. "
+             "Needs the forum aliases; falls back to the normal crawl when they are unavailable (default: off)",
+    )
+    parser.add_argument(
         "--bot-alts",
         action="store_true",
         default=False,
@@ -662,6 +669,7 @@ def main():
         truncate_to_cap=args.truncate_to_cap,
         bot_alts=args.bot_alts,
         alt_deadline=args.alt_deadline,
+        **({"pairing_first": True} if args.pairing_first else {}),
         **({"replay_workers": args.replay_workers} if args.replay_workers > 1 else {}),
     )
     if skipped_subforums:

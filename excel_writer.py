@@ -264,6 +264,7 @@ def build_player_resume(ws, results: dict) -> None:
         "Unknown",
         "Win %",
         "Showdown-only",
+        "Ties",
     ]
 
     for col_idx, header in enumerate(headers, start=1):
@@ -312,6 +313,10 @@ def build_player_resume(ws, results: dict) -> None:
 
     win_pct_str = f"{(wins / total_games * 100):.1f}%" if total_games > 0 else "0.0%"
 
+    ties = stats.get("ties")
+    if ties is None:
+        ties = sum(1 for m in confirmed if (m.get("result") or "").upper() == "TIE")
+
     showdown_only = stats.get("showdown_only")
     if showdown_only is None:
         showdown_only = sum(1 for m in confirmed if m.get("source") == "search")
@@ -327,12 +332,13 @@ def build_player_resume(ws, results: dict) -> None:
         unknown,
         win_pct_str,
         showdown_only,
+        ties,
     ]
 
     for col_idx, val in enumerate(row_data, start=1):
         cell = ws.cell(row=2, column=col_idx, value=val)
         cell.font = REGULAR_FONT
-        if col_idx in (2, 5, 6, 7, 8, 9, 10):
+        if col_idx in (2, 5, 6, 7, 8, 9, 10, 11):
             cell.alignment = CENTER_ALIGN
         else:
             cell.alignment = LEFT_WRAP_ALIGN
@@ -348,6 +354,7 @@ def build_player_resume(ws, results: dict) -> None:
         "H": 10,
         "I": 12,
         "J": 16,
+        "K": 8,
     }
     for col_letter, width in col_widths.items():
         ws.column_dimensions[col_letter].width = width
