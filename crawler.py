@@ -38,6 +38,7 @@ from config import (
     SUBFORUMS_CONFIG_FILE,
 )
 from db import ScoutingDB
+from smogon_rate import AdaptiveRateLimiter, adaptive_enabled
 from discovery import (
     discover_subforums,
     DISCOVERY_CRITERIA,
@@ -45,6 +46,8 @@ from discovery import (
 )
 
 logger = logging.getLogger("scout.crawler")
+
+ADAPTIVE_LATENCY_ALLOWANCE = 0.75  # typical response latency (s) added to the delay to get today's start-to-start gap
 
 # Regex for detecting round/week labels
 ROUND_REGEX = re.compile(
@@ -593,6 +596,14 @@ class SmogonRobotsChecker:
         return self.rp.can_fetch(self.user_agent, url)
 
 
+def _retry_after_seconds(response) -> float | None:
+    """Numeric Retry-After header value in seconds, or None."""
+    try:
+        return float(response.headers.get("Retry-After"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 class SmogonCrawler:
     """
     Polite, low-volume crawler for Smogon tournament subforums.
@@ -650,6 +661,17 @@ class SmogonCrawler:
         self.pow_solved = False
         self.robots_checker = SmogonRobotsChecker(user_agent=self.user_agent)
 
+        # Opt-in adaptive rate limiter (SCOUT_ADAPTIVE_RATE=1). Off by default: the old delay logic is used.
+        self.limiter = None
+        if adaptive_enabled():
+            self.limiter = AdaptiveRateLimiter.from_env(
+                start_rps=1.0 / (self.delay + ADAPTIVE_LATENCY_ALLOWANCE),
+                db_path=getattr(self.db, "db_path", db_path),
+            )
+            logger.info(
+                f"Adaptive rate limiter ON: start {self.limiter.rate:.2f} req/s, cap {self.limiter.cap_rps:.2f} req/s"
+            )
+
     def load_robots_txt(self, force_network: bool = False) -> bool:
         """Fetches and parses robots.txt respecting cache."""
         if self.robots_checker.loaded and not force_network:
@@ -703,7 +725,9 @@ class SmogonCrawler:
             return None, False
 
         # 5. Polite delay between consecutive network requests
-        if self.last_request_time > 0:
+        if self.limiter is not None:
+            self.limiter.acquire()
+        elif self.last_request_time > 0:
             elapsed = time.time() - self.last_request_time
             if elapsed < self.delay:
                 sleep_sec = self.delay - elapsed
@@ -714,12 +738,18 @@ class SmogonCrawler:
         for attempt in range(MAX_RETRIES):
             try:
                 logger.info(f"Fetching URL [req #{self.request_count + 1}]: {url}")
+                t_req = time.monotonic()
                 response = self.session.get(url, timeout=15)
+                latency = time.monotonic() - t_req
                 self.request_count += 1
                 self.last_request_time = time.time()
 
                 # Handle rate limits
                 if response.status_code in (403, 429):
+                    if self.limiter is not None:
+                        self.limiter.record_throttle(
+                            str(response.status_code), _retry_after_seconds(response)
+                        )
                     self.consecutive_rate_limits += 1
                     logger.warning(
                         f"Received status {response.status_code} for {url} "
@@ -748,14 +778,22 @@ class SmogonCrawler:
                         self.session.cookies.set(cookie_name, str(ans), domain=".smogon.com", path="/")
                         self.pow_solved = True
 
-                        time.sleep(self.delay)
+                        if self.limiter is not None:
+                            self.limiter.acquire()
+                        else:
+                            time.sleep(self.delay)
                         logger.info(f"Re-fetching URL after solving PoW: {url}")
+                        t_req = time.monotonic()
                         response = self.session.get(url, timeout=15)
+                        latency = time.monotonic() - t_req
                         self.request_count += 1
                         self.last_request_time = time.time()
 
                 # Never cache or return a response that is still a challenge page
                 if is_pow_challenge(response.text):
+                    if self.limiter is not None:
+                        # a challenge that survives the solved cookie is a throttle signal
+                        self.limiter.record_success(latency, challenge=True)
                     self.consecutive_pow_failures += 1
                     logger.warning(
                         f"proof-of-work challenge not cleared for {url} "
@@ -769,6 +807,11 @@ class SmogonCrawler:
                     return None, False
                 self.consecutive_pow_failures = 0
 
+                if self.limiter is not None:
+                    if response.status_code >= 500:
+                        self.limiter.record_throttle(str(response.status_code))
+                    else:
+                        self.limiter.record_success(latency)
                 response.raise_for_status()
                 content = response.text
 
@@ -780,6 +823,9 @@ class SmogonCrawler:
                 raise
             except Exception as e:
                 logger.error(f"Attempt {attempt + 1} failed for {url}: {e}")
+                if self.limiter is not None and isinstance(e, requests.exceptions.RequestException) \
+                        and not isinstance(e, requests.exceptions.HTTPError):
+                    self.limiter.record_throttle("timeout/network")  # timeouts and connection errors
                 if attempt == MAX_RETRIES - 1:
                     break
                 time.sleep(2 * (attempt + 1))

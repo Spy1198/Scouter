@@ -21,3 +21,7 @@ scout_*.done
 .env
 bot.env
 backups/
+
+# Adaptive Smogon rate limiter: persisted cap
+smogon_rate_state.json
+smogon_rate_state.json.tmp*
