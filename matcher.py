@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Tuple, Any, Sequence
 
+from alt_names import is_plausible_alt_name
+
 logger = logging.getLogger("scout.matcher")
 
 try:
@@ -236,9 +238,9 @@ def extract_declared_alts(text: str) -> List[Tuple[str, str]]:
         alt1 = m.group(2).strip()
         u2 = m.group(3).strip()
         alt2 = (m.group(4) or "").strip()
-        if u1 and alt1:
+        if u1 and alt1 and is_plausible_alt_name(alt1):
             results.append((u1, alt1))
-        if u2 and alt2:
+        if u2 and alt2 and is_plausible_alt_name(alt2):
             results.append((u2, alt2))
 
     # Pattern 2: "playing as Alt", "on alt: Alt", "Showdown: Alt", "PS: Alt", "alt: Alt"
@@ -249,7 +251,7 @@ def extract_declared_alts(text: str) -> List[Tuple[str, str]]:
     for m in alt_phrase_pattern.finditer(text):
         alt = m.group(1).strip()
         alt = re.split(r"\s+(?:vs\.?|v\.?)\s+", alt, flags=re.IGNORECASE)[0].strip()
-        if alt:
+        if alt and is_plausible_alt_name(alt):
             results.append(("", alt))
 
     return results
@@ -295,15 +297,18 @@ def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], st
     def _get_name_candidates(raw_name: str) -> List[str]:
         cands = []
         cleaned = strip_clan_tag(raw_name).lstrip('@').strip()
+        pm = re.match(r'^(.*?)\s*\(([^)]+)\)', cleaned)
+        if pm and pm.group(1).strip() and not is_plausible_alt_name(pm.group(2).strip()):
+            cleaned = pm.group(1).strip()  # '(1-0, 55.55%)' is a score, not an alt: drop it
+            pm = None
         if cleaned:
             cands.append(cleaned)
-        pm = re.match(r'^(.*?)\s*\(([^)]+)\)', cleaned)
         if pm:
             main = pm.group(1).strip()
             alt = pm.group(2).strip()
             if main:
                 cands.append(main)
-            if alt:
+            if alt and is_plausible_alt_name(alt):
                 cands.append(alt)
         return [c for c in cands if c]
 
@@ -458,7 +463,7 @@ class MatchClassifier:
             for ua in user_alts:
                 ua_clean = str(ua).strip()
                 ua_id = to_id(ua_clean)
-                if ua_id:
+                if ua_id and is_plausible_alt_name(ua_clean):
                     self.user_alts[ua_id] = ua_clean
                     self.target_ids.add(ua_id)
                     if ua_id not in self.scouted_alts:
@@ -497,6 +502,8 @@ class MatchClassifier:
         alt_id = to_id(alt_name)
         if not alt_id:
             return
+        if alt_id != self.target_id and not is_plausible_alt_name(alt_name):
+            return  # score/percentage/digit-heavy tokens (e.g. '1-0', '55.55%') are never names
         self.target_ids.add(alt_id)
         if alt_id not in self.scouted_alts:
             self.scouted_alts[alt_id] = alt_name
@@ -529,6 +536,8 @@ class MatchClassifier:
 
     def link_forum_identity(self, forum_name: str, showdown_name: str, persist: bool = True):
         """Explicitly links a forum username to a Showdown username."""
+        if not is_plausible_alt_name(forum_name) or not is_plausible_alt_name(showdown_name):
+            return
         f_id = to_id(forum_name)
         s_id = to_id(showdown_name)
         self.target_ids.add(f_id)

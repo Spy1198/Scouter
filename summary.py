@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timezone, tzinfo
 from typing import Any, List, Optional
 
+from alt_names import is_plausible_alt_name
 from matcher import to_id
 from scout_runner import DEFAULT_DB, SCOUT_DIR, RunResult
 
@@ -111,6 +112,8 @@ def _alt_names(results: dict) -> List[str]:
         else:
             name = item
         if not name or to_id(str(name)) == target_id or str(name) in names:
+            continue
+        if not is_plausible_alt_name(str(name)):
             continue
         names.append(str(name))
     return names

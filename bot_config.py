@@ -21,8 +21,12 @@ ENV_ALLOWED_USER_IDS = "SCOUT_ALLOWED_USER_IDS"  # comma- or space-separated Dis
 ENV_BOT_ALTS = "SCOUT_BOT_ALTS"  # opt-in: 1/true/yes (any case) turns on auto-found alts; anything else is off
 ENV_SKIP_OFFFORMAT = "SCOUT_SKIP_OFFFORMAT"  # opt-in: 1/true/yes skips subforums that cannot hold the format
 ENV_REPLAY_WORKERS = "SCOUT_REPLAY_WORKERS"  # opt-in: 2-4 parallel Showdown replay-log fetches (default 1)
+ENV_PAIRING_FIRST = "SCOUT_PAIRING_FIRST"  # opt-in: 1/true/yes fetches thread pages 2+ only when the player is on page 1
+ENV_ATTACH_MAX_MB = "SCOUT_DISCORD_ATTACH_MAX_MB"  # largest xlsx attached to Discord when the Drive upload fails (default 8)
+DEFAULT_ATTACH_MAX_MB = 8
 MAX_REPLAY_WORKERS = 4
-_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS, ENV_SKIP_OFFFORMAT, ENV_REPLAY_WORKERS)
+_ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS, ENV_SKIP_OFFFORMAT, ENV_REPLAY_WORKERS,
+              ENV_PAIRING_FIRST, ENV_ATTACH_MAX_MB)
 
 
 class ConfigError(Exception):
@@ -37,6 +41,8 @@ class BotConfig:
     bot_alts: bool = False
     skip_offformat: bool = False
     replay_workers: int = 1
+    pairing_first: bool = False
+    attach_max_mb: int = DEFAULT_ATTACH_MAX_MB
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -101,10 +107,15 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
     if not 1 <= workers <= MAX_REPLAY_WORKERS:
         raise ConfigError(f"{ENV_REPLAY_WORKERS} must be between 1 and {MAX_REPLAY_WORKERS}.")
 
+    attach_text = merged.get(ENV_ATTACH_MAX_MB, "").strip()
+    attach_mb = _parse_int(ENV_ATTACH_MAX_MB, attach_text) if attach_text else DEFAULT_ATTACH_MAX_MB
+
     return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed,
                      bot_alts=_parse_flag(merged.get(ENV_BOT_ALTS)),
                      skip_offformat=_parse_flag(merged.get(ENV_SKIP_OFFFORMAT)),
-                     replay_workers=workers)
+                     replay_workers=workers,
+                     pairing_first=_parse_flag(merged.get(ENV_PAIRING_FIRST)),
+                     attach_max_mb=attach_mb)
 
 
 def is_authorised(user_id: int, config: BotConfig) -> bool:

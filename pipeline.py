@@ -7,6 +7,8 @@ Returns plain Python/JSON structured data for the later Excel stage.
 
 import os
 import re
+
+from alt_names import is_plausible_alt_name
 import sys
 import json
 import logging
@@ -828,6 +830,7 @@ def run_pipeline(
     confirmed = final_classifier.get_confirmed_matches()
     unconfirmed = final_classifier.get_unconfirmed_matches()
     alts_map = final_classifier.get_scouted_alts()
+    alts_map = {k: v for k, v in alts_map.items() if k == to_id(player) or is_plausible_alt_name(v)}
     alts_list = sorted(list(alts_map.values()))
     showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
 

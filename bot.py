@@ -17,9 +17,10 @@ import discord
 from discord import app_commands
 
 from bot_config import BotConfig, ConfigError, check_subforums_file, is_authorised, load_config
+import db_backup
 from db import ScoutingDB
 from drive_upload import upload_to_drive
-from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, format_wait,
+from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, format_progress, format_wait,
                        is_publishable, run_job)
 from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, run_scout
 from sheet_menu import make_sheet_menu
@@ -92,13 +93,45 @@ def handle_alt_remove(
     return f"Not found: no auto-found alt `{a}` for `{p}`."
 
 
+def handle_status(user_id: int, config: BotConfig, state: Optional[JobState], waiting: int = 0,
+                  clock: Callable[[], float] = time.monotonic) -> str:
+    """/scout-status: allow-list, then the live counters of the running job (ephemeral text)."""
+    if not is_authorised(user_id, config):
+        return NOT_AUTHORISED
+    if state is None:
+        return "No scout is running right now."
+    text = format_progress(state, clock())
+    if waiting:
+        text += f"\n{waiting} job(s) waiting."
+    return text[:CHANNEL_MESSAGE_LIMIT_STATUS]
+
+
+def handle_stop(user_id: int, config: BotConfig, running: bool, stop_file: str = STOP_FILE) -> str:
+    """/scout-stop: allow-list, then create the stop file when a job is running (ephemeral text)."""
+    if not is_authorised(user_id, config):
+        return NOT_AUTHORISED
+    if not running:
+        return "No scout is running right now."
+    try:
+        with open(stop_file, "a", encoding="utf-8"):
+            pass
+    except OSError:
+        logger.exception("could not create the stop file")
+        return "Could not create the stop file."
+    return "Stop requested. The job stops after the current run and posts what it has from the cache."
+
+
+CHANNEL_MESSAGE_LIMIT_STATUS = 1900
+
+
 def bot_alts_line(config: BotConfig) -> str:
     return f"bot alts: {'on' if config.bot_alts else 'off'}"
 
 
 def crawl_options_line(config: BotConfig) -> str:
     return (f"skip off-format subforums: {'on' if config.skip_offformat else 'off'}, "
-            f"replay workers: {config.replay_workers}")
+            f"replay workers: {config.replay_workers}, "
+            f"pairing first: {'on' if config.pairing_first else 'off'}")
 
 
 RUN_TIMEOUT = DEFAULT_TIMEOUT  # 840 s: the runner kills scout.py after this
@@ -118,9 +151,9 @@ def failure_message(result: RunResult, player: str) -> str:
     if "timeout" in problems:
         return timeout_message(player, RUN_TIMEOUT)
     if "rate_limited" in problems:
-        return RATE_LIMITED_MESSAGE
+        return RATE_LIMITED_MESSAGE + " (HTTP 403/429 several times in a row.)"
     if "pow_gate" in problems:
-        return "Smogon's anti-bot challenge blocked the crawler. Try again later."
+        return "Smogon's anti-bot challenge blocked the crawler (proof-of-work not cleared). Try again later."
     if "skipped_fetch" in problems:
         return ("Replay logs were not fetched (too many missing for the cap), so the report would be "
                 "incomplete and was not posted. Try again.")
@@ -206,6 +239,25 @@ class InteractionResponder:
             view.message = message
         return message
 
+    async def notify(self, text: str) -> None:
+        """Ping the requester (only them) when a long job is over."""
+        self._channel_mentioned = False
+        await self._channel_send(text)
+
+    async def post_file(self, text: str, path: str) -> None:
+        """Attach a local file (small xlsx fallback when the Drive link is not available)."""
+        try:
+            f = discord.File(path)
+        except OSError:
+            await self.post(text)
+            return
+        i = self._interaction
+        if self._token_expired():
+            channel = i.channel or i.client.get_partial_messageable(i.channel_id, guild_id=i.guild_id)
+            await self._safely(channel.send(text[:CHANNEL_MESSAGE_LIMIT], file=f, allowed_mentions=self._no_mentions))
+        else:
+            await self._safely(i.followup.send(text, file=f, allowed_mentions=self._no_mentions))
+
     async def progress_post(self, text: str) -> Any:
         """The live progress message always goes to the channel (the interaction token expires after ~15 min)."""
         return await self._channel_send(text, mention=False)
@@ -277,6 +329,7 @@ class ScoutService:
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         progress_interval: float = 30,
+        backup_fn: Optional[Callable[[str], Any]] = None,
     ):
         self.config = config
         self.entries = list(entries)
@@ -291,8 +344,15 @@ class ScoutService:
         self.stop_file, self.pause, self.sleep, self.clock = stop_file, pause, sleep, clock
         self.progress_interval = progress_interval
         self.job_deadline: Optional[float] = None  # clock() time the running job must be over by
+        self.current_state: Optional[JobState] = None  # live state of the running job (/scout-status)
+        self.backup_fn = backup_fn or self._default_backup
         self.semaphore = asyncio.Semaphore(1)
         self.waiting = 0  # jobs registered and not yet running
+
+    def _default_backup(self, db_path: str) -> Any:
+        if not os.path.isfile(db_path):
+            return None  # nothing to back up
+        return db_backup.backup_db(db_path, os.path.join(SCOUT_DIR, "backups"))
 
     async def handle(
         self,
@@ -342,19 +402,33 @@ class ScoutService:
                 until = "until done (up to 8 hours)" if limit is None else f"for up to {request.time_limit}"
                 await responder.status(f"Running scout for `{request.player}` {until}. "
                                        "It continues automatically; progress is posted below.")
-            await self._run_and_report(request, responder)
+            if limit is None or limit > DEFAULT_TIMEOUT + 60:  # long job: back up the database first
+                try:
+                    await asyncio.get_running_loop().run_in_executor(None, self.backup_fn, self.db_path)
+                except db_backup.BackupError as e:
+                    logger.warning("scout not started: backup refused: %s", e)
+                    await responder.status(f"Scout for `{request.player}` was not started: {e}.")
+                    return
+                except Exception:
+                    logger.exception("backup failed")
+                    await responder.status(f"Scout for `{request.player}` was not started: the database backup failed.")
+                    return
+            await self._run_and_report(request, responder, user_id)
         finally:
             self.semaphore.release()
 
-    async def _run_and_report(self, request: ScoutRequest, responder: Any) -> None:
+    async def _run_and_report(self, request: ScoutRequest, responder: Any, user_id: Optional[int] = None) -> None:
         def hook(state: JobState) -> None:
             self.job_deadline = state.deadline
+            self.current_state = state
 
         run_kwargs: Dict[str, Any] = {}  # the off paths pass nothing extra to the runner
         if self.config.skip_offformat:
             run_kwargs["skip_offformat"] = True
         if self.config.replay_workers > 1:
             run_kwargs["replay_workers"] = self.config.replay_workers
+        if self.config.pairing_first:
+            run_kwargs["pairing_first"] = True
 
         try:
             # run_job calls the runner once per run; each call has its own backstop (timeout + grace) that
@@ -374,14 +448,23 @@ class ScoutService:
             return
         finally:
             self.job_deadline = None
+            self.current_state = None
 
+        await self._report(request, responder, outcome)
+        if outcome.multi and hasattr(responder, "notify"):
+            await responder.notify(f"Scout for `{request.player}` is finished.")
+
+    async def _report(self, request: ScoutRequest, responder: Any, outcome: Any) -> None:
         result = outcome.result
         if not is_publishable(result):
             logger.info("scout job %s not published: %s", result.job_id, result.problems)
             if outcome.backstop_timeout and "timeout" in result.problems and not outcome.multi:
                 await responder.status(timeout_message(request.player, self.run_timeout))
             else:
-                await responder.status(failure_message(result, request.player))
+                text = failure_message(result, request.player)
+                if outcome.multi:
+                    text = (text + "\n" + "\n".join(outcome.notes()))[:CHANNEL_MESSAGE_LIMIT]
+                await responder.status(text)
             return
 
         try:
@@ -412,7 +495,15 @@ class ScoutService:
         if link:
             await responder.post(f"Excel report: {link}")
         else:
-            await responder.post(f"The Excel report was not uploaded; the file stays on the host at `output/{filename}`.")
+            limit = self.config.attach_max_mb * 1024 * 1024
+            try:
+                small = os.path.getsize(result.xlsx_path) <= limit
+            except OSError:
+                small = False
+            if small and hasattr(responder, "post_file"):
+                await responder.post_file("The Drive upload failed, so the Excel report is attached.", result.xlsx_path)
+            else:
+                await responder.post(f"The Excel report was not uploaded; the file stays on the host at `output/{filename}`.")
         try:
             view = await self.render_fn(result.xlsx_path)
             if view:
@@ -464,6 +555,18 @@ class ScoutBot(discord.Client):
         async def alt_remove_command(interaction: discord.Interaction, player: str, alt: str):
             text = handle_alt_remove(interaction.user.id, self.config, player=player, alt=alt,
                                      db_path=self.service.db_path)
+            await InteractionResponder(interaction).reject(text)
+
+        @self.tree.command(name="scout-status", description="Show the running scout job", guild=guild)
+        async def status_command(interaction: discord.Interaction):
+            text = handle_status(interaction.user.id, self.config, self.service.current_state,
+                                 self.service.waiting)
+            await InteractionResponder(interaction).reject(text)
+
+        @self.tree.command(name="scout-stop", description="Stop the running scout job after its current run", guild=guild)
+        async def stop_command(interaction: discord.Interaction):
+            text = handle_stop(interaction.user.id, self.config, self.service.current_state is not None,
+                               self.service.stop_file)
             await InteractionResponder(interaction).reject(text)
 
     async def setup_hook(self) -> None:

@@ -26,7 +26,7 @@ def make_results(**overrides):
         "target_player": "SorRel",
         "format": "gen9ou",
         "since": "2025-11-16",
-        "scouted_alts": ["1-0", "SorRel"],
+        "scouted_alts": ["Me Ember", "SorRel"],
         "stats": {"total_games": 77, "wins": 48, "losses": 29, "ties": 0, "unknown": 0,
                   "unconfirmed_count": 331, "missing_log": 0},
     }
@@ -117,7 +117,7 @@ class TestBuildSummary(unittest.TestCase):
         lines = text.split("\n")
         self.assertEqual(lines[0], "Scout results for **SorRel** [gen9ou] since 2025-11-16")
         self.assertEqual(lines[1], "Games: 77 (48W / 29L)  |  Unconfirmed: 331")
-        self.assertEqual(lines[2], "Alts: 1-0")
+        self.assertEqual(lines[2], "Alts: Me Ember")
         self.assertEqual(lines[3], "Crawled: 2026-11-16 00:00 UTC  |  Threads last checked (this DB): 2026-11-12 19:22 UTC")
         self.assertEqual(lines[4], summary.PAGE_SAMPLING_CAVEAT)
         self.assertEqual(len(lines), 5)  # no warnings on a plain cold clean run
@@ -137,10 +137,10 @@ class TestBuildSummary(unittest.TestCase):
         self.assertNotIn("no log available", plain)
 
     def test_alts_exclude_primary_in_string_and_dict_forms(self):
-        alts = [{"name": "SorRel", "source": "primary"}, {"name": "1-0", "source": "user"},
+        alts = [{"name": "SorRel", "source": "primary"}, {"name": "Me Ember", "source": "user"},
                 {"name": "sor rel", "source": "inferred"}, "SorRel"]
         text = build_summary(make_run(make_results(scouted_alts=alts)), local_tz=PLUS2)
-        self.assertIn("Alts: 1-0", text)
+        self.assertIn("Alts: Me Ember", text)
         self.assertNotIn("Alts: SorRel", text)
 
     def test_no_alts(self):

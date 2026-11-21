@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from scout_runner import (DEFAULT_TIMEOUT, LONG_CAPS, LONG_RUN_TIMEOUT, LONG_TIER, REPORT_TIER, SCOUT_DIR, TIERS,
-                          RunProgress, RunResult)
+                          RunProgress, RunResult, choose_tier)
 from validation import DEFAULT_TIME_LIMIT, ScoutRequest, time_limit_seconds
 
 logger = logging.getLogger("scout.job")
@@ -34,6 +34,13 @@ MIN_RUN = 120  # a continuation run shorter than this is not worth starting
 REPORT_TIMEOUT_MIN, REPORT_TIMEOUT_MAX = 180, 600
 PROGRESS_INTERVAL = 30  # seconds between edits of the progress message (Discord rate limits)
 SEARCH_OVERHEAD = 60  # rough seconds a continuation run spends on the Showdown search and the workbook
+BLOCK_RETRY_PAUSE = 300  # seconds to wait after Smogon blocked a run (403/429 or proof-of-work) before one more try
+BLOCK_RETRIES = 2  # blocked runs retried per job (long jobs only)
+SECONDS_PER_FETCH = 1.6  # measured replay-log fetch time (one worker)
+SECONDS_PER_REQUEST_P90 = 2.06  # observed p90 for a Smogon request
+FETCH_SAFETY_MARGIN = 60  # seconds kept free inside a run timeout
+CONT_REQUEST_BUDGET = 100  # requests a replay-heavy continuation run may make (the crawl is already cached)
+CONT_FETCH_MAX = 600  # ceiling for the raised continuation replay-fetch cap
 STOP_FILE = os.path.join(SCOUT_DIR, "scout_stop")  # `touch` it to stop the running job after the current run
 
 PUBLISHABLE_PROBLEMS: FrozenSet[str] = frozenset({"truncated", "crawl_capped"})  # still get a report (with a warning)
@@ -45,6 +52,16 @@ CONTINUABLE_PROBLEMS = PUBLISHABLE_PROBLEMS
 def scaled_max_runs(effective_seconds: float) -> int:
     """Run limit that grows with the time limit: clamp(ceil(limit / 480 s) + 2, 20, 60)."""
     return max(MAX_RUNS, min(MAX_RUNS_CEILING, math.ceil(effective_seconds / RUN_SECONDS_ESTIMATE) + 2))
+
+
+def continuation_fetch_cap(timeout: float) -> int:
+    """Replay-log fetches a continuation run can safely make inside `timeout` seconds.
+
+    timeout 1500: 1500 - 150 (overhead) - 60 (margin) - 100 requests x 2.06 s = 1084 s -> /1.6 = 677 fetches;
+    capped at 600 (960 s of fetching). Never below the normal long cap (100).
+    """
+    avail = timeout - RUN_OVERHEAD_SECONDS - FETCH_SAFETY_MARGIN - CONT_REQUEST_BUDGET * SECONDS_PER_REQUEST_P90
+    return int(max(LONG_CAPS[1], min(CONT_FETCH_MAX, math.floor(avail / SECONDS_PER_FETCH))))
 
 
 def is_publishable(result: RunResult) -> bool:
@@ -79,6 +96,7 @@ class JobState:
     done_fetches: int = 0
     games: int = 0  # total_games of the last finished run that has results
     requests_since_gain: int = 0  # requests in finished runs since the last new game or replay fetch
+    blocked_text: str = ""  # set while waiting to retry after Smogon blocked a run
 
     @property
     def no_yield(self) -> bool:
@@ -101,6 +119,9 @@ class JobOutcome:
     report_run: bool = False
     backstop_timeout: bool = False  # a run hung past its own timeout and was cancelled
     requests_since_gain: int = 0  # requests since the last new game or replay fetch (warning only)
+    block_retries: int = 0  # blocked runs that were retried after a pause
+    total_requests: int = 0
+    last_problems: Tuple[str, ...] = ()
 
     def notes(self) -> List[str]:
         """Extra lines for the final report; empty for a default single-run job (output stays as before)."""
@@ -113,6 +134,11 @@ class JobOutcome:
         if self.stop_reason == "done":
             return [f"✅ Completed in {runs}, {minutes} min."] + warn
         why = STOP_TEXT.get(self.stop_reason, f"a run failed ({self.stop_reason})")
+        if self.stop_reason in ("rate_limited", "pow_gate"):
+            why += f" ({self.total_requests} requests made"
+            why += f"; retried {self.block_retries}x after a pause)" if self.block_retries else ")"
+        elif self.stop_reason == "failed" and self.last_problems:
+            why += f" ({', '.join(self.last_problems)})"
         if self.stop_reason == "time_limit":
             why = f"the {self.limit_label.replace(' (default)', '')} time limit was reached"
         lines = [f"⚠ Stopped after {runs}, {minutes} min: {why}. The game count is a lower bound; "
@@ -129,7 +155,7 @@ STOP_TEXT = {
     "no_progress": "a run made no progress",
     "two_timeouts": "two runs in a row timed out",
     "stopped": "the job was stopped by the stop file",
-    "rate_limited": "Smogon rate-limited the crawler",
+    "rate_limited": "Smogon blocked the crawler (HTTP 403/429 several times in a row)",
     "pow_gate": "Smogon's proof-of-work challenge could not be cleared",
 }
 
@@ -203,6 +229,8 @@ def format_progress(state: JobState, now: Optional[float] = None) -> str:
                     "more listing pages may follow")
     else:
         eta_text = "estimating..."
+    if state.blocked_text:
+        eta_text = state.blocked_text
     if state.no_yield:
         eta_text += "\n" + NO_YIELD_TEXT.format(n=state.requests_since_gain + (p.requests if p else 0))
     games_text = f"{games}" if games else "none yet"
@@ -239,6 +267,9 @@ async def run_job(
     state_hook: Optional[Callable[[JobState], None]] = None,
     run_kwargs: Optional[Dict[str, Any]] = None,  # extra keyword arguments for every run_fn call (all off by default)
     long_run_timeout: float = LONG_RUN_TIMEOUT,  # per-run timeout of continuation runs
+    block_pause: float = BLOCK_RETRY_PAUSE,
+    block_retries: int = BLOCK_RETRIES,
+    first_tier_fn: Callable[[str], str] = choose_tier,  # "cold"/"cached" for run 1 (cold becomes the long tier)
 ) -> JobOutcome:
     multi = limit_seconds is None or limit_seconds > DEFAULT_LIMIT_SECONDS
     effective = ceiling if limit_seconds is None else min(limit_seconds, ceiling)
@@ -300,26 +331,34 @@ async def run_job(
         best: Optional[RunResult] = None
         last: Optional[RunResult] = None
         timeouts_in_a_row = 0
+        blocks_used = 0
+        prev_missing: Optional[int] = None
+        prev_capped = False
         stop = ""
         while True:
             if state.run_no and stop_requested():
                 stop = "stopped"
                 break
             left = state.deadline - clock()
-            run_cap = long_run_timeout if (multi and state.run_no) else run_timeout
+            first_long = multi and not state.run_no and first_tier_fn(request.player) == "cold"
+            run_cap = long_run_timeout if (multi and (state.run_no or first_long)) else run_timeout
             timeout = min(run_cap, left - reserve)
             if state.run_no and timeout < MIN_RUN:
                 stop = limit_stop
                 break
             if not state.run_no:
-                timeout = max(min(run_timeout, left - reserve), min(run_timeout, MIN_RUN))
+                timeout = max(min(run_cap, left - reserve), min(run_timeout, MIN_RUN))
             state.run_no += 1
             extra: dict = {}
             if multi:
                 state.progress = RunProgress(clock)
                 extra["progress"] = state.progress
-                if state.run_no > 1:
-                    extra["tier"] = LONG_TIER  # continuation: bigger caps (500 requests), whatever the marker says
+                if state.run_no > 1 or first_long:
+                    extra["tier"] = LONG_TIER  # bigger caps (500 requests); continuations ignore the marker
+                if state.run_no > 1 and prev_missing and prev_missing > LONG_CAPS[1] and not prev_capped:
+                    # Replay logs are the bottleneck and the crawl is cached: trade requests for fetches.
+                    extra["max_requests"] = CONT_REQUEST_BUDGET
+                    extra["max_replay_fetches"] = continuation_fetch_cap(timeout)
             last = await call(timeout, **extra)
             state.done_requests += last.requests
             state.done_fetches += last.replay_fetches
@@ -333,6 +372,7 @@ async def run_job(
             else:
                 state.requests_since_gain += last.requests
             state.progress = None
+            prev_missing, prev_capped = last.missing_logs, "crawl_capped" in last.problems
 
             problems = set(last.problems)
             if last.clean:
@@ -340,6 +380,24 @@ async def run_job(
                 break
             if is_publishable(last):
                 best = last
+            blocked = bool(problems & {"rate_limited", "pow_gate"})
+            if (multi and blocked and blocks_used < block_retries and not (problems & {"timeout"})
+                    and state.deadline - clock() - block_pause - reserve >= MIN_RUN):
+                blocks_used += 1
+                state.blocked_text = (f"⏸ Smogon blocked the crawler; retrying in {max(1, round(block_pause / 60))} min "
+                                      f"(retry {blocks_used}/{block_retries})")
+                waited = 0.0
+                while waited < block_pause:
+                    step = min(1.0, block_pause - waited)
+                    await sleep(step)
+                    waited += step
+                    if stop_requested():
+                        stop = "stopped"
+                        break
+                state.blocked_text = ""
+                if stop:
+                    break
+                continue
             if problems & FATAL_PROBLEMS:
                 stop = next(p for p in ("rate_limited", "pow_gate") if p in problems) \
                     if problems & {"rate_limited", "pow_gate"} else "failed"
@@ -394,6 +452,7 @@ async def run_job(
             result=final, runs=state.run_no, elapsed=clock() - started, stop_reason=stop or "done",
             multi=multi, limit_label=request.time_limit, report_run=report_run, backstop_timeout=backstop_hit,
             requests_since_gain=state.requests_since_gain,
+            block_retries=blocks_used, total_requests=state.done_requests, last_problems=tuple(last.problems),
         )
     finally:
         if ticker_task is not None:

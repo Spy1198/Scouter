@@ -266,8 +266,8 @@ class TestPolicy(ServiceTestCase):
         self.assertIn("partial", failure_message(make_result(problems=("timeout",)), "A"))
 
     def test_failure_message_priorities(self):
-        self.assertEqual(failure_message(make_result(problems=("rate_limited", "nonzero_exit")), "A"),
-                         RATE_LIMITED_MESSAGE)
+        self.assertTrue(failure_message(make_result(problems=("rate_limited", "nonzero_exit")), "A")
+                        .startswith(RATE_LIMITED_MESSAGE))
         self.assertIn("timed out", failure_message(make_result(problems=("timeout", "rate_limited")), "A"))
         self.assertIn("job job1", failure_message(make_result(problems=("nonzero_exit",), exit_code=3), "A"))
 

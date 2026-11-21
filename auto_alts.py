@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from alt_names import is_plausible_alt_name
 from matcher import to_id, strip_clan_tag, extract_pairings_from_text
 
 # Regex for capturing replay URLs and replay IDs
@@ -105,6 +106,8 @@ def is_valid_alt_name(
 
     nid = to_id(stripped)
     if not nid:
+        return False
+    if not is_plausible_alt_name(stripped):
         return False
 
     # Reject names ending in ' vs' or ' vs.'

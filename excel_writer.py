@@ -7,6 +7,8 @@ import itertools
 import logging
 import os
 import re
+
+from alt_names import is_plausible_alt_name
 from datetime import datetime
 from typing import Any
 
@@ -277,6 +279,8 @@ def build_player_resume(ws, results: dict) -> None:
     if isinstance(alts, list):
         formatted_alts = []
         for a in alts:
+            if not is_plausible_alt_name(a.get("name", "") if isinstance(a, dict) else str(a)):
+                continue  # never display score/percentage junk as an alt
             if isinstance(a, dict):
                 name = a.get("name", "")
                 if a.get("source") == "user":

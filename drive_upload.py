@@ -17,6 +17,8 @@ DEFAULT_REMOTE = "gdrive:Scouter/"
 DEFAULT_RCLONE = "rclone"
 COPY_TIMEOUT = 180  # seconds; a ~16 MB workbook normally takes well under a minute
 LINK_TIMEOUT = 30
+LINK_RETRY_TIMEOUT = 120  # the one retry of `rclone link` after a timeout or failure
+LINK_RETRY_PAUSE = 5
 
 _LINK_RE = re.compile(r"https://\S+")
 
@@ -79,6 +81,8 @@ async def upload_to_drive(
     rclone: str = DEFAULT_RCLONE,
     copy_timeout: float = COPY_TIMEOUT,
     link_timeout: float = LINK_TIMEOUT,
+    link_retry_timeout: float = LINK_RETRY_TIMEOUT,
+    link_retry_pause: float = LINK_RETRY_PAUSE,
     spawn: Optional[Callable[..., Any]] = None,
 ) -> Optional[str]:
     """Copy the workbook to Drive and return its share link, or None on any failure."""
@@ -93,6 +97,9 @@ async def upload_to_drive(
         if await _run_rclone([rclone, "copy", xlsx_path, remote_dir], copy_timeout, spawn, "copy") is None:
             return None
         out = await _run_rclone([rclone, "link", remote_dir + name], link_timeout, spawn, "link")
+        if out is None:  # one retry with a longer timeout (the copy is not repeated)
+            await asyncio.sleep(link_retry_pause)
+            out = await _run_rclone([rclone, "link", remote_dir + name], link_retry_timeout, spawn, "link retry")
         if out is None:
             return None
         link = valid_link(out)

@@ -20,3 +20,4 @@ crawl_summary.json
 scout_*.done
 .env
 bot.env
+backups/

@@ -4,6 +4,7 @@ Fake runner, fake clock and fake sleep: nothing really waits, nothing is crawled
 """
 
 import asyncio
+import dataclasses
 import os
 import tempfile
 import unittest
@@ -74,7 +75,8 @@ class JobTestCase(unittest.IsolatedAsyncioTestCase):
         self.runner = ScriptedRunner(self.clock, script, cost)
         seconds = scout_job.time_limit_seconds(limit)
         args = dict(limit_seconds=seconds, clock=self.clock, sleep=self.clock.sleep,
-                    stop_file=self.stop_file, backstop_grace=5)
+                    stop_file=self.stop_file, backstop_grace=5, first_tier_fn=lambda p: "cold",
+                    block_retries=0)
         args.update(kw)
         return await run_job(req(limit), self.runner, **args)
 
@@ -114,7 +116,7 @@ class TestAutoContinue(JobTestCase):
         self.assertEqual(len(self.runner.calls), 3)
         self.assertIs(out.result, clean)
         self.assertEqual((out.runs, out.stop_reason, out.report_run), (3, "done", False))
-        self.assertEqual(self.tiers(), [None, "long", "long"])  # continuations use the long caps (500 requests)
+        self.assertEqual(self.tiers(), ["long", "long", "long"])  # continuations use the long caps (500 requests)
         self.assertTrue(all("progress" in c for c in self.runner.calls))
         self.assertIn("Completed in 3 runs", out.notes()[0])
 
@@ -132,14 +134,14 @@ class TestAutoContinue(JobTestCase):
     async def test_run_timeout_is_min_of_840_and_time_left(self):
         await self.job([res(TRUNC)] * 6, limit="30 min", cost=840)
         timeouts = [c["timeout"] for c in self.runner.calls]
-        self.assertEqual(timeouts[0], 840)
+        self.assertEqual(timeouts[0], 1500)  # long first-run tier needs the long timeout
         self.assertTrue(all(t <= 1500 for t in timeouts))
         self.assertLess(timeouts[1], 840)  # what was left of the 30 minutes (minus the report reserve)
 
-    async def test_continuation_runs_get_the_long_timeout_first_run_keeps_840(self):
+    async def test_every_run_gets_the_long_timeout_when_the_first_tier_is_long(self):
         await self.job([res(TRUNC)] * 3 + [res()], limit="4 hours", cost=2000)
         timeouts = [c["timeout"] for c in self.runner.calls]
-        self.assertEqual(timeouts[0], 840)
+        self.assertEqual(timeouts[0], 1500)
         self.assertEqual(timeouts[1:4], [1500, 1500, 1500])
 
     async def test_extra_run_kwargs_reach_every_run_including_the_report_run(self):
@@ -181,7 +183,7 @@ class TestStopConditions(JobTestCase):
         out = await self.job([earlier, res(("rate_limited",), xlsx=None)])
         self.assertEqual((out.runs, out.stop_reason, out.report_run), (2, "rate_limited", False))
         self.assertIs(out.result, earlier)
-        self.assertIn("rate-limited", out.notes()[0])
+        self.assertIn("blocked the crawler", out.notes()[0])
 
     async def test_pow_gate_stops(self):
         out = await self.job([res(TRUNC), res(("pow_gate",))])
@@ -196,7 +198,7 @@ class TestStopConditions(JobTestCase):
     async def test_fatal_first_run_gets_a_cached_only_report_attempt_and_then_fails_plainly(self):
         out = await self.job([res(("rate_limited",), xlsx=None)])
         self.assertTrue(out.report_run)
-        self.assertEqual(self.tiers(), [None, "report"])
+        self.assertEqual(self.tiers(), ["long", "report"])
         self.assertFalse(is_publishable(out.result))
 
     async def test_no_progress_stops(self):
@@ -652,3 +654,68 @@ class TestDiscordFallbackAndProgressChannel(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMarkedPlayerFirstTier(JobTestCase):
+    async def test_cached_marker_keeps_the_small_first_tier(self):
+        await self.job([res()], first_tier_fn=lambda p: "cached")
+        self.assertNotIn("tier", self.runner.calls[0])
+        self.assertEqual(self.runner.calls[0]["timeout"], 840)
+
+
+class TestBlockRetry(JobTestCase):
+    def blocked(self, kind="rate_limited"):
+        return res((kind,), xlsx=None, requests=21, fetches=0)
+
+    async def test_transient_block_is_retried_after_a_pause_then_succeeds(self):
+        sleeps = []
+
+        async def sleep(s):
+            sleeps.append(s)
+            self.clock.t += s
+
+        out = await self.job([self.blocked(), res()], sleep=sleep, block_retries=2, block_pause=300)
+        self.assertEqual((out.runs, out.stop_reason, out.block_retries), (2, "done", 1))
+        self.assertGreaterEqual(sum(sleeps), 300)
+
+    async def test_gives_up_after_the_retries_and_says_why(self):
+        out = await self.job([self.blocked("pow_gate")] * 5, block_retries=2, block_pause=300)
+        self.assertEqual((out.runs, out.stop_reason, out.block_retries), (3, "pow_gate", 2))
+        text = "\n".join(out.notes())
+        self.assertIn("proof-of-work", text)
+        self.assertIn("retried 2x", text)
+        self.assertIn("cached data only", text)
+
+    async def test_default_single_run_job_does_not_retry(self):
+        out = await self.job([self.blocked()] * 3, limit="15 min (default)", block_retries=2)
+        self.assertEqual(out.runs, 1)
+
+    async def test_stop_file_during_the_block_pause_stops(self):
+        async def sleep(s):
+            open(self.stop_file, "w").close()
+            self.clock.t += s
+
+        out = await self.job([self.blocked()] * 3, sleep=sleep, block_retries=2)
+        self.assertEqual(out.stop_reason, "stopped")
+        self.assertEqual(out.runs, 1)
+
+
+class TestContinuationFetchCap(JobTestCase):
+    def test_arithmetic(self):
+        # 1500 - 150 - 60 - 100 x 2.06 = 1084 s; 1084 / 1.6 = 677 -> capped at 600
+        self.assertEqual(scout_job.continuation_fetch_cap(1500), 600)
+        self.assertEqual(scout_job.continuation_fetch_cap(500), 100)  # small timeout: never below the long cap
+        self.assertEqual(scout_job.continuation_fetch_cap(1000), 365)  # (1000-150-60-206)/1.6 = 365
+
+    async def test_many_missing_logs_raise_the_cap_and_lower_the_request_budget(self):
+        first = res(TRUNC)
+        first = dataclasses.replace(first, missing_logs=1997)
+        await self.job([first, res()])
+        second = self.runner.calls[1]
+        self.assertEqual((second["max_replay_fetches"], second["max_requests"]), (600, 100))
+        self.assertNotIn("max_replay_fetches", self.runner.calls[0])
+
+    async def test_capped_crawl_keeps_the_normal_long_caps(self):
+        first = dataclasses.replace(res(CAPPED), missing_logs=1997)
+        await self.job([first, res()])
+        self.assertNotIn("max_replay_fetches", self.runner.calls[1])

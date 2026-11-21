@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Start the Scouter Discord bot under systemd-inhibit (keeps the machine awake while it runs).
+# Usage: ./scouter-start [--dry-run]
+set -u
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+
+# 1. refuse to start a second copy
+if pgrep -f "[b]ot\.py" > /dev/null 2>&1; then
+    echo "scouter-start: bot.py is already running (pid $(pgrep -f '[b]ot\.py' | tr '\n' ' ')). Not starting another." >&2
+    exit 1
+fi
+
+# 2. optional Cloudflare WARP check: warn only, never required
+if command -v warp-cli > /dev/null 2>&1; then
+    status="$(warp-cli status 2>&1 | head -n 3 | tr '\n' ' ')"
+    case "$status" in
+        *Connected*) echo "scouter-start: WARP: connected." ;;
+        *) echo "scouter-start: WARNING: WARP does not look connected (${status:-no status}). Smogon may block the crawler." >&2 ;;
+    esac
+fi
+
+PY=python3
+[ -x .venv/bin/python ] && PY=.venv/bin/python
+cmd=(systemd-inhibit --what=idle:sleep --who=Scouter --why="Scouter Discord bot running" "$PY" bot.py)
+
+if [ "${1:-}" = "--dry-run" ]; then
+    echo "scouter-start: would run: ${cmd[*]}"
+    exit 0
+fi
+if ! command -v systemd-inhibit > /dev/null 2>&1; then
+    echo "scouter-start: systemd-inhibit not found." >&2
+    exit 1
+fi
+exec "${cmd[@]}"

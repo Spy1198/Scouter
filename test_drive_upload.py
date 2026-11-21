@@ -116,12 +116,27 @@ class TestUploadWithFakeSpawn(UploadTestCase):
 
     async def test_link_failure_returns_none(self):
         fake = FakeRclone(link=dict(returncode=1, stdout=b"", stderr=b"boom"))
-        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake))
+        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake, link_retry_pause=0))
+        self.assertEqual(fake.subcommands, ["copy", "link", "link"])  # one retry, copy not repeated
+
+    async def test_link_timeout_then_retry_with_longer_timeout_succeeds(self):
+        class Flaky(FakeRclone):
+            async def __call__(self, *argv, **kw):
+                proc = await super().__call__(*argv, **kw)
+                if argv[1] == "link" and self.subcommands.count("link") == 1:
+                    proc.hang = True
+                    proc.returncode = None
+                return proc
+
+        fake = Flaky()
+        link = await upload_to_drive(self.xlsx, link_timeout=0.05, link_retry_timeout=5, link_retry_pause=0, spawn=fake)
+        self.assertEqual(link, LINK)
+        self.assertEqual(fake.subcommands, ["copy", "link", "link"])
 
     async def test_empty_or_non_url_link_returns_none(self):
         for out in [b"", b"\n", b"hello world\n", b"http://insecure.example/x\n", b"https://a\nhttps://b\n"]:
             fake = FakeRclone(link=dict(stdout=out, returncode=0))
-            self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake), msg=repr(out))
+            self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake, link_retry_pause=0), msg=repr(out))
 
     async def test_copy_timeout_kills_and_returns_none(self):
         fake = FakeRclone(copy=dict(hang=True))
@@ -131,7 +146,8 @@ class TestUploadWithFakeSpawn(UploadTestCase):
 
     async def test_link_timeout_kills_and_returns_none(self):
         fake = FakeRclone(link=dict(hang=True))
-        self.assertIsNone(await upload_to_drive(self.xlsx, link_timeout=0.05, spawn=fake))
+        self.assertIsNone(await upload_to_drive(self.xlsx, link_timeout=0.05, link_retry_timeout=0.05,
+                                                     link_retry_pause=0, spawn=fake))
         self.assertTrue(fake.procs[1].killed)
 
     async def test_rclone_missing_returns_none(self):

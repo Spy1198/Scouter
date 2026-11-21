@@ -228,6 +228,9 @@ def build_argv(
     alt_deadline: Optional[float] = None,
     skip_offformat: bool = False,
     replay_workers: int = 1,
+    pairing_first: bool = False,
+    max_requests_override: Optional[int] = None,
+    max_fetches_override: Optional[int] = None,
 ) -> List[str]:
     if tier == REPORT_TIER:
         max_requests, max_fetches = REPORT_CAPS
@@ -235,6 +238,10 @@ def build_argv(
         max_requests, max_fetches = LONG_CAPS
     else:
         max_requests, max_fetches = TIERS[tier]
+    if max_requests_override is not None:
+        max_requests = max_requests_override
+    if max_fetches_override is not None:
+        max_fetches = max_fetches_override
     subforums = "all" if request.tour is None else ",".join(request.tour)
     argv = [
         python or sys.executable,
@@ -261,6 +268,8 @@ def build_argv(
         argv.append("--skip-offformat-subforums")
     if replay_workers > 1:
         argv.append(f"--replay-workers={replay_workers}")
+    if pairing_first:
+        argv.append("--pairing-first")
     if bot_alts:
         argv.append("--bot-alts")
         if alt_deadline is not None:
@@ -296,6 +305,9 @@ async def run_scout(
     progress: Optional[RunProgress] = None,  # filled live while the run goes
     skip_offformat: bool = False,  # off by default; the bot turns it on from SCOUT_SKIP_OFFFORMAT
     replay_workers: int = 1,  # off by default; the bot turns it on from SCOUT_REPLAY_WORKERS
+    pairing_first: bool = False,  # off by default; the bot turns it on from SCOUT_PAIRING_FIRST
+    max_requests: Optional[int] = None,  # override of the tier's request cap (continuation runs)
+    max_replay_fetches: Optional[int] = None,  # override of the tier's replay-fetch cap
 ) -> RunResult:
     spawn = spawn or asyncio.create_subprocess_exec
     job_id = job_id or uuid.uuid4().hex[:8]
@@ -315,7 +327,9 @@ async def run_scout(
         alt_deadline = time.time() + timeout - ALT_DEADLINE_MARGIN if bot_alts else None
         argv = build_argv(request, json_path, tier, python=python, db=db, truncate_to_cap=truncate_to_cap,
                           bot_alts=bot_alts, alt_deadline=alt_deadline,
-                          skip_offformat=skip_offformat, replay_workers=replay_workers)
+                          skip_offformat=skip_offformat, replay_workers=replay_workers,
+                          pairing_first=pairing_first, max_requests_override=max_requests,
+                          max_fetches_override=max_replay_fetches)
         proc = None
         try:
             proc = await spawn(
