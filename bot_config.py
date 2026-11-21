@@ -25,8 +25,10 @@ ENV_PAIRING_FIRST = "SCOUT_PAIRING_FIRST"  # opt-in: 1/true/yes fetches thread p
 ENV_ATTACH_MAX_MB = "SCOUT_DISCORD_ATTACH_MAX_MB"  # largest xlsx attached to Discord when the Drive upload fails (default 8)
 DEFAULT_ATTACH_MAX_MB = 8
 MAX_REPLAY_WORKERS = 4
+ENV_ADAPTIVE_RATE = "SCOUT_ADAPTIVE_RATE"  # opt-in: 1/true/yes turns on the adaptive Smogon rate limiter in scout.py
+ENV_SMOGON_MAX_RPS = "SCOUT_SMOGON_MAX_RPS"  # hard cap (req/s) for that limiter; unset = current rate
 _ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS, ENV_SKIP_OFFFORMAT, ENV_REPLAY_WORKERS,
-              ENV_PAIRING_FIRST, ENV_ATTACH_MAX_MB)
+              ENV_PAIRING_FIRST, ENV_ATTACH_MAX_MB, ENV_ADAPTIVE_RATE, ENV_SMOGON_MAX_RPS)
 
 
 class ConfigError(Exception):
@@ -43,6 +45,8 @@ class BotConfig:
     replay_workers: int = 1
     pairing_first: bool = False
     attach_max_mb: int = DEFAULT_ATTACH_MAX_MB
+    adaptive_rate: bool = False
+    smogon_max_rps: Optional[float] = None
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -110,7 +114,19 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
     attach_text = merged.get(ENV_ATTACH_MAX_MB, "").strip()
     attach_mb = _parse_int(ENV_ATTACH_MAX_MB, attach_text) if attach_text else DEFAULT_ATTACH_MAX_MB
 
+    rps_text = merged.get(ENV_SMOGON_MAX_RPS, "").strip()
+    max_rps: Optional[float] = None
+    if rps_text:
+        try:
+            max_rps = float(rps_text)
+        except ValueError:
+            raise ConfigError(f"{ENV_SMOGON_MAX_RPS} must be a positive number.") from None
+        if not 0 < max_rps < float("inf"):
+            raise ConfigError(f"{ENV_SMOGON_MAX_RPS} must be a positive number.")
+
     return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed,
+                     adaptive_rate=_parse_flag(merged.get(ENV_ADAPTIVE_RATE)),
+                     smogon_max_rps=max_rps,
                      bot_alts=_parse_flag(merged.get(ENV_BOT_ALTS)),
                      skip_offformat=_parse_flag(merged.get(ENV_SKIP_OFFFORMAT)),
                      replay_workers=workers,

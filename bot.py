@@ -429,6 +429,11 @@ class ScoutService:
             run_kwargs["replay_workers"] = self.config.replay_workers
         if self.config.pairing_first:
             run_kwargs["pairing_first"] = True
+        if self.config.adaptive_rate:  # env vars (not CLI flags) for the crawler; the runner allow-lists them
+            child_env = {"SCOUT_ADAPTIVE_RATE": "1"}
+            if self.config.smogon_max_rps is not None:
+                child_env["SCOUT_SMOGON_MAX_RPS"] = repr(self.config.smogon_max_rps)
+            run_kwargs["child_env"] = child_env
 
         try:
             # run_job calls the runner once per run; each call has its own backstop (timeout + grace) that

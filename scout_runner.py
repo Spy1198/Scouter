@@ -16,7 +16,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import json
 
@@ -277,9 +277,20 @@ def build_argv(
     return argv
 
 
-def _child_env() -> Dict[str, str]:
-    """Inherit the environment but never hand the bot's own settings (token etc.) to scout.py."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
+CHILD_ENV_ALLOWLIST = ("SCOUT_ADAPTIVE_RATE", "SCOUT_SMOGON_MAX_RPS")  # the only SCOUT_* vars scout.py may receive
+
+
+def _child_env(extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """Inherit the environment but never hand the bot's own settings (token etc.) to scout.py.
+
+    Every SCOUT_* variable is stripped from the inherited environment. `extra` (built by the bot from bot.env /
+    its environment) can add back ONLY the allow-listed names above; anything else in it is ignored.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
+    for name in CHILD_ENV_ALLOWLIST:
+        if extra and extra.get(name) not in (None, ""):
+            env[name] = str(extra[name])
+    return env
 
 
 def _kill(proc: Any) -> None:
@@ -308,6 +319,7 @@ async def run_scout(
     pairing_first: bool = False,  # off by default; the bot turns it on from SCOUT_PAIRING_FIRST
     max_requests: Optional[int] = None,  # override of the tier's request cap (continuation runs)
     max_replay_fetches: Optional[int] = None,  # override of the tier's replay-fetch cap
+    child_env: Optional[Mapping[str, str]] = None,  # allow-listed extras only (see CHILD_ENV_ALLOWLIST)
 ) -> RunResult:
     spawn = spawn or asyncio.create_subprocess_exec
     job_id = job_id or uuid.uuid4().hex[:8]
@@ -338,7 +350,7 @@ async def run_scout(
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_child_env(),
+                env=_child_env(child_env),
             )
             try:
                 await asyncio.wait_for(_drain(proc, scan), timeout)
