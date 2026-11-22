@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# One-command terminal scout. Usage: ./scout-cli PLAYER [FORMAT] [--since YYYY-MM-DD] [--cache-only] ...
+# Always runs from the Scouter folder with its own .venv, whatever the current directory is.
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+exec .venv/bin/python scout_cli.py "$@"
