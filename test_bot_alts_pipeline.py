@@ -264,6 +264,12 @@ class TestProbableAltHintPipeline(BotAltsCase):
         self.assertNotIn("uuriw k jod", self.db.get_player_alts(PLAYER))
 
 
+# Tests must never open the real scout.db (see test_support.py).
+from test_support import isolate_default_db  # noqa: E402
+
+setUpModule, tearDownModule = isolate_default_db()
+
+
 if __name__ == "__main__":
     if "--write-golden" in sys.argv:
         with open(GOLDEN_PATH, "w", encoding="utf-8") as f:
