@@ -3,7 +3,7 @@
 One job = one /scout request. With the default 15 minute limit that is exactly one run, as before.
 With a longer limit the job keeps starting runs for the same request (each resumes from the cache)
 until the result is clean or a stop condition fires, then publishes ONE report. When the last run
-left no usable report, a final cached-only run (--max-requests=0 --max-replay-fetches=0) builds one.
+left no usable report, a final report run (--max-requests=0, up to REPORT_CAPS[1] replay-log fetches) builds one.
 """
 
 import asyncio
@@ -29,9 +29,9 @@ RUN_SECONDS_ESTIMATE = 480  # a default-size run (200 requests + ~2 min overhead
 NO_YIELD_WARN_REQUESTS = 600  # warn after this many requests without a new game or replay fetch (~3 runs)
 RUN_OVERHEAD_SECONDS = 150  # measured fixed cost per run: start, search, DB load, classification, workbook, pause
 DEFAULT_SECONDS_PER_REQUEST = 1.8  # measured mean for Smogon requests (1 s delay + latency)
-REPORT_RESERVE = 240  # seconds kept free at the end of a long job for the cached-only report run
+REPORT_RESERVE = 240  # seconds kept free at the end of a long job for the final report run (the report may overrun this: see REPORT_TIMEOUT_MIN)
 MIN_RUN = 120  # a continuation run shorter than this is not worth starting
-REPORT_TIMEOUT_MIN, REPORT_TIMEOUT_MAX = 180, 600
+REPORT_TIMEOUT_MIN, REPORT_TIMEOUT_MAX = 600, 900  # ~150 s fixed cost on the big DB + up to 150 fetches
 PROGRESS_INTERVAL = 30  # seconds between edits of the progress message (Discord rate limits)
 SEARCH_OVERHEAD = 60  # rough seconds a continuation run spends on the Showdown search and the workbook
 BLOCK_RETRY_PAUSE = 300  # seconds to wait after Smogon blocked a run (403/429 or proof-of-work) before one more try

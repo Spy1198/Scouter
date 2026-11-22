@@ -12,10 +12,11 @@ from test_scout_runner import FakeSpawn, RunnerTestCase, XLSX_LINE, make_request
 
 
 class TestReportCommandLine(RunnerTestCase):
-    def test_report_argv_is_cached_only_and_truncates_to_cap(self):
+    def test_report_argv_makes_no_forum_requests_and_truncates_to_cap(self):
         argv = build_argv(make_request(), "/tmp/j.json", "report", python="PY", truncate_to_cap=False)
         self.assertIn("--max-requests=0", argv)
-        self.assertIn("--max-replay-fetches=0", argv)
+        self.assertIn(f"--max-replay-fetches={scout_runner.REPORT_CAPS[1]}", argv)
+        self.assertGreater(scout_runner.REPORT_CAPS[1], 0)
         self.assertIn("--truncate-to-cap", argv)  # else scout.py prompts "Fetch missing replay logs? [y/N]"
         self.assertIn("--yes", argv)
 
@@ -27,7 +28,7 @@ class TestReportCommandLine(RunnerTestCase):
         await self.run_it(spawn, tier="report", write_marker_on_clean=False)
         self.assertEqual(spawn.kwargs["stdin"], asyncio.subprocess.DEVNULL)
         self.assertIn("--truncate-to-cap", spawn.argv)
-        self.assertIn("--max-replay-fetches=0", spawn.argv)
+        self.assertIn(f"--max-replay-fetches={scout_runner.REPORT_CAPS[1]}", spawn.argv)
 
     async def test_forced_cold_tier_ignores_the_marker(self):
         scout_runner.write_marker("SorRel", self.base)

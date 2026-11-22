@@ -36,10 +36,11 @@ TIERS: Dict[str, Tuple[int, int]] = {
     "cached": (50, 25),
 }
 
-# "report" is the cached-only run that builds the final report of a long job: no forum requests and
-# no replay-log fetches (the Showdown search still runs). Kept out of TIERS, which only names the crawl tiers.
+# "report" is the run that builds the final report of a long job: no forum requests (everything the forum
+# crawl found is cached), but it may still fetch up to REPORT_CAPS[1] missing replay logs, so a job that ended on a
+# limit does not publish a report with avoidable gaps. Kept out of TIERS, which only names the crawl tiers.
 REPORT_TIER = "report"
-REPORT_CAPS: Tuple[int, int] = (0, 0)
+REPORT_CAPS: Tuple[int, int] = (0, 150)
 
 # "long" is the tier of continuation runs in a long job: same request rate, fewer runs, so the fixed
 # per-run cost (~2 min: process start, Showdown search, DB load, classification, workbook) is paid less often.
@@ -260,8 +261,8 @@ def build_argv(
     ]
     if not request.format_filter:
         argv.append("--no-format-filter")
-    # The report tier needs --truncate-to-cap: with --max-replay-fetches=0 scout.py would otherwise ask
-    # "Fetch missing replay logs? [y/N]" even with --yes, and a prompt can hang the child.
+    # The report tier needs --truncate-to-cap: when more logs are missing than REPORT_CAPS allows, scout.py would
+    # otherwise ask "Fetch missing replay logs? [y/N]" even with --yes, and a prompt can hang the child.
     if truncate_to_cap or tier == REPORT_TIER:
         argv.append("--truncate-to-cap")
     if skip_offformat and request.tour is None:  # only applies to --subforums all
