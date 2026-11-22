@@ -433,7 +433,12 @@ async def run_job(
         report_run = False
         assert last is not None
         fatal_stop = stop in ("rate_limited", "pow_gate", "failed")
-        if stop == "done" or not multi:
+        # A default (single-run) job whose one run timed out used to publish nothing, although the pages and replay
+        # logs it fetched are cached. A cold player's crawl plus the ~150 s fixed cost on the big DB can pass the
+        # fixed 840 s, so build the report from the cache instead of throwing the run away.
+        timed_out_single = (not multi and "timeout" in last.problems and not last.clean and not is_publishable(last)
+                            and stop not in ("stopped",) and not fatal_stop and not backstop_hit)   # a hung runner is not retried
+        if stop == "done" or (not multi and not timed_out_single):
             final = last
         elif fatal_stop and best is not None:
             final = best  # a failed run after a usable one: publish the usable one
@@ -443,7 +448,13 @@ async def run_job(
             state.reporting = True
             left = state.deadline - clock()
             report_timeout = max(REPORT_TIMEOUT_MIN, min(left, REPORT_TIMEOUT_MAX))
-            report = await call(report_timeout, tier=REPORT_TIER, write_marker_on_clean=False)
+            try:
+                report = await call(report_timeout, tier=REPORT_TIER, write_marker_on_clean=False)
+            except Exception:
+                if multi:
+                    raise
+                logger.exception("report run after a default-job timeout crashed")
+                report = last                       # keep the original timeout result: still a plain failure
             if is_publishable(report) or report.clean:
                 final = report
             else:
