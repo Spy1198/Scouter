@@ -28,6 +28,7 @@ const movesFor = (d) => {
     if (m.multihit) x.push('multi');
     if (m.name.startsWith('Hidden Power') || (m.isFutureMove || (m.flags && m.flags.futuremove)) || m.onEffectiveness || m.onBasePower || m.onModifyType || m.onModifyMove || m.onBeforeMove) x.push('special');
     if (m.willCrit) x.push('alwayscrit');
+    if (m.onModifyPriority) x.push('prio');
     if (m.overrideOffensivePokemon) x.push('offmon');
     if (m.overrideOffensiveStat) x.push('offstat');
     if (m.overrideDefensiveStat) x.push('defstat');

@@ -88,11 +88,12 @@ class GameParse:
         self.exact_hp = False
         self.singles = True
         self.observations: List[dict] = []
+        self.speed_events: List[dict] = []     # who moved first in a turn, with both Pokemon as the turn began
         self.skips: Counter = Counter()
         self.game_skip_reason: Optional[str] = None
 
 
-def parse_game(log_text: str) -> GameParse:
+def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     g = GameParse()
     if not log_text:
         g.game_skip_reason = "empty log"
@@ -105,6 +106,11 @@ def parse_game(log_text: str) -> GameParse:
     terrain: Optional[str] = None
     pseudo = set()                          # Gravity, Wonder Room, Magic Room
     screens = {"p1": set(), "p2": set()}
+    tailwind = {"p1": False, "p2": False}
+    turn_snap: Optional[dict] = None         # both active Pokemon + field when the turn began
+    turn_actions: List[dict] = []
+    turn_dirty = False                       # something happened that makes the move order unreadable
+    stolen_eaters: set = set()               # mons that just ate a berry they stole (Bug Bite / Pluck): not their own item
     turn = 0
     ctx: Optional[dict] = None
     illusion_seen = False
@@ -121,7 +127,8 @@ def parse_game(log_text: str) -> GameParse:
         return {"species": m.species, "level": m.level, "item": m.item, "item_gone": m.item_gone,
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
                 "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
-                "forced_grounded": m.forced_grounded, "lifted": m.lifted}
+                "forced_grounded": m.forced_grounded, "lifted": m.lifted,
+                "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed}
 
     def close_ctx():
         nonlocal ctx
@@ -190,6 +197,7 @@ def parse_game(log_text: str) -> GameParse:
             "att_hp": c["att_hp0"], "att_maxhp": c["att_maxhp0"],
             "knock_off_item": c["knocked"], "sticky_hold": c["sticky"],
         }
+        obs["game"] = game_id
         g.observations.append(obs)
 
     for raw in lines:
@@ -200,6 +208,13 @@ def parse_game(log_text: str) -> GameParse:
             continue
         cmd = parts[1]
         tags = _tags(parts[2:])
+        if cmd in ("switch", "drag") and "from" not in tags:
+            turn_dirty = True                # a voluntary switch / forced drag changes who acts
+        elif cmd in ("cant", "detailschange", "-mega", "-burst", "replace"):
+            turn_dirty = True
+        elif cmd == "-activate" and len(parts) > 3 and any(k in parts[3] for k in (
+                "Quick Claw", "Quick Draw", "Custap", "Quash", "After You", "Instruct", "Dancer")):
+            turn_dirty = True
 
         # --- terminators for the current move context
         # a blank line or a timestamp marks the end of an action block (residual effects and future moves come after it)
@@ -230,6 +245,13 @@ def parse_game(log_text: str) -> GameParse:
                 pass
             for m in mons.values():
                 m.roost = False
+            turn_actions, turn_dirty = [], False
+            if active["p1"] is not None and active["p2"] is not None:
+                turn_snap = {"p1": view(active["p1"]), "p2": view(active["p2"]), "tailwind": dict(tailwind),
+                             "trick_room": "Trick Room" in pseudo, "weather": weather, "weather_unknown": weather_unknown,
+                             "terrain": terrain, "gravity": "Gravity" in pseudo}
+            else:
+                turn_snap = None
         elif cmd in ("switch", "drag") and len(parts) > 4:
             s = _slot(parts[2])
             if not s:
@@ -273,11 +295,24 @@ def parse_game(log_text: str) -> GameParse:
             if m is not None:
                 m.tera = True
         elif cmd == "move" and len(parts) > 4:
+            stolen_eaters.clear()
             s = _slot(parts[2])
             d = _slot(parts[4]) if parts[4] else None
             att = get_mon(*s) if s else None
             dfn = get_mon(*d) if d else None
             move = parts[3]
+            if turn_snap is not None and len(turn_actions) < 2 and s:
+                if "from" in tags and tags["from"] != "lockedmove":
+                    turn_dirty = True        # a called / copied move: its priority is not the one on the move line
+                elif not turn_dirty:
+                    turn_actions.append({"side": s[0], "move": move})
+                    if len(turn_actions) == 2:
+                        a1, a2 = turn_actions
+                        if a1["side"] != a2["side"]:
+                            g.speed_events.append({
+                                "game": game_id, "gen": g.gen, "turn": turn, "exact": g.exact_hp,
+                                "first_side": a1["side"], "second_side": a2["side"],
+                                "moves": {a1["side"]: a1["move"], a2["side"]: a2["move"]}, "snap": turn_snap})
             if att is not None:
                 if att.last_move == move:
                     att.repeat += 1
@@ -336,7 +371,8 @@ def parse_game(log_text: str) -> GameParse:
                 name = from_tag.split(":", 1)[1].strip()
                 if h is not None:
                     if from_tag.startswith("item:"):
-                        h.item, h.item_gone = name, False
+                        if h not in stolen_eaters:
+                            h.item, h.item_gone = name, False
                     else:
                         h.ability = name
             if cmd == "-damage" and ctx is not None:
@@ -354,6 +390,11 @@ def parse_game(log_text: str) -> GameParse:
             name = parts[3]
             if m is not None:
                 m.item, m.item_gone = None, True
+                if tags.get("from") == "stealeat" and tags.get("of"):
+                    so = _slot(tags["of"])
+                    eater = get_mon(*so) if so else None
+                    if eater is not None:
+                        stolen_eaters.add(eater)
                 if ctx is not None and m is ctx["dfn"]:
                     if tags.get("from") == "move: Knock Off":
                         ctx["knocked"] = name
@@ -421,6 +462,7 @@ def parse_game(log_text: str) -> GameParse:
             if m is not None:
                 if what.lower() in ("dynamax",):
                     m.dynamaxed = True
+                    turn_dirty = True
                 elif what == "typechange" and len(parts) > 4:
                     m.types = [t.strip() for t in parts[4].split("/")]
                     if ctx is not None and ctx["att"] is m:      # Protean / Libero: the new type counts for this very hit
@@ -450,7 +492,7 @@ def parse_game(log_text: str) -> GameParse:
             name = parts[2].replace("move: ", "").strip()
             if name in TERRAIN_MAP:
                 terrain = TERRAIN_MAP[name]
-            elif name in ("Gravity", "Wonder Room", "Magic Room"):
+            elif name in ("Gravity", "Wonder Room", "Magic Room", "Trick Room"):
                 pseudo.add(name)
         elif cmd == "-fieldend" and len(parts) > 2:
             name = parts[2].replace("move: ", "").strip()
@@ -463,11 +505,15 @@ def parse_game(log_text: str) -> GameParse:
             name = parts[3].replace("move: ", "").strip()
             if side in screens and name in ("Reflect", "Light Screen", "Aurora Veil"):
                 screens[side].add(name)
+            if side in tailwind and name == "Tailwind":
+                tailwind[side] = True
         elif cmd == "-sideend" and len(parts) > 3:
             side = parts[2].split(":")[0].strip()
             name = parts[3].replace("move: ", "").strip()
             if side in screens:
                 screens[side].discard(name)
+            if side in tailwind and name == "Tailwind":
+                tailwind[side] = False
         elif cmd == "-message":
             pass
 
@@ -480,9 +526,9 @@ def parse_game(log_text: str) -> GameParse:
             pass
 
     close_ctx()
-    if illusion_seen and g.observations:
+    if illusion_seen and (g.observations or g.speed_events):
         g.skips["illusion (Zoroark/Zorua revealed)"] += len(g.observations)
-        g.observations = []
+        g.observations, g.speed_events = [], []
     return g
 
 

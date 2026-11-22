@@ -40,6 +40,12 @@ class TestRealSimBattles(unittest.TestCase):
     def test_hp_is_pinned_to_one_ev_value(self):
         self.assertEqual(self.summary["hp_exactly_one_ev_value"], self.summary["with_data"])
 
+    def test_speed_bounds_always_contain_the_true_speed(self):
+        s = self.summary
+        self.assertGreaterEqual(s["speed_species"], 60)
+        self.assertEqual(s["speed_truth_inside"], s["speed_species"])
+        self.assertEqual(s["speed_conflicts"], 0)
+
     def test_unmodelled_hits_are_skipped_not_guessed(self):
         self.assertLess(self.summary["hits_used"], self.summary["hits_total"])
 

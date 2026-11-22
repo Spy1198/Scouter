@@ -159,6 +159,13 @@ class TestContext(unittest.TestCase):
                   "|-damage|p1a: Heatran|200/386\n|upkeep\n")
         self.assertEqual(g.observations[0]["att"]["types"], ["Ground"])
 
+    def test_a_stolen_and_eaten_berry_is_not_the_eaters_item(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Bug Bite|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
+                  "|-enditem|p2a: Garchomp|Sitrus Berry|[from] stealeat|[move] Bug Bite|[of] p1a: Heatran\n"
+                  "|-heal|p1a: Heatran|386/386|[from] item: Sitrus Berry\n|upkeep\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        self.assertIsNone(g.observations[-1]["dfn"]["item"])
+
     def test_dynamax_transform_and_mega_forme_changes(self):
         g = parse("|turn|1\n|-start|p2a: Garchomp|Dynamax\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n")
         self.assertIn("dynamax", g.skips)

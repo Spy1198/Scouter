@@ -29,16 +29,37 @@ def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
     skips: collections.Counter = collections.Counter()
     parse_skips: collections.Counter = collections.Counter()
     hits_total = hits_used = 0
+    speed_rows: List[dict] = []
+    speed_skips: collections.Counter = collections.Counter()
     for player in fixture["players"]:
         gen = player["gen"]
         truth = {ev_log.base_species(m["species"]): m for m in player["team"]}
         by_species: Dict[str, List[dict]] = collections.defaultdict(list)
-        for battle in player["battles"]:
-            g = ev_log.parse_game(battle["log"])
+        speed_by_species: Dict[str, List[tuple]] = collections.defaultdict(list)
+        for bi, battle in enumerate(player["battles"]):
+            g = ev_log.parse_game(battle["log"], game_id=str(bi))
             parse_skips.update(g.skips)
             for obs in g.observations:
                 if obs["def_side"] == "p1":
                     by_species[ev_log.base_species(obs["dfn"]["species"])].append(obs)
+            for ev in g.speed_events:
+                speed_by_species[ev_log.base_species(ev["snap"]["p1"]["species"])].append((ev, "p1"))
+        for species, items in speed_by_species.items():
+            m = truth.get(species)
+            if m is None:
+                continue
+            base_spe = E.species_info(gen, species)[0][5]
+            true_spe = E.calc_stat(base_spe, m["evs"].get("spe", 0), 31, 100, E.nature_mult(m["nature"], "spe"))
+            sr = E.infer_speed(items)
+            for k, v in sr.skipped.items():
+                speed_skips[k] += v
+            lo_all, hi_all = E._raw_speed_range(gen, species, 100)
+            speed_rows.append({"species": species, "gen": gen, "events": len(items), "used": sr.used,
+                               "informative": sr.informative, "conflict": sr.conflict,
+                               "inside": sr.possible is None or true_spe in sr.possible,
+                               "likely_err": (lambda ls: abs(ls[0]["stat"] - true_spe) / true_spe if ls else None)(
+                                   E.likely_speed(sr, gen, species, 100, 1)),
+                               "width": None if sr.possible is None else (len(sr.possible) / max(1, hi_all - lo_all + 1))})
         for species, observations in by_species.items():
             m = truth.get(species)
             if m is None:
@@ -96,7 +117,17 @@ def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
         "median_spd_fraction": _med([r["spd_frac"] for r in ok if r["spd_frac"] is not None]),
         "skips": skips.most_common(), "parse_skips": parse_skips.most_common(),
     }
-    return {"rows": rows, "summary": summary}
+    informative = [r for r in speed_rows if r["informative"]]
+    summary.update({
+        "speed_species": len(speed_rows), "speed_informative": len(informative),
+        "speed_truth_inside": sum(r["inside"] for r in speed_rows), "speed_conflicts": sum(r["conflict"] for r in speed_rows),
+        "speed_median_width": _med([r["width"] for r in informative if r["width"] is not None]),
+        "speed_narrowed_10pct": sum(1 for r in informative if r["width"] is not None and r["width"] <= 0.9),
+        "speed_narrowed_50pct": sum(1 for r in informative if r["width"] is not None and r["width"] <= 0.5),
+        "speed_likely_median_error": _med([r["likely_err"] for r in informative if r.get("likely_err") is not None]),
+        "speed_skips": speed_skips.most_common(),
+    })
+    return {"rows": rows, "summary": summary, "speed_rows": speed_rows}
 
 
 if __name__ == "__main__":      # python ev_truth.py fixtures/ev_truth_battles.json
@@ -106,3 +137,4 @@ if __name__ == "__main__":      # python ev_truth.py fixtures/ev_truth_battles.j
         print(f"{k}: {v}")
     bad = [r for r in result["rows"] if r["status"] == "ok" and not r["inside_all"]]
     print("truth outside:", [(r["species"], r["gen"]) for r in bad])
+    print("speed truth outside:", [(r["species"], r["gen"]) for r in result["speed_rows"] if not r["inside"]])

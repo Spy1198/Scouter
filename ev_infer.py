@@ -103,6 +103,8 @@ def type_steps(gen: int, move_type: str, def_types: Tuple[str, ...]) -> Tuple[in
     chart = _chart(gen)
     total, immune = 0, False
     for t in def_types:
+        if t not in chart or move_type not in chart[t]:
+            raise Unsupported(f"type {t!r} / {move_type!r} not in the type chart")   # e.g. '???' after Burn Up
         code = chart[t][move_type]
         if code == 3:
             immune = True
@@ -898,3 +900,210 @@ def likely_spreads(cluster: Cluster, top: int = 5) -> List[dict]:
                     "hits_def": cluster.hits_on("def"), "hits_spd": cluster.hits_on("spd")}))
     out.sort(key=lambda x: x[0])
     return [o[1] for o in out[:top]]
+
+
+# ============================================================================= Stage C: speed from move order
+# In a turn, the first two actions tell us who was faster when the turn began. With the opponent's Speed only
+# known as a range, a hit of "target moved first" gives a LOWER bound on the target's Speed and "target moved
+# second" an UPPER bound (reversed under Trick Room). Same-priority moves only. The possible set must contain the
+# truth, so every unknown (opponent spread, items, speed abilities) is allowed to take its most unfavourable value.
+SPEED_RAW_MAX = 900
+_SPEED_WEATHER_ABILITY = {"Chlorophyll": "sun", "Swift Swim": "rain", "Sand Rush": "sand", "Slush Rush": "hail"}
+_ORDER_BREAKER_ABILITIES = {"Stall", "Quick Draw", "Triage"}
+_HALVING_ITEMS = {"Iron Ball", "Macho Brace", "Power Anklet", "Power Band", "Power Belt", "Power Bracer",
+                  "Power Lens", "Power Weight"}
+_SPEED_ITEM_ASSUMPTION = "Lagging Tail and Full Incense (move last whatever the speed) are assumed not held"
+
+
+def _eff_speed(raw: int, boost: int, mods: List[int]) -> int:
+    base = apply_boost(raw, boost)
+    return _modify(base, _chain(mods)) if mods else base
+
+
+def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, move_type: str, full_hp: bool) -> List[Tuple[List[int], float]]:
+    """Every combination of speed modifiers (4096-based lists) this Pokemon could have, given the log, each with a
+    rough prior weight (weights add up to 1; used only for the likelihood ranking)."""
+    if not view.get("boosts_known", True) or view.get("dynamaxed"):
+        raise Unsupported("speed boosts unknown or Dynamax")
+    abilities = [view["ability"]] if view.get("ability") else species_abilities(gen, view["species"])
+    if not abilities:
+        raise Unsupported(f"no ability data for {view['species']}")
+    for ab in abilities:
+        if ab in _ORDER_BREAKER_ABILITIES:
+            raise Unsupported(f"{view['species']} may have {ab} (turn order not speed alone)")
+        if ab == "Prankster" and move_cat == "N":
+            raise Unsupported(f"{view['species']} may have Prankster with a status move")
+        if ab == "Gale Wings" and move_type == "Flying" and (gen == 6 or full_hp):
+            raise Unsupported(f"{view['species']} may have Gale Wings with a Flying move")
+    status = view.get("status")
+    common: List[int] = []
+    if snap["tailwind"].get(side):
+        common.append(_frac(2))
+    ab_opts: List[List[int]] = []
+    for ab in sorted(set(abilities)):
+        par_mod = [_frac(0.25 if gen == 6 else 0.5)] if status == "par" else []
+        if ab == "Quick Feet" and status:
+            ab_opts.append([_frac(1.5)])
+            continue
+        mods = list(par_mod)
+        if ab in _SPEED_WEATHER_ABILITY and snap.get("weather") == _SPEED_WEATHER_ABILITY[ab]:
+            ab_opts += [mods + [_frac(2)], mods]            # Cloud Nine nearby could cancel it: allow both
+        elif ab == "Surge Surfer" and snap.get("terrain") == "electric":
+            ab_opts += [mods + [_frac(2)], mods]
+        elif ab == "Slow Start":
+            ab_opts += [mods + [_frac(0.5)], mods]
+        elif ab == "Unburden":
+            ab_opts += [mods + [_frac(2)], mods]
+        else:
+            ab_opts.append(mods)
+    if view.get("item"):
+        item_opts = [([_frac(1.5)] if view["item"] == "Choice Scarf" else [_frac(0.5)] if view["item"] in _HALVING_ITEMS else [], 1.0)]
+    elif view.get("item_gone"):
+        item_opts = [([], 1.0)]
+    else:
+        item_opts = [([], 0.90), ([_frac(1.5)], 0.07), ([_frac(0.5)], 0.03)]
+    out = []
+    for a in ab_opts:
+        for it, w in item_opts:
+            out.append((common + a + it, w / len(ab_opts)))
+    return out
+
+
+def _raw_speed_range(gen: int, species: str, level: int) -> Tuple[int, int]:
+    base = species_info(gen, species)[0][5]
+    return calc_stat(base, 0, 0, level, 0.9), calc_stat(base, 252, 31, level, 1.1)
+
+
+def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[int, float]]]:
+    """(possible raw Speed stats of the target, likelihood per stat) from one turn's move order.
+    None means the order carries no speed information (priority decided it). Raises Unsupported otherwise."""
+    gen = ev["gen"]
+    if gen not in SUPPORTED_GENS:
+        raise Unsupported(f"gen{gen} not supported yet")
+    snap = ev["snap"]
+    opp_side = "p2" if target_side == "p1" else "p1"
+    tgt, opp = snap[target_side], snap[opp_side]
+    if snap.get("weather_unknown"):
+        raise Unsupported("unsupported weather")
+    import ev_log
+    if ev_log.base_species(tgt["species"]) != tgt["species"]:
+        raise Unsupported(f"{tgt['species']} is in an alternate forme (its Speed differs from the base forme)")
+    tmove, omove = ev["moves"][target_side], ev["moves"][opp_side]
+    tm, om = move_info(gen, tmove), move_info(gen, omove)
+    if "prio" in tm["flags"] or "prio" in om["flags"]:
+        raise Unsupported("a move with conditional priority")
+    target_first = ev["first_side"] == target_side
+    if tm["priority"] != om["priority"]:
+        if (tm["priority"] > om["priority"]) == target_first:
+            return None                                   # priority alone explains the order
+        raise Unsupported("order contradicts move priority (an unmodelled priority change)")
+
+    t_full = tgt.get("hp") is not None and tgt.get("hp") == tgt.get("maxhp")
+    o_full = opp.get("hp") is not None and opp.get("hp") == opp.get("maxhp")
+    t_w = _speed_options(gen, tgt, snap, target_side, tm["cat"], tm["type"], t_full)
+    o_w = _speed_options(gen, opp, snap, opp_side, om["cat"], om["type"], o_full)
+    t_opts, o_opts = [m for m, _ in t_w], [m for m, _ in o_w]
+    o_lo_raw, o_hi_raw = _raw_speed_range(gen, opp["species"], opp.get("level", 100))
+    o_boost = opp["boosts"].get("spe", 0)
+    o_lo = min(_eff_speed(o_lo_raw, o_boost, m) for m in o_opts)
+    o_hi = max(_eff_speed(o_hi_raw, o_boost, m) for m in o_opts)
+    t_boost = tgt["boosts"].get("spe", 0)
+    need_high = target_first != bool(snap.get("trick_room"))      # moved first normally / second under Trick Room: eff >= opponent's slowest
+    t_lo, t_hi = _raw_speed_range(gen, tgt["species"], tgt.get("level", 100))
+    ok = set()
+    for raw in range(max(1, t_lo - 1), t_hi + 2):
+        for m in t_opts:
+            eff = _eff_speed(raw, t_boost, m)
+            if (need_high and eff >= o_lo) or (not need_high and eff <= o_hi):
+                ok.add(raw)
+                break
+    # likelihood of this order for each possible stat, over plausible opponent speeds (ranking only)
+    o_base = species_info(gen, opp["species"])[0][5]
+    o_level = opp.get("level", 100)
+    points = [(calc_stat(o_base, ev, iv, o_level, m), w) for m, ev, iv, w in
+              ((1.1, 252, 31, 0.35), (1.0, 252, 31, 0.25), (1.0, 0, 31, 0.25), (0.9, 0, 0, 0.05), (1.0, 4, 31, 0.10))]
+    o_effs = [(_eff_speed(raw_o, o_boost, m), wp * wm) for raw_o, wp in points for m, wm in o_w]
+    like: Dict[int, float] = {}
+    for raw in ok:
+        total = 0.0
+        for m, wt in t_w:
+            eff = _eff_speed(raw, t_boost, m)
+            total += wt * sum(w for e, w in o_effs if (eff >= e if need_high else eff <= e))
+        like[raw] = total
+    return frozenset(ok), like
+
+
+@dataclass
+class SpeedResult:
+    possible: Optional[frozenset]          # raw Speed stats still possible (None: no usable turn)
+    loglike: Dict[int, float] = field(default_factory=dict)
+    used: int = 0
+    informative: int = 0                   # turns that actually had a speed comparison
+    skipped: Dict[str, int] = field(default_factory=dict)
+    conflict: bool = False                 # the turns contradict each other (several sets, or an assumption broke)
+
+    @property
+    def lo(self) -> Optional[int]:
+        return min(self.possible) if self.possible else None
+
+    @property
+    def hi(self) -> Optional[int]:
+        return max(self.possible) if self.possible else None
+
+
+def infer_speed(items: List[Tuple[dict, str]], gen: Optional[int] = None, species: Optional[str] = None,
+                level: int = 100) -> SpeedResult:
+    """items: (turn-order event, the target's side in that game). All turns must be for one target species/set."""
+    possible: Optional[frozenset] = None
+    loglike: Dict[int, float] = {}
+    used = informative = 0
+    skipped: Dict[str, int] = {}
+    conflict = False
+    for ev, side in items:
+        try:
+            s = analyse_order(ev, side)
+        except Unsupported as e:
+            skipped[str(e)] = skipped.get(str(e), 0) + 1
+            continue
+        used += 1
+        if s is None:
+            continue
+        informative += 1
+        stats, like = s
+        nxt = stats if possible is None else possible & stats
+        if not nxt:
+            conflict = True
+            continue
+        possible = nxt
+        for raw, p in like.items():
+            loglike[raw] = loglike.get(raw, 0.0) + math.log(max(p, LIKELIHOOD_FLOOR))
+    return SpeedResult(possible, loglike, used, informative, skipped, conflict)
+
+
+def likely_speed(result: SpeedResult, gen: int, species: str, level: int = 100, top: int = 5) -> List[dict]:
+    """Best (Speed EVs, nature multiplier, IV) inside the possible set, by likelihood then closeness to usual spreads."""
+    if not result.possible:
+        return []
+    base = species_info(gen, species)[0][5]
+    rows = []
+    for iv in (31, 0):
+        for ev in EV_VALUES:
+            for m in NATURE_MULTS:
+                raw = calc_stat(base, ev, iv, level, m)
+                if raw in result.possible:
+                    score = result.loglike.get(raw, 0.0) - PRIOR_WEIGHT * (_ev_cost(ev) + _mult_cost(m) + (30 if iv == 0 else 0))
+                    rows.append((-score, ev, m, iv, raw))
+    rows.sort()
+    return [{"spe_ev": ev, "spe_mult": m, "iv": iv, "stat": raw, "score": round(-neg, 3)} for neg, ev, m, iv, raw in rows[:top]]
+
+
+def speed_candidates(possible: frozenset, gen: int, species: str, level: int = 100) -> List[Tuple[int, float, int]]:
+    """(Speed EVs, nature multiplier, IV) combinations whose stat is in the possible set (IV 31 and IV 0)."""
+    base = species_info(gen, species)[0][5]
+    out = []
+    for iv in (31, 0):
+        for ev in EV_VALUES:
+            for m in NATURE_MULTS:
+                if calc_stat(base, ev, iv, level, m) in possible:
+                    out.append((ev, m, iv))
+    return out

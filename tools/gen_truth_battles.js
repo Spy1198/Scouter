@@ -19,7 +19,7 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 // items mix: modelled ones, harmless ones, and some the calculator does not model (they must be skipped, never mis-used)
 const ITEMS = ['', '', 'Leftovers', 'Choice Band', 'Choice Specs', 'Choice Scarf', 'Life Orb', 'Expert Belt', 'Assault Vest',
   'Eviolite', 'Heavy-Duty Boots', 'Rocky Helmet', 'Sitrus Berry', 'Lum Berry', 'Focus Sash', 'Black Sludge', 'Metronome', 'Occa Berry',
-  'Charcoal', 'Mystic Water', 'Muscle Band', 'Wise Glasses', 'Air Balloon', 'Iron Ball', 'Utility Umbrella'];
+  'Charcoal', 'Mystic Water', 'Muscle Band', 'Wise Glasses', 'Air Balloon', 'Iron Ball', 'Utility Umbrella', 'Quick Claw'];
 
 function spread() {
   const r = rnd();
@@ -71,7 +71,7 @@ async function play(gen, t1, t2, battleSeed) {
     const d = Dex.mod('gen' + gen);
     const species = d.species.all().filter(s => s.num > 0 && !s.isNonstandard && s.baseStats.hp > 1 && !s.battleOnly && !s.requiredItem
       && !s.requiredItems && !s.requiredMove && !/^(Arceus|Silvally|Zoroark|Zorua)/.test(s.name));
-    const moves = d.moves.all().filter(m => m.exists && !m.isMax && !m.isZ && !m.isNonstandard && m.category !== 'Status' || ['swordsdance', 'recover', 'toxic', 'stealthrock'].includes(m.id));
+    const moves = d.moves.all().filter(m => m.exists && !m.isMax && !m.isZ && !m.isNonstandard && m.category !== 'Status' || ['swordsdance', 'recover', 'toxic', 'stealthrock', 'trickroom', 'tailwind', 'thunderwave', 'agility', 'icywind', 'willowisp', 'protect', 'roost', 'substitute', 'calmmind', 'quickattack', 'extremespeed', 'suckerpunch', 'bulletpunch', 'aquajet', 'machpunch', 'shadowsneak', 'icebeam', 'surf'].includes(m.id));
     for (let p = 0; p < nPlayers; p++) {
       const team = randomTeam(d, gen, species, moves);
       const player = {gen, team, battles: []};
