@@ -1,0 +1,125 @@
+# Scouter: how to use it
+
+Plain-language guide. It covers the terminal tool (`scout-cli`), the Discord bot and its roles, the **EV Inference** sheet, and the Warp rule.
+Some parts describe features that live on branches not merged yet; each of those is marked **(branch ...)**.
+
+## 1. Scouting a player from the terminal: `scout-cli`
+
+```fish
+cd ~/Desktop/Scouter
+./scout-cli MazedireguKafaf4 gen8ou --since 2023-10-01
+```
+
+- `PLAYER` is the Smogon or Showdown name. `FORMAT` is the Showdown format id (`gen6ou`, `gen7ou`, `gen8ou`, `gen9ou`...); the default is `gen9ou`.
+- It runs the same long job as the bot's "Until done" option: several runs in a row, continuing from the cache, until the result is complete, converges or something blocks it.
+  Safety limits: 12 runs (`--max-runs`) and 8 hours.
+- It always runs from the Scouter folder with its own `.venv`, whatever folder you start it from.
+
+Useful options:
+
+| option | meaning |
+|---|---|
+| `--since YYYY-MM-DD` | first date to look at (default: the last 12 months) |
+| `--subforums all` or `49,463` | which forum areas to crawl (default `all`; uses `subforums.json`, which must have 60 entries) |
+| `--no-format-filter` | do not filter thread titles by format |
+| `--cache-only` | no forum requests and no replay fetches: builds the report from what is cached |
+| `--ev-infer` | **(branch ev-infer)** also write the EV Inference + Paste sheets and a paste text file (section 4) |
+| `--max-runs N` | stop after N runs |
+
+What you get:
+- The Excel report in `output/`, for example `output/Player_gen8ou_20261123_020000.xlsx`, and a full log `output/Player_gen8ou_cli.log`.
+- A summary block at the end: games, wins, losses, ties, unconfirmed games, alts found.
+- Exit code 0 = complete, 1 = incomplete (the numbers are a lower bound), 2 = bad input or settings, 130 = you pressed Ctrl+C.
+
+Stopping and resuming:
+- Ctrl+C stops the running scout. Run **the same command again** to resume: the cache keeps all progress.
+- `touch scout_stop` in the Scouter folder stops a running job after its current run (the file is removed when used).
+- A player gets a `scout_<name>.done` marker once a run finished cleanly; without it the first run is a "cold" run with larger caps.
+
+When Smogon blocks it (HTTP 403/429 or the proof-of-work challenge) the tool waits 5 minutes and tries again, and gives up after 3 blocks in a row. See the Warp rule below before trying again.
+
+Settings: only five crawl settings are read from `bot.env` (`SCOUT_BOT_ALTS`, `SCOUT_SKIP_OFFFORMAT`, `SCOUT_REPLAY_WORKERS`, `SCOUT_PAIRING_FIRST`, and the adaptive-rate pair below). The token and every other value are discarded and never printed or logged.
+
+Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SCOUT_SMOGON_MAX_RPS=1.0` slow down by itself when Smogon pushes back.
+**(branch limiter-tune)** A burst of 429s then counts as one throttle and the saved cap lasts one hour.
+
+## 2. The Warp rule
+
+- **Before any live crawl, check that Cloudflare Warp is connected:** `warp-cli status` must say Connected. Without it Smogon is likely to block the crawler.
+- `scout-cli` and `scouter-start` only *check* Warp and print a warning; they never change network settings.
+- **Run live crawls yourself, with Claude's auto mode off.** The assistant must not start live crawls, scouts or the bot on its own; `--cache-only` runs are fine.
+- A blocked run shows as `rate_limited` or `pow_gate`. Wait a while and run the same command again. Never hammer it.
+- Never push the repository (`git push` is not used in this project).
+
+## 3. The Discord bot
+
+Start it with `./scouter-start` (it refuses to start a second copy and keeps the machine awake). `./scouter-start --dry-run` only shows what it would run.
+Stop the bot before running tests that touch `scout.db`, and never run two bots on the same database.
+
+Commands (all answer privately to the person who used them, except the report itself):
+
+| command | who | what |
+|---|---|---|
+| `/scout player [format] [tour] [since] [format_filter] [time_limit]` | owners and the scout role | scouts a player and posts a summary, an Excel link and a sheet picker |
+| `/scout-status` | owners and the scout role | shows the running job's progress |
+| `/scout-stop` | owners: any job. Role members: **their own job only** | stops after the current run and posts what is cached |
+| `/scout-alt-remove player alt` | **owners only** | removes a wrongly auto-found alt |
+
+**Who is an owner:** the Discord user IDs in `SCOUT_ALLOWED_USER_IDS` in `bot.env`. **Who is a role member:** anyone with the role whose ID is in `SCOUT_ROLE_ID` (the Scouter role) **(branch bot-roles)**.
+
+Limits for role members (owners are exempt from all of them) **(branch bot-roles)**:
+- time limit at most **1 hour** (no "Until done");
+- **one** running-or-queued job at a time;
+- a **10 minute cooldown** after a job that finished and was published (a failed, refused or stopped job does not start it); setting `SCOUT_USER_COOLDOWN_MINUTES`;
+- at most `SCOUT_MAX_QUEUE` jobs waiting (default 5): "The queue is full";
+- the queue message reads "You are #N in line. Estimated wait: up to X": an upper bound (what is left of the running job plus the time limits of the jobs ahead).
+
+The bot runs **one scout at a time** for everybody (one Smogon connection, one database writer). Queue and cooldowns are in memory and reset when the bot restarts.
+A default (15 minute) job is one run; **(branch bot-timeout)** if that run times out, one cache-only report run still publishes what was cached.
+
+`bot.env` settings used by the bot (names only; the file is secret and is never printed): `SCOUT_BOT_TOKEN`, `SCOUT_GUILD_ID`, `SCOUT_ALLOWED_USER_IDS`, `SCOUT_ROLE_ID`, `SCOUT_MAX_QUEUE`,
+`SCOUT_USER_COOLDOWN_MINUTES`, `SCOUT_BOT_ALTS`, `SCOUT_SKIP_OFFFORMAT`, `SCOUT_REPLAY_WORKERS`, `SCOUT_PAIRING_FIRST`, `SCOUT_DISCORD_ATTACH_MAX_MB`, `SCOUT_ADAPTIVE_RATE`, `SCOUT_SMOGON_MAX_RPS`.
+
+## 4. The EV Inference sheet **(branch ev-infer)**
+
+Replays never show EVs or natures. This feature **infers** them from the logs already in the cache. It is always labelled INFERENCE, never fact.
+
+```fish
+./scout-cli MazedireguKafaf4 gen8ou --since 2023-10-01 --cache-only --ev-infer
+```
+
+It reads cached logs from `scout.db` read-only (nothing is cached, nothing is fetched) and writes, next to the normal report:
+- a second workbook with two extra sheets, **EV Inference** and **Paste**;
+- `output/<player>_<format>_paste.txt`, headed `INFERRED - best guess, not exact`.
+If the normal run found no games, or inference fails, the scout result is unaffected and the tool just says so.
+
+**What the EV Inference sheet shows, per Pokemon the player brought:**
+- *Possible*: every Def / Sp. Def EV (per nature kind: boosting, neutral, hindering) that is consistent with the hits taken. It is built never to exclude the truth, so it is usually wide.
+- *HP*: exact when the log shows exact HP (about 30% of cached games). Percent-only logs give separate **LOOSE** rows: HP unknown, wide ranges.
+- *Speed*: the Speed stat range left by turn order (priority, Trick Room, paralysis, Tailwind, boosts, Choice Scarf and speed abilities allowed for). It rarely narrows much; the sheet says so.
+- *Likely*: a ranking inside the possible set (how well each candidate explains the hits under common attacker spreads). Typically 7-10% off in the real stat: a ranking, not a claim.
+- *Evidence*: each hit used (game, turn, move, attacker, damage) and how much it narrowed things; and a *Skipped* list with counts and reasons.
+- Attack and Sp. Attack are **not** inferred. IVs are assumed 31 (Speed also tried at 0). Gens 6 to 9; Tera and Dynamax turns, multi-hit and variable-power moves, KOs, and abilities/items the calculator does not model are skipped, never guessed.
+
+**The Paste sheet and text file** hold Showdown-importable sets: one per Pokemon, one team per game, and the most-used team (or core) with usage counts. Each set has the item, ability and up to four moves **only if the logs revealed them**
+(otherwise a `// ... ? (not revealed)` comment), the best-ranked HP/Def/SpD (and Speed) EVs with a nature, and a note that offence is not inferred.
+Pokemon with only percent-only logs or too few usable hits get a standard spread marked `(guess)`. Copy a cell into the Showdown teambuilder (Import); lines starting with `//` are comments.
+
+How accurate? Checked on real Showdown-simulated battles with known spreads (thousands of Pokemon, gens 6-9): the true spread was inside the possible set every time and HP was exact, but the possible Def/SpD sets keep about 95% of the range, and the best guess is typically 7-10% off in Def/Sp. Def and about 25% off in Speed. Treat the sheet as "HP exact, bulk roughly".
+
+## 5. Data and safety basics
+- `scout.db` (about 2.8 GB) is the cache of forum pages, posts and replay logs. Back it up before long jobs (`backups/`, the bot does it automatically before long jobs). Never edit it by hand.
+- Analysis tools in `tools/` are read-only and take a **copy** of the database: for example `tools/cache_gap_report.py backups/scout.db.<date>` and `tools/ev_skip_report.py PLAYER FORMAT`.
+- Running the tests: `.venv/bin/python -m unittest discover -p "test_*.py"` from the Scouter folder. **(branch test-speed)** After that change the tests never open the real `scout.db`; before it, run them from a copy of the project without the database.
+- Reports go to `output/` (git-ignored). `bot.env`, `scout.db`, `backups/` and `.venv/` are git-ignored too.
+- The repo rules: never push; commits only on feature branches, with files staged by name.
+
+## 6. Troubleshooting
+| you see | what it means / what to do |
+|---|---|
+| `Warp does not look connected` | connect Warp, then run again |
+| `rate_limited` / `pow_gate` | Smogon blocked the crawler; wait, then run the same command again |
+| result marked INCOMPLETE | the numbers are a lower bound; run the same command again to continue |
+| "You already have a scout running or queued." | role members: one job at a time |
+| "You can scout again in N min." | the 10 minute cooldown after a finished job |
+| EV sheet says "insufficient data" | no usable hit for that Pokemon (all hits were KOs, multi-hit or unmodelled); the paste shows a standard spread marked (guess) |
