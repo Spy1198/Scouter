@@ -22,7 +22,7 @@ class TestRealSimBattles(unittest.TestCase):
         cls.summary = cls.result["summary"]
 
     def test_fixture_is_real_and_covers_all_gens(self):
-        self.assertEqual({p["gen"] for p in self.fixture["players"]}, {6, 7, 8})
+        self.assertEqual({p["gen"] for p in self.fixture["players"]}, {6, 7, 8, 9})
         self.assertGreaterEqual(sum(len(p["battles"]) for p in self.fixture["players"]), 60)
         self.assertTrue(all("|-damage|" in b["log"] for p in self.fixture["players"] for b in p["battles"]))
 
@@ -49,17 +49,16 @@ class TestRealSimBattles(unittest.TestCase):
     def test_unmodelled_hits_are_skipped_not_guessed(self):
         self.assertLess(self.summary["hits_used"], self.summary["hits_total"])
 
-    def test_percent_only_version_of_the_same_logs_yields_no_hits(self):
-        import re
-        import ev_log
-        log = self.fixture["players"][0]["battles"][0]["log"]
-        to_pct = lambda m: f"{max(1, round(int(m.group(1)) * 100 / int(m.group(2))))}/100"
-        pct = "\n".join(re.sub(r"\b(\d+)/(\d+)\b", to_pct, l) if l.startswith(("|switch|", "|-damage|", "|-heal|")) else l
-                        for l in log.split("\n"))
-        self.assertTrue(ev_log.parse_game(log).observations)
-        g = ev_log.parse_game(pct)
-        self.assertFalse(g.exact_hp)
-        self.assertEqual(g.observations, [])
+    def test_percent_only_version_of_the_same_battles_is_loose_but_still_contains_the_truth(self):
+        loose = ev_truth.evaluate(self.fixture, percent_only=True)
+        rows = [r for r in loose["rows"] if r["status"] == "ok"]
+        self.assertGreaterEqual(len(rows), 60)
+        self.assertEqual([(r["species"], r["gen"]) for r in rows if not r["inside_all"]], [])
+        self.assertTrue(all(r["hp_candidates"] is None for r in rows))       # no HP information in percentages
+        self.assertGreaterEqual(loose["summary"]["median_def_fraction"], self.summary["median_def_fraction"])
+
+    def test_gen9_is_covered(self):
+        self.assertIn(9, {p["gen"] for p in self.fixture["players"]})
 
 
 if __name__ == "__main__":

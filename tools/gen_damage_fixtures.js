@@ -19,10 +19,10 @@ const ITEMS = [null, null, null, 'Leftovers', 'Choice Band', 'Choice Specs', 'Li
   'Sea Incense', 'Sitrus Berry', 'Air Balloon', 'Iron Ball', 'Utility Umbrella', 'Soul Dew', 'Soul Dew'];
 const ABIL = [null, null, 'Pressure', 'Inner Focus', 'Huge Power', 'Pure Power', 'Guts', 'Technician', 'Adaptability',
   'Thick Fat', 'Fur Coat', 'Marvel Scale', 'Multiscale', 'Solid Rock', 'Filter', 'Tinted Lens', 'Levitate', 'Cloud Nine', 'Unaware', 'Fairy Aura', 'Dark Aura'];
-const WEATHER = [null, null, null, 'sunnyday', 'raindance', 'sandstorm', 'hail'];
+const WEATHER = [null, null, null, 'sunnyday', 'raindance', 'sandstorm', 'hail', 'snowscape'];
 const TERRAIN = [null, null, null, 'electricterrain', 'grassyterrain', 'mistyterrain', 'psychicterrain'];
 const PYT = {electricterrain: 'electric', grassyterrain: 'grassy', mistyterrain: 'misty', psychicterrain: 'psychic'};
-const PYW = {sunnyday: 'sun', raindance: 'rain', sandstorm: 'sand', hail: 'hail'};
+const PYW = {sunnyday: 'sun', raindance: 'rain', sandstorm: 'sand', hail: 'hail', snowscape: 'snow'};
 
 function evSpread() {
   const e = {}; let left = 508;
@@ -38,7 +38,7 @@ function simpleMove(m) {
     && !m.overrideOffensivePokemon && !m.overrideOffensiveStat && !m.overrideDefensiveStat && !m.ignoreDefensive;
 }
 const cases = [];
-for (const gen of [6, 7, 8]) {
+for (const gen of [6, 7, 8, 9]) {
   const d = Dex.mod('gen' + gen);
   const species = d.species.all().filter(s => s.num > 0 && !s.isNonstandard && s.baseStats.hp > 1 && !s.battleOnly && !s.requiredItem && !s.requiredItems && !s.requiredMove && !s.requiredAbility && !/^(Arceus|Silvally)/.test(s.name));
   const moves = d.moves.all().filter(simpleMove);
@@ -51,7 +51,8 @@ for (const gen of [6, 7, 8]) {
       evs: evSpread(), ivs: rnd() < 0.15 ? {def: 0, spd: 0} : {}, level: A.level};
     const mv = pick(moves);
     const crit0 = rnd() < 0.2;
-    const w = pick(WEATHER);
+    let w = pick(WEATHER);
+    if ((w === 'snowscape' && gen < 9) || (w === 'hail' && gen >= 9)) w = null;
     const crit = crit0 || !!d.moves.get(mv.id).willCrit;
     let ter = pick(TERRAIN); if (ter === 'psychicterrain' && gen < 7) ter = null;
     const gravity = rnd() < 0.05;

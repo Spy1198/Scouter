@@ -113,11 +113,11 @@ class TestEdges(unittest.TestCase):
         self.assertEqual(E.infer_bulk([]).clusters, [])
         res = E.infer_bulk([obs(att="Garchomp", move="Seismic Toss", dmg=100),
                             obs(att="Garchomp", move="Swords Dance", dmg=100),
-                            obs(att="Garchomp", move="Earthquake", dmg=100, exact=False)])
+                            obs(att="Pikachu", move="Thunderbolt", dmg=100)])
         self.assertEqual(res.clusters, [])
         self.assertEqual(res.used, 0)
         self.assertEqual(sum(res.skipped.values()), 3)
-        self.assertTrue(any("percent-only" in k for k in res.skipped))
+        self.assertIsNone(res.loose)
 
     def test_unmodelled_possibilities_are_skipped_not_guessed(self):
         r = E.infer_bulk([obs(att="Pikachu", move="Thunderbolt", dmg=100)])        # could hold a Light Ball
@@ -168,6 +168,90 @@ class TestEdges(unittest.TestCase):
             self.assertTrue(cl.contains(x["hp_ev"], x["def_ev"], x["def_mult"], x["spd_ev"], x["spd_mult"]))
             self.assertTrue(x["natures"])
             self.assertLessEqual(x["hp_ev"] + x["def_ev"] + x["spd_ev"], 510)
+
+
+class TestLoosePercentOnly(unittest.TestCase):
+    """Percent-only logs: rounded readings, unknown max HP. Loose ranges that must still contain the truth."""
+
+    def pct(self, o, hp_before_pct, hp_after_pct):
+        return dict(o, exact=False, hp_before=hp_before_pct, hp_after=hp_after_pct, maxhp=100,
+                    dmg=hp_before_pct - hp_after_pct)
+
+    def test_truth_is_inside_for_every_roll_and_the_set_is_marked_loose(self):
+        atk = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant")
+        dfn = E.Mon("Heatran", evs={"hp": 252, "def": 4, "spd": 252}, nature="Calm")
+        maxhp = dfn.stat(8, "hp")
+        for roll in range(16):
+            d = E.damage_rolls(8, atk, dfn, "Earthquake")[roll]
+            after = maxhp - d
+            before_pct, after_pct = 100, -(-100 * after // maxhp)       # Showdown rounds up
+            o = self.pct(true_hit(atk, dfn, "Earthquake", roll), before_pct, after_pct)
+            res = E.infer_bulk([o])
+            self.assertEqual(res.clusters, [], "percent-only hits never join the exact clusters")
+            self.assertIsNotNone(res.loose)
+            self.assertEqual(res.loose_used, 1)
+            self.assertIsNone(res.loose.hp_evs)                          # HP cannot be read from percentages
+            self.assertTrue(res.loose.contains(252, 4, 1.0, 252, 1.1), roll)
+
+    def test_exact_and_percent_hits_stay_apart(self):
+        atk = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant")
+        dfn = E.Mon("Heatran", evs={"hp": 252, "def": 4}, nature="Calm")
+        exact = true_hit(atk, dfn, "Earthquake", 4)
+        e9 = true_hit(atk, dfn, "Earthquake", 9)
+        loose = self.pct(e9, 100, -(-100 * (e9["maxhp"] - e9["dmg"]) // e9["maxhp"]))
+        res = E.infer_bulk([exact, loose])
+        self.assertEqual((len(res.clusters), res.used, res.loose_used), (1, 1, 1))
+
+    def test_a_loose_set_is_never_narrower_than_the_exact_one(self):
+        atk = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant")
+        dfn = E.Mon("Heatran", evs={"hp": 252, "def": 100}, nature="Bold")
+        e = true_hit(atk, dfn, "Earthquake", 5)
+        maxhp = e["maxhp"]
+        l = self.pct(e, 100, -(-100 * (maxhp - e["dmg"]) // maxhp))
+        exact_set = E.infer_bulk([e]).clusters[0].sets["def"]
+        loose_set = E.infer_bulk([l]).loose.sets["def"]
+        self.assertTrue(exact_set <= loose_set)
+
+
+class TestLikelyRankingEdgeCases(unittest.TestCase):
+    def test_a_spread_is_found_even_when_the_best_axis_picks_clash(self):
+        # a cluster whose Def and SpD sets only allow high EVs: 252 + 252 + 252 is over the 510 limit
+        cl = E.Cluster()
+        cl.hp_evs = frozenset({252})
+        cl.sets["def"] = frozenset((ev, 1.0) for ev in range(100, 253, 4))
+        cl.sets["spd"] = frozenset((ev, 1.1) for ev in range(100, 253, 4))
+        out = E.likely_spreads(cl, top=5)
+        self.assertTrue(out)
+        for x in out:
+            self.assertLessEqual(x["hp_ev"] + x["def_ev"] + x["spd_ev"], 510)
+            self.assertTrue(cl.contains(x["hp_ev"], x["def_ev"], x["def_mult"], x["spd_ev"], x["spd_mult"]))
+
+    def test_nothing_is_invented_when_no_valid_combination_exists(self):
+        cl = E.Cluster()
+        cl.sets["def"] = frozenset({(252, 1.1)})
+        cl.sets["spd"] = frozenset({(252, 1.1)})        # both boosted: no nature does that
+        self.assertEqual(E.likely_spreads(cl), [])
+
+
+class TestClusterViability(unittest.TestCase):
+    def test_hits_that_cannot_come_from_one_legal_spread_are_split(self):
+        atk = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant")
+        # two real Heatran sets with the same max HP: bulky physical and bulky special
+        phys = E.Mon("Heatran", evs={"hp": 252, "def": 252, "spd": 0}, nature="Bold")
+        spec = E.Mon("Heatran", evs={"hp": 252, "def": 0, "spd": 252}, nature="Calm")
+        mage = E.Mon("Latios", evs={"spa": 252}, nature="Timid", ability="Levitate")
+        hits = [true_hit(atk, phys, "Earthquake", r) for r in (1, 5, 9)]
+        hits += [true_hit(mage, spec, "Draco Meteor", r, att_ability="Levitate") for r in (2, 6)]
+        res = E.infer_bulk(hits)
+        for cl in res.clusters:
+            self.assertTrue(E._viable(cl.hp_evs, cl.sets["def"], cl.sets["spd"]))
+
+    def test_viable_rules(self):
+        self.assertTrue(E._viable(None, None, None))
+        both_boosted = frozenset({(0, 1.1)})
+        self.assertFalse(E._viable(None, both_boosted, both_boosted))                  # no nature boosts Def and SpD
+        self.assertFalse(E._viable(frozenset({252}), frozenset({(252, 1.0)}), frozenset({(252, 1.0)})))   # 756 EVs
+        self.assertTrue(E._viable(frozenset({252}), frozenset({(100, 1.1)}), frozenset({(100, 1.0)})))
 
 
 class TestRandomScenarios(unittest.TestCase):

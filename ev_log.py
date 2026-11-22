@@ -10,7 +10,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 STAT_KEYS = ("atk", "def", "spa", "spd", "spe")
-WEATHER_MAP = {"RainDance": "rain", "SunnyDay": "sun", "Sandstorm": "sand", "Hail": "hail"}
+WEATHER_MAP = {"RainDance": "rain", "SunnyDay": "sun", "Sandstorm": "sand", "Hail": "hail", "Snow": "snow", "Snowscape": "snow"}
 TERRAIN_MAP = {"Electric Terrain": "electric", "Grassy Terrain": "grassy", "Misty Terrain": "misty",
                "Psychic Terrain": "psychic"}
 _SLOT = re.compile(r"^(p[12])[a-z]?: (.*)$")
@@ -74,6 +74,7 @@ class _Mon:
         self.boosts_known = True
         self.types: Optional[List[str]] = None     # None = species default
         self.roost = False
+        self.glaive = False              # used Glaive Rush: takes double damage until it moves again
         self.forced_grounded = False     # Ingrain / Smack Down
         self.lifted = False              # Magnet Rise / Telekinesis
         self.last_move: Optional[str] = None
@@ -115,8 +116,13 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     ctx: Optional[dict] = None
     illusion_seen = False
 
+    by_nick: Dict[Tuple[str, str], _Mon] = {}    # (side, nickname) -> the Pokemon last switched in under that name
+
     def get_mon(side: str, nick: str) -> Optional[_Mon]:
-        return mons.get((side, nick))
+        cur = active.get(side)
+        if cur is not None and cur.nick == nick:     # the active one wins: two team members may share a nickname
+            return cur
+        return by_nick.get((side, nick))
 
     def holder(slot_text: str, tags: Dict[str, str]) -> Optional[_Mon]:
         src = tags.get("of") or slot_text
@@ -128,7 +134,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
                 "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
                 "forced_grounded": m.forced_grounded, "lifted": m.lifted,
-                "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed}
+                "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}
 
     def close_ctx():
         nonlocal ctx
@@ -148,9 +154,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         if att is None or dfn is None or att is dfn:
             return
         reasons = []
-        if not g.exact_hp:
-            reasons.append("percent-only log (Stage D)")
-        if g.gen not in (6, 7, 8):
+        if g.gen not in (6, 7, 8, 9):
             reasons.append(f"gen{g.gen} not supported yet")
         if c["substitute"]:
             reasons.append("substitute")
@@ -168,6 +172,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             reasons.append("HP before hit unknown")
         if not att.boosts_known or not dfn.boosts_known:
             reasons.append("boosts unknown (swap/copy/baton pass)")
+        if c["glaive"]:
+            reasons.append("target is under Glaive Rush's drawback (double damage)")
         if att.transformed or dfn.transformed:
             reasons.append("transform")
         if att.dynamaxed or dfn.dynamaxed:
@@ -258,13 +264,15 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 continue
             side, nick = s
             details = parts[3]
-            m = mons.get((side, nick))
             sp = _species(details)
+            key = (side, nick, base_species(sp))       # same nickname + different species = different Pokemon
+            m = mons.get(key)
             if m is None:
                 m = _Mon(side, nick, sp, _level(details))
-                mons[(side, nick)] = m
+                mons[key] = m
             else:
                 m.species = sp
+            by_nick[(side, nick)] = m
             old = active.get(side)
             if old is not None and old is not m:
                 old.reset_volatile() if False else None
@@ -314,6 +322,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                                 "first_side": a1["side"], "second_side": a2["side"],
                                 "moves": {a1["side"]: a1["move"], a2["side"]: a2["move"]}, "snap": turn_snap})
             if att is not None:
+                att.glaive = False
+                if move == "Glaive Rush":
+                    att.glaive = True
                 if att.last_move == move:
                     att.repeat += 1
                 else:
@@ -324,7 +335,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             ctx = {"att": att, "dfn": dfn, "move": move, "plain": [], "crit": False, "hitcount": False,
                    "substitute": False, "endure": False, "weaken_berry": False, "disguise": False,
                    "life_orb_recoil": False, "hp_before": dfn.hp, "att_view": view(att), "dfn_view": view(dfn),
-                   "knocked": None, "sticky": False, "att_hp0": att.hp, "att_maxhp0": att.maxhp,
+                   "glaive": dfn.glaive, "knocked": None, "sticky": False, "att_hp0": att.hp, "att_maxhp0": att.maxhp,
                    # field state NOW: end-of-turn lines (terrain/weather/screens ending) arrive before the block closes
                    "field": {"weather": weather, "weather_unknown": weather_unknown, "terrain": terrain,
                              "gravity": "Gravity" in pseudo, "magic_room": "Magic Room" in pseudo,

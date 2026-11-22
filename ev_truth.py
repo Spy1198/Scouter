@@ -8,11 +8,28 @@ from __future__ import annotations
 
 import collections
 import json
+import re
 import statistics
 from typing import Dict, List
 
 import ev_infer as E
 import ev_log
+
+
+_HP_TOKEN = re.compile(r"\b(\d+)/(\d+)\b")
+
+
+def to_percent_log(log: str) -> str:
+    """The same battle as a spectator replay with HP Percentage Mod shows it: round up, 99% until fully healed.
+    (Showdown: Math.ceil(100 * hp / maxhp), and 99 when hp < maxhp.)"""
+    def conv(m):
+        hp, mx = int(m.group(1)), int(m.group(2))
+        pct = -(-100 * hp // mx)
+        if pct == 100 and hp < mx:
+            pct = 99
+        return f"{pct}/100"
+    return "\n".join(_HP_TOKEN.sub(conv, l) if l.startswith(("|switch|", "|drag|", "|-damage|", "|-heal|", "|-sethp|")) else l
+                     for l in log.split("\n"))
 
 
 def _q(ev: int) -> int:
@@ -23,8 +40,9 @@ def _med(values):
     return round(statistics.median(values), 3) if values else None
 
 
-def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
-    """Run the inference for every player/species in the fixture and compare with the truth."""
+def evaluate(fixture: dict, *, top_n: int = 5, percent_only: bool = False) -> dict:
+    """Run the inference for every player/species in the fixture and compare with the truth.
+    percent_only=True feeds the same battles as percent-only logs (the loose path)."""
     rows: List[dict] = []
     skips: collections.Counter = collections.Counter()
     parse_skips: collections.Counter = collections.Counter()
@@ -37,7 +55,7 @@ def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
         by_species: Dict[str, List[dict]] = collections.defaultdict(list)
         speed_by_species: Dict[str, List[tuple]] = collections.defaultdict(list)
         for bi, battle in enumerate(player["battles"]):
-            g = ev_log.parse_game(battle["log"], game_id=str(bi))
+            g = ev_log.parse_game(to_percent_log(battle["log"]) if percent_only else battle["log"], game_id=str(bi))
             parse_skips.update(g.skips)
             for obs in g.observations:
                 if obs["def_side"] == "p1":
@@ -65,6 +83,9 @@ def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
             if m is None:
                 continue
             res = E.infer_bulk(observations)
+            if percent_only:                     # judge the loose set exactly like an exact cluster
+                res.clusters = [res.loose] if res.loose is not None else []
+                res.used = res.loose_used
             hits_total += len(observations)
             hits_used += res.used
             for k, v in res.skipped.items():
@@ -93,7 +114,7 @@ def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
                 spd_err = abs(stat_of(top["spd_ev"], top["spd_mult"], 4) - tv) / tv
             rows.append({
                 "def_stat_error": def_err, "spd_stat_error": spd_err,
-                "hp_candidates": None if cl.hp_evs is None else len(cl.hp_evs),
+                "hp_candidates": None if cl.hp_evs is None else len(cl.hp_evs), "loose_conflict": res.loose_conflict,
                 "species": species, "gen": gen, "status": "ok", "hits": len(observations), "used": res.used,
                 "clusters": len(res.clusters), "inside_all": all(inside), "inside_any": any(inside),
                 "def_frac": None if cl.sets["def"] is None else len(cl.sets["def"]) / 192,
@@ -132,7 +153,7 @@ def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
 
 if __name__ == "__main__":      # python ev_truth.py fixtures/ev_truth_battles.json
     import sys
-    result = evaluate(json.load(open(sys.argv[1])))
+    result = evaluate(json.load(open(sys.argv[1])), percent_only="--percent" in sys.argv)
     for k, v in result["summary"].items():
         print(f"{k}: {v}")
     bad = [r for r in result["rows"] if r["status"] == "ok" and not r["inside_all"]]

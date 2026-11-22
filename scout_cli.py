@@ -350,6 +350,8 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     p.add_argument("--subforums", default="all", help="'all' (default) or comma-separated subforum IDs/names")
     p.add_argument("--no-format-filter", action="store_true", help="do not filter thread titles by format")
     p.add_argument("--cache-only", action="store_true", help="no forum requests and no replay fetches")
+    p.add_argument("--ev-infer", action="store_true",
+                   help="also write a copy of the report with the EV Inference + Paste sheets and a paste .txt (reads cached logs only)")
     p.add_argument("--max-runs", type=int, default=DEFAULT_MAX_RUNS)
     args = p.parse_args(argv)
     if args.max_runs < 1:
@@ -378,6 +380,22 @@ async def _run(args: argparse.Namespace, settings: CliSettings, console: Console
         run_kwargs=run_kwargs, block_retries=0,  # blocks are handled (3 in a row) by CliRunner
     )
     return outcome, runner
+
+
+def _ev_infer_step(console: "Console", outcome: JobOutcome, base_dir: str) -> None:
+    """--ev-infer: INFERENCE sheets from cached logs (read-only). Never fails the scout: problems are only reported."""
+    results = outcome.result.results
+    if not isinstance(results, dict) or not results.get("confirmed"):
+        console.say("EV Inference: no games to read, skipped.")
+        return
+    try:
+        import ev_cli
+        paths = ev_cli.run_ev_infer(results, os.path.join(base_dir, "scout.db"), os.path.join(base_dir, "output"))
+    except Exception as e:                      # inference is an extra: a failure must not hide the scout result
+        console.say(f"EV Inference failed ({type(e).__name__}); the normal report above is unaffected.")
+        return
+    console.say(f"EV Inference (INFERRED, not exact): {paths['workbook']}")
+    console.say(f"Showdown pastes: {paths['paste']}")
 
 
 def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any]] = None,
@@ -430,6 +448,8 @@ def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any
         console.say(f"Interrupted. Any running scout.py was stopped. {RESUME_TEXT}")
         return EXIT_INTERRUPTED
     complete = print_final(console, outcome, runner, settings, time.monotonic() - started)
+    if args.ev_infer:
+        _ev_infer_step(console, outcome, base_dir)
     return EXIT_OK if complete else EXIT_INCOMPLETE
 
 

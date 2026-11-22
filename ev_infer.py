@@ -17,7 +17,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ev_data.json")
-SUPPORTED_GENS = (6, 7, 8)          # gen 9 is added in a later stage
+SUPPORTED_GENS = (6, 7, 8, 9)
 STATS = ("hp", "atk", "def", "spa", "spd", "spe")
 
 
@@ -304,6 +304,7 @@ class _Prep:
     a_mod: int                         # chained 4096-based modifier on the boosted attack
     d_mod: int
     sand_spd: bool
+    snow_def: bool
     bp: int
     weather_mod: Optional[int]         # 4096-based, applied to the base damage
     crit: bool
@@ -316,7 +317,7 @@ class _Prep:
 def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all_orders: bool) -> _Prep:
     if gen not in SUPPORTED_GENS:
         raise Unsupported(f"gen{gen} not supported yet")
-    if f.weather not in (None, "sun", "rain", "sand", "hail"):
+    if f.weather not in (None, "sun", "rain", "sand", "hail", "snow"):
         raise Unsupported(f"weather {f.weather}")
     if f.terrain not in (None, "electric", "grassy", "misty", "psychic") or (f.terrain == "psychic" and gen < 7):
         raise Unsupported(f"terrain {f.terrain} in gen{gen}")
@@ -381,6 +382,7 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     if dfn.ability == "Marvel Scale" and dfn.status and physical:
         d_mods.append(_frac(1.5))
     sand_spd = weather == "sand" and "Rock" in def_types and not physical   # rounded on its own, before the chain
+    snow_def = weather == "snow" and "Ice" in def_types and physical        # gen 9: Ice types get the same in snow
     if dfn.item == "Eviolite" and dfn.species in _nfe(gen):
         d_mods.append(_frac(1.5))
     if dfn.item == "Assault Vest" and not physical:
@@ -418,6 +420,8 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     abilities_here = (atk.ability, dfn.ability)
     for aura, aura_type in (("Fairy Aura", "Fairy"), ("Dark Aura", "Dark")):
         if mtype == aura_type and aura in abilities_here:
+            if atk.ability == "Technician":
+                raise Unsupported("Technician together with an aura: the sim's order is not reproduced")
             bp_mods.append(3072 if "Aura Break" in abilities_here else 5448)
     if move == "Knock Off" and f.knock_boost:
         bp_mods.append(6144)
@@ -427,7 +431,7 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
 
     weather_mod = None
     if weather == "sun" and not (dfn.item == "Utility Umbrella"):
-        weather_mod = _frac(1.5) if mtype == "Fire" else _frac(0.5) if mtype == "Water" else None
+        weather_mod = _frac(1.5) if (mtype == "Fire" or move == "Hydro Steam") else _frac(0.5) if mtype == "Water" else None
     elif weather == "rain" and not (dfn.item == "Utility Umbrella"):
         weather_mod = _frac(1.5) if mtype == "Water" else _frac(0.5) if mtype == "Fire" else None
 
@@ -455,7 +459,7 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
 
     return _Prep(
         level=atk.level, a_stat=a_stat, d_stat=d_stat, steps=steps, a_boost=a_boost, d_boost=d_boost,
-        a_mod=_chain(a_mods), d_mod=_chain(d_mods), sand_spd=sand_spd, bp=bp, weather_mod=weather_mod, crit=crit,
+        a_mod=_chain(a_mods), d_mod=_chain(d_mods), sand_spd=sand_spd, snow_def=snow_def, bp=bp, weather_mod=weather_mod, crit=crit,
         has_stab=mtype in atk_types, stab_mod=_frac(2 if atk.ability == "Adaptability" else 1.5),
         burn=bool(atk.status == "brn" and physical and atk.ability != "Guts"),
         fin_orders=orders)
@@ -467,7 +471,7 @@ def _roll_values(p: _Prep, a_raw: int, d_raw: int, roll: int) -> frozenset:
         return frozenset({0})
     attack = _modify(apply_boost(a_raw, p.a_boost), p.a_mod)
     defense = apply_boost(d_raw, p.d_boost)
-    if p.sand_spd:
+    if p.sand_spd or p.snow_def:
         defense = _modify(defense, _frac(1.5))
     defense = _modify(defense, p.d_mod)
     base = (((2 * p.level // 5 + 2) * p.bp * attack) // defense) // 50 + 2
@@ -679,6 +683,7 @@ class HitConstraint:
     variants: int
     obs: dict
     loglike: Dict[Tuple[int, float], float] = field(default_factory=dict)   # ranking weight per candidate
+    loose: bool = False                # from a percent-only log: wide ranges, HP unknown
 
 
 def _field_of(obs: dict) -> Field_:
@@ -717,14 +722,23 @@ def analyse_hit(obs: dict) -> HitConstraint:
     gen = obs["gen"]
     if gen not in SUPPORTED_GENS:
         raise Unsupported(f"gen{gen} not supported yet")
-    if not obs.get("exact", True):
-        raise Unsupported("percent-only log")
+    exact = obs.get("exact", True)
     move = move_info(gen, obs["move"])
     physical = move["cat"] == "P"
     stat = "def" if physical else "spd"
     a_stat = "atk" if physical else "spa"
     att, dfn = obs["att"], obs["dfn"]
-    dmg = obs["dmg"]
+    if exact:
+        d_lo_hp = d_hi_hp = obs["dmg"]
+    else:
+        # percent-only log: each reading is rounded to a whole percent, and the max HP is unknown (any HP EVs), so the
+        # damage in HP points is only known as a band; this makes the result "loose"
+        hp_base0 = species_info(gen, dfn["species"])[0][0]
+        lvl = dfn.get("level", 100)
+        delta = obs["hp_before"] - obs["hp_after"]
+        h_min, h_max = calc_hp(hp_base0, 0, SPREAD_IVS, lvl), calc_hp(hp_base0, 252, SPREAD_IVS, lvl)
+        d_lo_hp = max(1, math.ceil((delta - 1) * h_min / 100 - 1e-9))
+        d_hi_hp = max(d_lo_hp, math.floor((delta + 1) * h_max / 100 + 1e-9))
     if obs["move"] == "Knock Off":
         # the log tells us whether Knock Off found an item: if it removed one, that item is what the target held
         if obs.get("sticky_hold"):
@@ -737,7 +751,7 @@ def analyse_hit(obs: dict) -> HitConstraint:
         obs = dict(obs, dfn=dfn)
     a_opts, d_opts = _variants(gen, obs, move, physical)
     field_ = _field_of(obs)
-    full_hp = obs["hp_before"] == obs["maxhp"]
+    full_options = [obs["hp_before"] == obs["maxhp"]] if exact else ([True, False] if obs["hp_before"] >= 99 else [False])
     a_level = att.get("level", 100)
 
     a_lo, a_hi = _raw_range(gen, att["species"], a_stat, a_level)
@@ -752,19 +766,20 @@ def analyse_hit(obs: dict) -> HitConstraint:
     for a_item, a_abil, wa_v in a_opts:
         atk = _mon_of(att, gen, a_item, a_abil)
         for d_item, d_abil, wd_v in d_opts:
+          for full_hp in full_options:
             dmon = _mon_of(dfn, gen, d_item, d_abil, full_hp)
             prep = _prepare(gen, atk, dmon, obs["move"], field_, bool(obs["crit"]), all_orders=True)
             if prep.steps is None:
                 raise Unsupported("damage dealt to a target the calculator thinks is immune")
-            wv = wa_v * wd_v
+            wv = wa_v * wd_v / len(full_options)
             for roll in range(16):
                 # lowest damage this roll can give at the weakest attacker, highest at the strongest; both fall as D rises
-                lo_i = _first_index(n, lambda i: min(_roll_values(prep, a_lo, uniq[i], roll)) <= dmg)
-                hi_i = _first_index(n, lambda i: max(_roll_values(prep, a_hi, uniq[i], roll)) < dmg) - 1
+                lo_i = _first_index(n, lambda i: min(_roll_values(prep, a_lo, uniq[i], roll)) <= d_hi_hp)
+                hi_i = _first_index(n, lambda i: max(_roll_values(prep, a_hi, uniq[i], roll)) < d_lo_hp) - 1
                 ok_possible.update(uniq[lo_i:hi_i + 1])
                 for a_raw, wp in points:
-                    pl = _first_index(n, lambda i: min(_roll_values(prep, a_raw, uniq[i], roll)) <= dmg)
-                    ph = _first_index(n, lambda i: max(_roll_values(prep, a_raw, uniq[i], roll)) < dmg) - 1
+                    pl = _first_index(n, lambda i: min(_roll_values(prep, a_raw, uniq[i], roll)) <= d_hi_hp)
+                    ph = _first_index(n, lambda i: max(_roll_values(prep, a_raw, uniq[i], roll)) < d_lo_hp) - 1
                     for i in range(pl, ph + 1):
                         like[i] += wv * wp / 16.0
     like_by_raw = {uniq[i]: like[i] for i in range(n)}
@@ -772,8 +787,22 @@ def analyse_hit(obs: dict) -> HitConstraint:
     loglike = {(ev, m): math.log(max(like_by_raw[raw], LIKELIHOOD_FLOOR)) for raw, ev, m in grid if raw in ok_possible}
 
     hp_base = species_info(gen, dfn["species"])[0][0]
-    hp_evs = frozenset(ev for ev in EV_VALUES if calc_hp(hp_base, ev, SPREAD_IVS, dfn.get("level", 100)) == obs["maxhp"])
-    return HitConstraint(stat, feasible, hp_evs, len(a_opts) * len(d_opts), obs, loglike)
+    hp_evs = frozenset(ev for ev in EV_VALUES if calc_hp(hp_base, ev, SPREAD_IVS, dfn.get("level", 100)) == obs["maxhp"]) if exact else None
+    return HitConstraint(stat, feasible, hp_evs, len(a_opts) * len(d_opts), obs, loglike, loose=not exact)
+
+
+def _viable(hp_evs: Optional[frozenset], def_set: Optional[frozenset], spd_set: Optional[frozenset]) -> bool:
+    """Can some real spread exist? (Def/SpD multipliers must come from one nature; HP + Def + SpD EVs <= 510.)"""
+    hp_min = min(hp_evs) if hp_evs else 0
+    for d_m in NATURE_MULTS:
+        for s_m in NATURE_MULTS:
+            if not natures_for(d_m, s_m):
+                continue
+            d_ev = [ev for ev, m in def_set if m == d_m] if def_set is not None else [0]
+            s_ev = [ev for ev, m in spd_set if m == s_m] if spd_set is not None else [0]
+            if d_ev and s_ev and hp_min + min(d_ev) + min(s_ev) <= 510:
+                return True
+    return False
 
 
 @dataclass
@@ -790,7 +819,13 @@ class Cluster:
             return False
         if self.hp_evs is not None and c.hp_evs is not None and not (self.hp_evs & c.hp_evs):
             return False
-        return bool(c.feasible)
+        if not c.feasible:
+            return False
+        # one real spread must still exist: HP + Def + SpD within 510 EVs and a nature that fits both multipliers
+        sets = dict(self.sets)
+        sets[c.stat] = c.feasible if cur is None else cur & c.feasible
+        hp = self.hp_evs if c.hp_evs is None else (c.hp_evs if self.hp_evs is None else self.hp_evs & c.hp_evs)
+        return _viable(hp, sets["def"], sets["spd"])
 
     def add(self, c: HitConstraint) -> None:
         cur = self.sets[c.stat]
@@ -822,6 +857,9 @@ class BulkResult:
     clusters: List[Cluster]
     used: int
     skipped: Dict[str, int]
+    loose: Optional[Cluster] = None     # percent-only hits for this species, kept apart from the exact ones
+    loose_used: int = 0
+    loose_conflict: bool = False
 
 
 def infer_bulk(observations: List[dict]) -> BulkResult:
@@ -829,6 +867,9 @@ def infer_bulk(observations: List[dict]) -> BulkResult:
     clusters: List[Cluster] = []
     skipped: Dict[str, int] = {}
     used = 0
+    loose: Optional[Cluster] = None
+    loose_used = 0
+    loose_conflict = False
     for obs in observations:
         try:
             c = analyse_hit(obs)
@@ -839,6 +880,15 @@ def infer_bulk(observations: List[dict]) -> BulkResult:
         if not c.feasible:
             skipped["no spread explains this hit (assumption broken)"] = skipped.get("no spread explains this hit (assumption broken)", 0) + 1
             continue
+        if c.loose:
+            if loose is None:
+                loose = Cluster()
+            if loose.sets[c.stat] is not None and not (loose.sets[c.stat] & c.feasible):
+                loose_conflict = True          # percent-only hits disagree: several sets, or a wrong assumption
+                continue
+            loose.add(c)
+            loose_used += 1
+            continue
         for cl in clusters:
             if cl.fits(c):
                 cl.add(c)
@@ -848,7 +898,7 @@ def infer_bulk(observations: List[dict]) -> BulkResult:
             cl.add(c)
             clusters.append(cl)
         used += 1
-    return BulkResult(clusters, used, skipped)
+    return BulkResult(clusters, used, skipped, loose, loose_used, loose_conflict)
 
 
 # ----------------------------------------------------------------------------- "likely" ranking
@@ -877,27 +927,32 @@ def likely_spreads(cluster: Cluster, top: int = 5) -> List[dict]:
         sorted(EV_VALUES, key=lambda e: (_ev_cost(e), e))
     hp_opts = hp_opts[:3]
 
-    def axis(stat: str) -> List[Tuple[int, float]]:
+    def axis(stat: str, mult: float) -> List[Tuple[int, float]]:
         s_ = cluster.sets[stat]
-        cand = list(s_) if s_ is not None else [(ev, m) for ev in EV_VALUES for m in NATURE_MULTS]
+        cand = [c for c in (s_ if s_ is not None else [(ev, m) for ev in EV_VALUES for m in NATURE_MULTS]) if c[1] == mult]
         ll = cluster.loglike[stat]
         cand.sort(key=lambda c: (-(ll.get(c, 0.0)) + PRIOR_WEIGHT * (_ev_cost(c[0]) + _mult_cost(c[1])), c))
-        return cand[:14]
+        return cand[:24]
 
     out = []
-    for hp in hp_opts:
-        for d_ev, d_m in axis("def"):
-            for s_ev, s_m in axis("spd"):
-                if hp + d_ev + s_ev > 510 or not natures_for(d_m, s_m):
-                    continue
-                ll_d = cluster.loglike["def"].get((d_ev, d_m), 0.0)
-                ll_s = cluster.loglike["spd"].get((s_ev, s_m), 0.0)
-                cost = _ev_cost(hp) + _ev_cost(d_ev) + _ev_cost(s_ev) + _mult_cost(d_m) + _mult_cost(s_m)
-                score = ll_d + ll_s - PRIOR_WEIGHT * cost
-                out.append(((-score, hp, d_ev, s_ev), {
-                    "hp_ev": hp, "def_ev": d_ev, "spd_ev": s_ev, "def_mult": d_m, "spd_mult": s_m,
-                    "natures": natures_for(d_m, s_m), "score": round(score, 3),
-                    "hits_def": cluster.hits_on("def"), "hits_spd": cluster.hits_on("spd")}))
+    for d_m in NATURE_MULTS:
+        for s_m in NATURE_MULTS:
+            if not natures_for(d_m, s_m):              # no nature raises (or lowers) both Def and SpD
+                continue
+            d_list, s_list = axis("def", d_m), axis("spd", s_m)
+            for hp in hp_opts:
+                for d_ev, _ in d_list:
+                    for s_ev, _ in s_list:
+                        if hp + d_ev + s_ev > 510:
+                            continue
+                        ll_d = cluster.loglike["def"].get((d_ev, d_m), 0.0)
+                        ll_s = cluster.loglike["spd"].get((s_ev, s_m), 0.0)
+                        cost = _ev_cost(hp) + _ev_cost(d_ev) + _ev_cost(s_ev) + _mult_cost(d_m) + _mult_cost(s_m)
+                        score = ll_d + ll_s - PRIOR_WEIGHT * cost
+                        out.append(((-score, hp, d_ev, s_ev, d_m, s_m), {
+                            "hp_ev": hp, "def_ev": d_ev, "spd_ev": s_ev, "def_mult": d_m, "spd_mult": s_m,
+                            "natures": natures_for(d_m, s_m), "score": round(score, 3),
+                            "hits_def": cluster.hits_on("def"), "hits_spd": cluster.hits_on("spd")}))
     out.sort(key=lambda x: x[0])
     return [o[1] for o in out[:top]]
 
@@ -925,6 +980,8 @@ def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, m
     rough prior weight (weights add up to 1; used only for the likelihood ranking)."""
     if not view.get("boosts_known", True) or view.get("dynamaxed"):
         raise Unsupported("speed boosts unknown or Dynamax")
+    if view.get("transformed"):
+        raise Unsupported("a transformed Pokemon (its Speed is the copied one)")
     abilities = [view["ability"]] if view.get("ability") else species_abilities(gen, view["species"])
     if not abilities:
         raise Unsupported(f"no ability data for {view['species']}")
@@ -946,7 +1003,8 @@ def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, m
             ab_opts.append([_frac(1.5)])
             continue
         mods = list(par_mod)
-        if ab in _SPEED_WEATHER_ABILITY and snap.get("weather") == _SPEED_WEATHER_ABILITY[ab]:
+        if ab in _SPEED_WEATHER_ABILITY and (snap.get("weather") == _SPEED_WEATHER_ABILITY[ab]
+                                              or (ab == "Slush Rush" and snap.get("weather") == "snow")):
             ab_opts += [mods + [_frac(2)], mods]            # Cloud Nine nearby could cancel it: allow both
         elif ab == "Surge Surfer" and snap.get("terrain") == "electric":
             ab_opts += [mods + [_frac(2)], mods]

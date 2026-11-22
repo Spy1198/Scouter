@@ -109,6 +109,12 @@ class TestOrderBounds(unittest.TestCase):
         with self.assertRaises(E.Unsupported):
             E.analyse_order(event("p1", view("Garchomp"), view("Shuckle"), m1="Grassy Glide"), "p1")
 
+    def test_a_transformed_opponent_is_refused(self):
+        copied = view("Ditto", **LEFT)
+        copied["transformed"] = True
+        with self.assertRaises(E.Unsupported):
+            E.analyse_order(event("p1", view("Garchomp", **LEFT), copied), "p1")
+
     def test_unknown_speed_boosts_are_refused(self):
         bad = view("Garchomp")
         bad["boosts_known"] = False

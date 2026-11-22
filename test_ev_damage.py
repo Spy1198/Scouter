@@ -33,7 +33,7 @@ class TestAgainstShowdownSim(unittest.TestCase):
 
     def test_fixture_covers_all_three_gens(self):
         gens = {c["gen"] for c in self.cases}
-        self.assertEqual(gens, {6, 7, 8})
+        self.assertEqual(gens, {6, 7, 8, 9})
         self.assertGreaterEqual(len(self.cases), 300)
 
     def test_every_sim_roll_is_produced(self):
@@ -130,7 +130,7 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
         self.dfn = E.Mon("Heatran")
 
     def test_unknown_gen_and_gen9(self):
-        for gen in (5, 9):
+        for gen in (5, 4):
             with self.assertRaises(E.Unsupported):
                 E.damage_rolls(gen, self.atk, self.dfn, "Earthquake")
 
@@ -259,6 +259,19 @@ class TestUnawareKnockOffAndFriends(unittest.TestCase):
         self.assertGreater(boosted, plain)
         self.assertLess(reversed_, plain)
         self.assertTrue(base > 0)
+
+    def test_gen9_snow_boosts_ice_type_defence_and_hydro_steam_likes_sun(self):
+        atk = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant")
+        ice = E.Mon("Glaceon")
+        plain = E.damage_rolls(9, atk, ice, "Earthquake")[0]
+        snowy = E.damage_rolls(9, atk, ice, "Earthquake", E.Field_(weather="snow"))[0]
+        self.assertAlmostEqual(snowy / plain, 1 / 1.5, delta=0.03)
+        with self.assertRaises(E.Unsupported):                      # the Technician-with-aura order is not reproduced
+            E.damage_rolls(8, E.Mon("Scizor", ability="Technician"), E.Mon("Xerneas", ability="Fairy Aura"), "Fairy Wind"
+                           if False else "Dazzling Gleam", E.Field_())
+        water = E.Mon("Volcanion", evs={"spa": 252})
+        sun = E.damage_rolls(9, water, E.Mon("Heatran"), "Hydro Steam", E.Field_(weather="sun"))[0]
+        self.assertGreater(sun, E.damage_rolls(9, water, E.Mon("Heatran"), "Hydro Steam")[0])
 
     def test_revealed_harmless_items_are_accepted(self):
         E.damage_rolls(8, E.Mon("Garchomp", item="Choice Scarf"), E.Mon("Heatran"), "Earthquake")

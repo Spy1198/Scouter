@@ -56,12 +56,13 @@ class TestDroppedHits(unittest.TestCase):
         self.drop("|turn|1\n|move|p2a: Garchomp|Bullet Seed|p1a: Heatran\n|-damage|p1a: Heatran|300/386\n"
                   "|-damage|p1a: Heatran|250/386\n|-hitcount|p1a: Heatran|2\n", "multi-hit move")
 
-    def test_percent_only_log_is_flagged_not_used(self):
+    def test_percent_only_log_gives_loose_observations(self):
         head = HEADER.replace("386/386", "100/100").replace("420/420", "100/100")
         g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|52/100\n|upkeep\n", head)
         self.assertFalse(g.exact_hp)
-        self.assertEqual(g.observations, [])
-        self.assertIn("percent-only log (Stage D)", g.skips)
+        self.assertEqual(len(g.observations), 1)
+        o = g.observations[0]
+        self.assertEqual((o["exact"], o["hp_before"], o["hp_after"], o["maxhp"]), (False, 100, 52, 100))
 
     def test_substitute_sash_berry_disguise(self):
         self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-activate|p1a: Heatran|Substitute|[damage]\n"
@@ -76,8 +77,8 @@ class TestDroppedHits(unittest.TestCase):
                   "|-damage|p1a: Heatran|200/386\n", "boosts unknown (swap/copy/baton pass)")
 
     def test_unsupported_gen_and_doubles(self):
-        head = HEADER.replace("|gen|8", "|gen|9")
-        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n", "gen9 not supported yet", head)
+        head = HEADER.replace("|gen|8", "|gen|5")
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n", "gen5 not supported yet", head)
         g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n",
                   HEADER.replace("|gametype|singles", "|gametype|doubles"))
         self.assertIsNotNone(g.game_skip_reason)
@@ -92,6 +93,12 @@ class TestDroppedHits(unittest.TestCase):
         head = HEADER.replace("|gen|8", "|gen|8\n|poke|p1|Zoroark, M|\n")
         self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n",
                   "illusion possible (Zoroark in a team)", head)
+
+    def test_glaive_rush_drawback_drops_hits_on_the_user(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Glaive Rush|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n|upkeep\n"
+                  "|turn|2\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n|upkeep\n")
+        self.assertIn("target is under Glaive Rush's drawback (double damage)", g.skips)
+        self.assertEqual([o["att_side"] for o in g.observations], ["p1"])
 
     def test_empty_and_missing_logs(self):
         self.assertIsNotNone(ev_log.parse_game("").game_skip_reason)
@@ -165,6 +172,18 @@ class TestContext(unittest.TestCase):
                   "|-heal|p1a: Heatran|386/386|[from] item: Sitrus Berry\n|upkeep\n"
                   "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n")
         self.assertIsNone(g.observations[-1]["dfn"]["item"])
+
+    def test_two_team_members_with_the_same_nickname_stay_apart(self):
+        head = HEADER.replace("|switch|p1a: Heatran|Heatran, M|386/386", "|switch|p1a: Twin|Heatran, M|386/386")
+        g = parse("|turn|1\n|-heal|p1a: Twin|386/386|[from] item: Leftovers\n|switch|p1a: Twin|Clefable, F|394/394\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Twin\n|-damage|p1a: Twin|200/394\n|upkeep\n", head)
+        o = g.observations[0]
+        self.assertEqual((o["dfn"]["species"], o["dfn"]["item"]), ("Clefable", None))      # not Heatran's Leftovers
+
+    def test_a_transformed_pokemon_is_flagged_for_speed(self):
+        g = parse("|turn|1\n|-transform|p2a: Garchomp|p1a: Heatran\n|turn|2\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n"
+                  "|move|p1a: Heatran|Flamethrower|p2a: Garchomp\n")
+        self.assertTrue(g.speed_events[0]["snap"]["p2"]["transformed"])
 
     def test_dynamax_transform_and_mega_forme_changes(self):
         g = parse("|turn|1\n|-start|p2a: Garchomp|Dynamax\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n")

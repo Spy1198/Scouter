@@ -1297,6 +1297,10 @@ def build_workbook(results: dict, out_dir: str = "output") -> str:
         builder_func(ws, results)
         apply_borders(ws)
 
+    if results.get("ev_infer"):  # scout-cli --ev-infer: add the "EV Inference" and "Paste" sheets (off by default)
+        from ev_sheet import add_ev_sheets
+        add_ev_sheets(wb, results["ev_infer"])
+
     if default_sheet is not None:
         wb.remove(default_sheet)
 
