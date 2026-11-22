@@ -16,10 +16,12 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 
 const ITEMS = [null, null, null, 'Leftovers', 'Choice Band', 'Choice Specs', 'Life Orb', 'Expert Belt', 'Muscle Band',
   'Wise Glasses', 'Assault Vest', 'Eviolite', 'Charcoal', 'Mystic Water', 'Black Belt', 'Silk Scarf', 'Flame Plate',
-  'Sea Incense', 'Sitrus Berry'];
+  'Sea Incense', 'Sitrus Berry', 'Air Balloon', 'Iron Ball', 'Utility Umbrella', 'Soul Dew', 'Soul Dew'];
 const ABIL = [null, null, 'Pressure', 'Inner Focus', 'Huge Power', 'Pure Power', 'Guts', 'Technician', 'Adaptability',
-  'Thick Fat', 'Fur Coat', 'Marvel Scale', 'Multiscale', 'Solid Rock', 'Filter', 'Tinted Lens'];
+  'Thick Fat', 'Fur Coat', 'Marvel Scale', 'Multiscale', 'Solid Rock', 'Filter', 'Tinted Lens', 'Levitate', 'Cloud Nine', 'Unaware', 'Fairy Aura', 'Dark Aura'];
 const WEATHER = [null, null, null, 'sunnyday', 'raindance', 'sandstorm', 'hail'];
+const TERRAIN = [null, null, null, 'electricterrain', 'grassyterrain', 'mistyterrain', 'psychicterrain'];
+const PYT = {electricterrain: 'electric', grassyterrain: 'grassy', mistyterrain: 'misty', psychicterrain: 'psychic'};
 const PYW = {sunnyday: 'sun', raindance: 'rain', sandstorm: 'sand', hail: 'hail'};
 
 function evSpread() {
@@ -27,7 +29,9 @@ function evSpread() {
   for (const s of STATS) { if (rnd() < 0.5) { const v = Math.min(252, 4 * Math.floor(rnd() * 64), left); e[s] = v - v % 4; left -= e[s]; } }
   return e;
 }
+const PLAIN_ENOUGH = ['knockoff', 'hurricane', 'thunder', 'blizzard'];   // flagged special by the sim, plain damage here
 function simpleMove(m) {
+  if (PLAIN_ENOUGH.includes(m.id) && m.exists && !m.isNonstandard) return true;
   return m.exists && m.category !== 'Status' && m.basePower > 0 && !m.isMax && !m.isZ && !m.isNonstandard
     && !m.basePowerCallback && !m.damageCallback && !m.damage && !m.ohko && !m.multihit
     && !m.name.startsWith('Hidden Power') && !(m.isFutureMove || (m.flags && m.flags.futuremove)) && !m.onEffectiveness && !m.onBasePower && !m.onModifyType && !m.onModifyMove && !m.onBeforeMove
@@ -40,14 +44,17 @@ for (const gen of [6, 7, 8]) {
   const moves = d.moves.all().filter(simpleMove);
   let made = 0, tries = 0;
   while (made < perGen && tries++ < perGen * 20) {
-    const A = {species: pick(species).name, item: pick(ITEMS), ability: pick(ABIL), nature: pick(Dex.natures.all()).name,
+    const lati = () => (rnd() < 0.12 ? pick(['Latios', 'Latias']) : pick(species).name);
+    const A = {species: lati(), item: pick(ITEMS), ability: pick(ABIL), nature: pick(Dex.natures.all()).name,
       evs: evSpread(), ivs: rnd() < 0.15 ? {atk: 0, spa: 0} : {}, level: rnd() < 0.8 ? 100 : 50};
-    const D = {species: pick(species).name, item: pick(ITEMS), ability: pick(ABIL), nature: pick(Dex.natures.all()).name,
+    const D = {species: lati(), item: pick(ITEMS), ability: pick(ABIL), nature: pick(Dex.natures.all()).name,
       evs: evSpread(), ivs: rnd() < 0.15 ? {def: 0, spd: 0} : {}, level: A.level};
     const mv = pick(moves);
     const crit0 = rnd() < 0.2;
     const w = pick(WEATHER);
     const crit = crit0 || !!d.moves.get(mv.id).willCrit;
+    let ter = pick(TERRAIN); if (ter === 'psychicterrain' && gen < 7) ter = null;
+    const gravity = rnd() < 0.05;
     const reflect = rnd() < 0.15, ls = rnd() < 0.15, av = gen >= 7 && rnd() < 0.08;
     const aBoost = rnd() < 0.3 ? {atk: Math.floor(rnd() * 5) - 2, spa: Math.floor(rnd() * 5) - 2} : {};
     const dBoost = rnd() < 0.3 ? {def: Math.floor(rnd() * 5) - 2, spd: Math.floor(rnd() * 5) - 2} : {};
@@ -68,10 +75,13 @@ for (const gen of [6, 7, 8]) {
     if (aStatus) { atk.status = aStatus; atk.statusState = {id: aStatus}; }
     if (dStatus) { def.status = dStatus; def.statusState = {id: dStatus}; }
     if (w) b.field.setWeather(w, atk);
+    if (ter) b.field.setTerrain(ter, atk);
+    if (gravity) b.field.addPseudoWeather('gravity', atk);
     if (reflect) b.p2.addSideCondition('reflect', def);
     if (ls) b.p2.addSideCondition('lightscreen', def);
     if (av) b.p2.addSideCondition('auroraveil', def);
     if (!dFull) def.hp = Math.max(1, def.maxhp - 1);
+    b.activePokemon = atk; b.activeTarget = def;     // Unaware looks at these
     const rolls = [];
     let ok = true;
     for (let r = 0; r < 16; r++) {
@@ -84,7 +94,7 @@ for (const gen of [6, 7, 8]) {
     }
     if (!ok) continue;
     cases.push({gen, level: A.level, atk: {...A, status: aStatus, boosts: aBoost}, def: {...D, status: dStatus, boosts: dBoost, full: dFull},
-      move: mv.name, crit, weather: w ? PYW[w] : null, reflect, light_screen: ls, aurora_veil: av,
+      move: mv.name, crit, weather: w ? PYW[w] : null, terrain: ter ? PYT[ter] : null, gravity, reflect, light_screen: ls, aurora_veil: av,
       rolls, atk_stat: {atk: atk.storedStats.atk, spa: atk.storedStats.spa}, def_stats: {hp: def.maxhp, def: def.storedStats.def, spd: def.storedStats.spd}});
     made++;
   }

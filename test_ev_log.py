@@ -1,0 +1,171 @@
+"""Tests for ev_log.parse_game: replay log text -> damage observations (hand-made logs, no network)."""
+import unittest
+
+import ev_log
+
+HEADER = ("|gametype|singles\n|player|p1|Target|1|\n|player|p2|Opp|2|\n|gen|8\n|tier|[Gen 8] OU\n"
+          "|switch|p1a: Heatran|Heatran, M|386/386\n|switch|p2a: Garchomp|Garchomp, F|420/420\n")
+
+
+def parse(body: str, header: str = HEADER):
+    return ev_log.parse_game(header + body)
+
+
+class TestBasicHit(unittest.TestCase):
+    def test_one_exact_hit_becomes_one_observation(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-supereffective|p1a: Heatran\n"
+                  "|-damage|p1a: Heatran|201/386\n|upkeep\n")
+        self.assertEqual(len(g.observations), 1)
+        o = g.observations[0]
+        self.assertEqual((o["gen"], o["att_side"], o["def_side"], o["move"]), (8, "p2", "p1", "Earthquake"))
+        self.assertEqual((o["dmg"], o["hp_before"], o["hp_after"], o["maxhp"]), (185, 386, 201, 386))
+        self.assertEqual((o["att"]["species"], o["dfn"]["species"], o["crit"]), ("Garchomp", "Heatran", False))
+        self.assertTrue(g.exact_hp)
+        self.assertEqual(g.players, {"p1": "Target", "p2": "Opp"})
+
+    def test_hp_before_follows_earlier_damage(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|300/386\n"
+                  "|-damage|p1a: Heatran|280/386|[from] Stealth Rock\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n|upkeep\n")
+        self.assertEqual([o["hp_before"] for o in g.observations], [386, 280])
+        self.assertEqual([o["dmg"] for o in g.observations], [86, 180])
+
+    def test_crit_is_recorded(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-crit|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n|upkeep\n")
+        self.assertTrue(g.observations[0]["crit"])
+
+    def test_nicknames_and_formes_resolve_to_species(self):
+        head = HEADER.replace("p1a: Heatran|Heatran, M", "p1a: Hottie|Heatran, M")
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Hottie\n|-damage|p1a: Hottie|100/386\n|upkeep\n", head)
+        self.assertEqual(g.observations[0]["dfn"]["species"], "Heatran")
+        self.assertEqual(ev_log.base_species("Charizard-Mega-X"), "Charizard")
+        self.assertEqual(ev_log.base_species("Aegislash-Blade"), "Aegislash")
+
+
+class TestDroppedHits(unittest.TestCase):
+    def drop(self, body, reason, header=HEADER):
+        g = parse(body, header)
+        self.assertEqual(g.observations, [], body)
+        self.assertIn(reason, g.skips)
+
+    def test_ko_is_capped_so_dropped(self):
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|0 fnt\n|faint|p1a: Heatran\n",
+                  "KO (damage capped by remaining HP)")
+
+    def test_multi_hit_dropped(self):
+        self.drop("|turn|1\n|move|p2a: Garchomp|Bullet Seed|p1a: Heatran\n|-damage|p1a: Heatran|300/386\n"
+                  "|-damage|p1a: Heatran|250/386\n|-hitcount|p1a: Heatran|2\n", "multi-hit move")
+
+    def test_percent_only_log_is_flagged_not_used(self):
+        head = HEADER.replace("386/386", "100/100").replace("420/420", "100/100")
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|52/100\n|upkeep\n", head)
+        self.assertFalse(g.exact_hp)
+        self.assertEqual(g.observations, [])
+        self.assertIn("percent-only log (Stage D)", g.skips)
+
+    def test_substitute_sash_berry_disguise(self):
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-activate|p1a: Heatran|Substitute|[damage]\n"
+                  "|-damage|p1a: Heatran|300/386\n", "substitute")
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|1/386\n"
+                  "|-enditem|p1a: Heatran|Focus Sash\n", "sash/sturdy/endure")
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-enditem|p1a: Heatran|Occa Berry|[eat]|[weaken]\n"
+                  "|-damage|p1a: Heatran|300/386\n", "resist berry")
+
+    def test_unknown_boost_swaps_drop_hits(self):
+        self.drop("|turn|1\n|-swapboost|p1a: Heatran|p2a: Garchomp|atk, def\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n"
+                  "|-damage|p1a: Heatran|200/386\n", "boosts unknown (swap/copy/baton pass)")
+
+    def test_unsupported_gen_and_doubles(self):
+        head = HEADER.replace("|gen|8", "|gen|9")
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n", "gen9 not supported yet", head)
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n",
+                  HEADER.replace("|gametype|singles", "|gametype|doubles"))
+        self.assertIsNotNone(g.game_skip_reason)
+
+    def test_illusion_reveal_drops_the_whole_game(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n"
+                  "|replace|p1a: Zorua|Zorua, M\n")
+        self.assertEqual(g.observations, [])
+        self.assertIn("illusion (Zoroark/Zorua revealed)", g.skips)
+
+    def test_zoroark_in_a_team_list(self):
+        head = HEADER.replace("|gen|8", "|gen|8\n|poke|p1|Zoroark, M|\n")
+        self.drop("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n",
+                  "illusion possible (Zoroark in a team)", head)
+
+    def test_empty_and_missing_logs(self):
+        self.assertIsNotNone(ev_log.parse_game("").game_skip_reason)
+        self.assertEqual(ev_log.parse_game("|turn|1\n").observations, [])
+
+
+class TestContext(unittest.TestCase):
+    def test_boosts_track_and_reset_on_switch(self):
+        g = parse("|turn|1\n|-boost|p2a: Garchomp|atk|2\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n"
+                  "|-unboost|p2a: Garchomp|atk|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|10/386\n|upkeep\n")
+        self.assertEqual([o["att"]["boosts"]["atk"] for o in g.observations], [2, 1])
+        g = parse("|turn|1\n|-boost|p2a: Garchomp|atk|2\n|switch|p2a: Garchomp|Garchomp, F|420/420\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n|upkeep\n")
+        self.assertEqual(g.observations[0]["att"]["boosts"]["atk"], 0)
+
+    def test_clearallboost_and_setboost(self):
+        g = parse("|turn|1\n|-setboost|p2a: Garchomp|atk|6\n|-clearallboost\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n"
+                  "|-damage|p1a: Heatran|100/386\n|upkeep\n")
+        self.assertEqual(g.observations[0]["att"]["boosts"]["atk"], 0)
+
+    def test_field_is_read_at_move_time_not_when_the_block_closes(self):
+        # the terrain ends in the end-of-turn lines that come BEFORE |upkeep|: the hit still happened under it
+        g = parse("|-fieldstart|move: Grassy Terrain|[from] ability: Grassy Surge|[of] p1a: Heatran\n|turn|1\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n"
+                  "|-fieldend|move: Grassy Terrain\n|upkeep\n")
+        self.assertEqual(g.observations[0]["terrain"], "grassy")
+
+    def test_weather_screens_and_gravity(self):
+        g = parse("|-weather|RainDance\n|-sidestart|p1: Target|move: Reflect\n|-fieldstart|move: Gravity\n|turn|1\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        o = g.observations[0]
+        self.assertEqual((o["weather"], o["screens_def"], o["gravity"]), ("rain", ["Reflect"], True))
+        g = parse("|-weather|RainDance\n|-weather|none\n|-sidestart|p2: Opp|move: Reflect\n|turn|1\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        self.assertEqual((g.observations[0]["weather"], g.observations[0]["screens_def"]), (None, []))
+
+    def test_items_abilities_and_life_orb_recoil(self):
+        g = parse("|turn|1\n|-ability|p2a: Garchomp|Rough Skin\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n"
+                  "|-damage|p1a: Heatran|200/386\n|-damage|p2a: Garchomp|380/420|[from] item: Life Orb\n|upkeep\n")
+        o = g.observations[0]
+        self.assertEqual((o["att"]["ability"], o["att_recoil_life_orb"]), ("Rough Skin", True))
+        g2 = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n"
+                   "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n|upkeep\n")
+        self.assertFalse(g2.observations[0]["att_recoil_life_orb"])
+        # an item shown earlier is known on later hits, and 'repeat' counts consecutive uses of one move
+        g3 = parse("|turn|1\n|-heal|p1a: Heatran|386/386|[from] item: Leftovers\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n"
+                   "|-damage|p1a: Heatran|200/386\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n")
+        self.assertEqual(g3.observations[0]["dfn"]["item"], "Leftovers")
+        self.assertEqual([o["att"]["repeat"] for o in g3.observations], [0, 1])
+
+    def test_knock_off_reports_the_item_it_removed(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Knock Off|p1a: Heatran\n|-damage|p1a: Heatran|250/386\n"
+                  "|-enditem|p1a: Heatran|Leftovers|[from] move: Knock Off|[of] p2a: Garchomp\n|upkeep\n")
+        self.assertEqual(g.observations[0]["knock_off_item"], "Leftovers")
+        g = parse("|turn|1\n|move|p2a: Garchomp|Knock Off|p1a: Heatran\n|-damage|p1a: Heatran|250/386\n|upkeep\n")
+        self.assertIsNone(g.observations[0]["knock_off_item"])
+
+    def test_status_roost_and_protean(self):
+        g = parse("|turn|1\n|-status|p2a: Garchomp|brn\n|-singleturn|p1a: Heatran|move: Roost\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        o = g.observations[0]
+        self.assertEqual(o["att"]["status"], "brn")
+        self.assertTrue(o["dfn"].get("roost"))
+        g = parse("|turn|1\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-start|p2a: Garchomp|typechange|Ground|[from] ability: Protean\n"
+                  "|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        self.assertEqual(g.observations[0]["att"]["types"], ["Ground"])
+
+    def test_dynamax_transform_and_mega_forme_changes(self):
+        g = parse("|turn|1\n|-start|p2a: Garchomp|Dynamax\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n")
+        self.assertIn("dynamax", g.skips)
+        g = parse("|turn|1\n|detailschange|p2a: Garchomp|Garchomp-Mega, F\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n"
+                  "|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        self.assertEqual(g.observations[0]["att"]["species"], "Garchomp-Mega")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -37,13 +37,39 @@ const movesFor = (d) => {
   }
   return o;
 };
-const RELEVANT = /^on(Any|Foe|Ally|Source)?(BasePower|Modify(Atk|SpA|Def|SpD|Damage|STAB|Type|Move|Boost)|Effectiveness)$/;
-const relevantNames = (list) => {
-  const r = [];
-  for (const e of list) {
-    if (Object.keys(e).some(k => RELEVANT.test(k) && typeof e[k] === 'function')) r.push(e.name);
+// Which handlers change a damage roll, and for whose benefit: 'a' = the attacker holds it, 'd' = the defender does.
+const HANDLER = /^on(Any|Foe|Ally|Source)?(BasePower|Modify(Atk|SpA|Def|SpD|Damage|DamagePhase\d|STAB|Type|Move|Boost)|Effectiveness)/;
+const roleOf = (e0) => {
+  let a = false, d = false;
+  const e = Object.assign({}, e0.condition || {}, e0);   // Metronome and friends keep their handlers in .condition
+  for (const k of Object.keys(e)) {
+    if (typeof e[k] !== 'function') continue;
+    const m = k.match(HANDLER);
+    if (!m) continue;
+    const [, prefix, what] = m;
+    if (prefix === 'Any' || what === 'ModifyBoost' || what === 'Effectiveness') { a = true; d = true; }
+    else if (prefix === 'Source' || prefix === 'Foe' || what === 'ModifyDef' || what === 'ModifySpD') d = true;
+    else a = true;
   }
+  return (a ? 'a' : '') + (d ? 'd' : '');
+};
+const relevantNames = (list) => {
+  const r = {};
+  for (const e of list) { const t = roleOf(e); if (t) r[e.name] = t; }
   return r;
+};
+const abilitiesOf = (d) => {
+  const o = {};
+  for (const s of d.species.all()) {
+    if (s.num <= 0 || s.isNonstandard === 'CAP' || s.isNonstandard === 'Custom') continue;
+    o[s.name] = Object.values(s.abilities);
+  }
+  return o;
+};
+const itemUsers = (d) => {
+  const o = {};
+  for (const i of d.items.all()) if (i.itemUser && roleOf(i) && !i.isNonstandard) o[i.name] = i.itemUser;   // only items legal in this gen
+  return o;
 };
 const chartFor = (d) => {
   const o = {};
@@ -68,13 +94,15 @@ const per = {};
 for (const g of GENS) {
   const d = Dex.mod('gen' + g);
   per[g] = {species: speciesFor(d), moves: movesFor(d), chart: chartFor(d),
-            nfe: nfeFor(d), items: relevantNames(d.items.all()), abilities: relevantNames(d.abilities.all())};
+            nfe: nfeFor(d), items: relevantNames(d.items.all()), abilities: relevantNames(d.abilities.all()),
+            abil: abilitiesOf(d), users: itemUsers(d)};
 }
 const full = per[9];
 data.species = {'9': full.species};
 data.moves = {'9': full.moves};
 data.chart = {'9': full.chart};
-data.items = {}; data.abilities = {}; data.nfe = {'9': per[9].nfe};
+data.items = {}; data.abilities = {}; data.abil = {'9': full.abil}; data.users = {};
+const unionRole = (acc, add) => { for (const [k, v] of Object.entries(add)) { const cur = acc[k] || ''; acc[k] = [...new Set((cur + v).split(''))].sort().join(''); } }; data.nfe = {'9': per[9].nfe};
 for (const g of GENS) {
   if (g !== 9) {
     data.species[g] = diff(full.species, per[g].species);
@@ -82,9 +110,11 @@ for (const g of GENS) {
     data.chart[g] = JSON.stringify(per[g].chart) === JSON.stringify(full.chart) ? 'same' : per[g].chart;
   }
   if (g !== 9) data.nfe[g] = {add: per[g].nfe.filter(x => !full.nfe.includes(x)), remove: full.nfe.filter(x => !per[g].nfe.includes(x))};
-  data.items[g] = per[g].items.sort();
-  data.abilities[g] = per[g].abilities.sort();
+  if (g !== 9) data.abil[g] = diff(full.abil, per[g].abil);
+  unionRole(data.items, per[g].items);
+  unionRole(data.abilities, per[g].abilities);
+  for (const [item, users] of Object.entries(per[g].users)) { const cur = data.users[item] || {users, gens: []}; cur.gens.push(g); data.users[item] = cur; }
 }
 fs.writeFileSync(outPath, JSON.stringify(data));
 console.log(outPath, fs.statSync(outPath).size, 'bytes');
-for (const g of GENS) console.log(g, 'species', Object.keys(data.species[g]).length, 'moves', Object.keys(data.moves[g]).length, 'items', data.items[g].length, 'abilities', data.abilities[g].length);
+for (const g of GENS) console.log(g, 'species', Object.keys(data.species[g]).length, 'moves', Object.keys(data.moves[g]).length, 'items', Object.keys(data.items).length, 'abilities', Object.keys(data.abilities).length);

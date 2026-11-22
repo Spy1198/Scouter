@@ -1,0 +1,498 @@
+"""Replay log -> damage observations for ev_infer.
+
+Pure functions, no network, no database. Singles only. Every hit that cannot be read reliably is
+dropped and counted in `skips` with a reason; nothing is guessed here.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import Any, Dict, List, Optional, Tuple
+
+STAT_KEYS = ("atk", "def", "spa", "spd", "spe")
+WEATHER_MAP = {"RainDance": "rain", "SunnyDay": "sun", "Sandstorm": "sand", "Hail": "hail"}
+TERRAIN_MAP = {"Electric Terrain": "electric", "Grassy Terrain": "grassy", "Misty Terrain": "misty",
+               "Psychic Terrain": "psychic"}
+_SLOT = re.compile(r"^(p[12])[a-z]?: (.*)$")
+_HP = re.compile(r"^(\d+)/(\d+)(?: (\w+))?$")
+_FNT = re.compile(r"^0 fnt$")
+_FORME_SUFFIX_KEEP = ("Mega", "Mega-X", "Mega-Y", "Primal")
+
+
+def _slot(text: str) -> Optional[Tuple[str, str]]:
+    m = _SLOT.match(text.strip())
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _tags(parts: List[str]) -> Dict[str, str]:
+    out = {}
+    for p in parts:
+        if p.startswith("[") and "]" in p:
+            k, _, v = p[1:].partition("]")
+            out[k] = v.strip()
+    return out
+
+
+def _species(details: str) -> str:
+    return details.split(",")[0].strip()
+
+
+def _level(details: str) -> int:
+    m = re.search(r", L(\d+)", details)
+    return int(m.group(1)) if m else 100
+
+
+def base_species(name: str) -> str:
+    """Group key for 'the same Pokemon': strip battle-only formes that share one team slot."""
+    try:
+        from parser import normalize_forme
+        name = normalize_forme(name)
+    except Exception:       # pragma: no cover - parser import is optional for tests of this module
+        pass
+    for suffix in ("-Mega-X", "-Mega-Y", "-Mega", "-Primal", "-Blade", "-Shield"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+class _Mon:
+    def __init__(self, side: str, nick: str, species: str, level: int):
+        self.side, self.nick, self.species, self.level = side, nick, species, level
+        self.item: Optional[str] = None            # revealed item (None = unknown)
+        self.item_gone = False                     # known to hold nothing now
+        self.ability: Optional[str] = None
+        self.status: Optional[str] = None
+        self.hp: Optional[int] = None
+        self.maxhp: Optional[int] = None
+        self.reset_volatile()
+        self.transformed = False
+        self.dynamaxed = False
+        self.tera = False
+
+    def reset_volatile(self):
+        self.boosts = {k: 0 for k in STAT_KEYS}
+        self.boosts_known = True
+        self.types: Optional[List[str]] = None     # None = species default
+        self.roost = False
+        self.forced_grounded = False     # Ingrain / Smack Down
+        self.lifted = False              # Magnet Rise / Telekinesis
+        self.last_move: Optional[str] = None
+        self.repeat = 0                            # consecutive uses of last_move
+
+
+class GameParse:
+    def __init__(self):
+        self.gen: Optional[int] = None
+        self.players: Dict[str, str] = {}
+        self.teams: Dict[str, List[str]] = {"p1": [], "p2": []}
+        self.exact_hp = False
+        self.singles = True
+        self.observations: List[dict] = []
+        self.skips: Counter = Counter()
+        self.game_skip_reason: Optional[str] = None
+
+
+def parse_game(log_text: str) -> GameParse:
+    g = GameParse()
+    if not log_text:
+        g.game_skip_reason = "empty log"
+        return g
+    lines = log_text.split("\n")
+    mons: Dict[Tuple[str, str], _Mon] = {}
+    active: Dict[str, Optional[_Mon]] = {"p1": None, "p2": None}
+    weather: Optional[str] = None
+    weather_unknown = False
+    terrain: Optional[str] = None
+    pseudo = set()                          # Gravity, Wonder Room, Magic Room
+    screens = {"p1": set(), "p2": set()}
+    turn = 0
+    ctx: Optional[dict] = None
+    illusion_seen = False
+
+    def get_mon(side: str, nick: str) -> Optional[_Mon]:
+        return mons.get((side, nick))
+
+    def holder(slot_text: str, tags: Dict[str, str]) -> Optional[_Mon]:
+        src = tags.get("of") or slot_text
+        s = _slot(src)
+        return get_mon(*s) if s else None
+
+    def view(m: _Mon) -> dict:
+        return {"species": m.species, "level": m.level, "item": m.item, "item_gone": m.item_gone,
+                "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
+                "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
+                "forced_grounded": m.forced_grounded, "lifted": m.lifted}
+
+    def close_ctx():
+        nonlocal ctx
+        c, ctx = ctx, None
+        if not c:
+            return
+        att, dfn = c["att"], c["dfn"]
+        plain = c["plain"]
+        if not plain:
+            return
+        if len(plain) > 1 or c["hitcount"]:
+            g.skips["multi-hit move"] += 1
+            return
+        dmg_mon, hp_after, maxhp_after = plain[0]
+        if dmg_mon is not dfn and dmg_mon is not None:
+            dfn = dmg_mon
+        if att is None or dfn is None or att is dfn:
+            return
+        reasons = []
+        if not g.exact_hp:
+            reasons.append("percent-only log (Stage D)")
+        if g.gen not in (6, 7, 8):
+            reasons.append(f"gen{g.gen} not supported yet")
+        if c["substitute"]:
+            reasons.append("substitute")
+        if c["endure"]:
+            reasons.append("sash/sturdy/endure")
+        if c["weaken_berry"]:
+            reasons.append("resist berry")
+        if c["disguise"]:
+            reasons.append("disguise/ice face")
+        if hp_after <= 0:
+            reasons.append("KO (damage capped by remaining HP)")
+        elif hp_after == 1:
+            reasons.append("left at 1 HP (False Swipe / Hold Back / Endure cap the damage)")
+        if c["hp_before"] is None or maxhp_after is None:
+            reasons.append("HP before hit unknown")
+        if not att.boosts_known or not dfn.boosts_known:
+            reasons.append("boosts unknown (swap/copy/baton pass)")
+        if att.transformed or dfn.transformed:
+            reasons.append("transform")
+        if att.dynamaxed or dfn.dynamaxed:
+            reasons.append("dynamax")
+        if att.tera or dfn.tera:
+            reasons.append("tera")
+        fld = c["field"]
+        if fld["weather_unknown"]:
+            reasons.append("unsupported weather")
+        if c["wonder"] or fld["magic_room"]:
+            reasons.append("wonder/magic room")
+        if c["zoroark"]:
+            reasons.append("illusion possible (Zoroark in a team)")
+        if reasons:
+            for r in reasons:
+                g.skips[r] += 1
+            return
+        obs = {
+            "gen": g.gen, "turn": turn, "att_side": att.side, "def_side": dfn.side,
+            "att": c["att_view"], "dfn": c["dfn_view"],
+            "move": c["move"], "crit": c["crit"],
+            "weather": fld["weather"], "terrain": fld["terrain"], "gravity": fld["gravity"],
+            "screens_def": fld["screens_def"],
+            "dmg": c["hp_before"] - hp_after, "hp_before": c["hp_before"], "hp_after": hp_after,
+            "maxhp": maxhp_after, "exact": g.exact_hp,
+            "att_recoil_life_orb": c["life_orb_recoil"],
+            "att_hp": c["att_hp0"], "att_maxhp": c["att_maxhp0"],
+            "knock_off_item": c["knocked"], "sticky_hold": c["sticky"],
+        }
+        g.observations.append(obs)
+
+    for raw in lines:
+        if not raw.startswith("|"):
+            continue
+        parts = raw.split("|")
+        if len(parts) < 2:
+            continue
+        cmd = parts[1]
+        tags = _tags(parts[2:])
+
+        # --- terminators for the current move context
+        # a blank line or a timestamp marks the end of an action block (residual effects and future moves come after it)
+        if ctx is not None and cmd in ("", "t:", "move", "switch", "drag", "turn", "upkeep", "cant", "win", "tie", "replace", "detailschange"):
+            close_ctx()
+        if cmd == "replace":
+            illusion_seen = True     # Zoroark/Zorua dropped its disguise: earlier species names in this game were wrong
+
+        if cmd == "gen" and len(parts) > 2:
+            try:
+                g.gen = int(parts[2])
+            except ValueError:
+                pass
+        elif cmd == "gametype" and len(parts) > 2:
+            if parts[2] != "singles":
+                g.singles = False
+                g.game_skip_reason = f"gametype {parts[2]} (singles only)"
+        elif cmd == "player" and len(parts) > 3 and parts[2] in ("p1", "p2"):
+            g.players[parts[2]] = parts[3]
+        elif cmd == "poke" and len(parts) > 3:
+            sp = _species(parts[3])
+            if parts[2] in g.teams:
+                g.teams[parts[2]].append(sp)
+        elif cmd == "turn" and len(parts) > 2:
+            try:
+                turn = int(parts[2])
+            except ValueError:
+                pass
+            for m in mons.values():
+                m.roost = False
+        elif cmd in ("switch", "drag") and len(parts) > 4:
+            s = _slot(parts[2])
+            if not s:
+                continue
+            side, nick = s
+            details = parts[3]
+            m = mons.get((side, nick))
+            sp = _species(details)
+            if m is None:
+                m = _Mon(side, nick, sp, _level(details))
+                mons[(side, nick)] = m
+            else:
+                m.species = sp
+            old = active.get(side)
+            if old is not None and old is not m:
+                old.reset_volatile() if False else None
+            active[side] = m
+            m.reset_volatile()
+            hm = _HP.match(parts[4].strip())
+            if hm:
+                m.hp, m.maxhp = int(hm.group(1)), int(hm.group(2))
+                m.status = hm.group(3)
+                if m.maxhp != 100:
+                    g.exact_hp = True
+            if side in screens and False:
+                pass
+        elif cmd in ("detailschange", "-formechange") and len(parts) > 3:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.species = _species(parts[3])
+                m.types = None
+        elif cmd == "-transform" and len(parts) > 2:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.transformed = True
+        elif cmd == "-terastallize" and len(parts) > 2:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.tera = True
+        elif cmd == "move" and len(parts) > 4:
+            s = _slot(parts[2])
+            d = _slot(parts[4]) if parts[4] else None
+            att = get_mon(*s) if s else None
+            dfn = get_mon(*d) if d else None
+            move = parts[3]
+            if att is not None:
+                if att.last_move == move:
+                    att.repeat += 1
+                else:
+                    att.last_move, att.repeat = move, 0
+            if att is None or dfn is None or att is dfn or "miss" in tags:
+                ctx = None
+                continue
+            ctx = {"att": att, "dfn": dfn, "move": move, "plain": [], "crit": False, "hitcount": False,
+                   "substitute": False, "endure": False, "weaken_berry": False, "disguise": False,
+                   "life_orb_recoil": False, "hp_before": dfn.hp, "att_view": view(att), "dfn_view": view(dfn),
+                   "knocked": None, "sticky": False, "att_hp0": att.hp, "att_maxhp0": att.maxhp,
+                   # field state NOW: end-of-turn lines (terrain/weather/screens ending) arrive before the block closes
+                   "field": {"weather": weather, "weather_unknown": weather_unknown, "terrain": terrain,
+                             "gravity": "Gravity" in pseudo, "magic_room": "Magic Room" in pseudo,
+                             "screens_def": sorted(screens[dfn.side])},
+                   "wonder": "Wonder Room" in pseudo,
+                   "zoroark": any(t.startswith(("Zoroark", "Zorua")) for t in g.teams["p1"] + g.teams["p2"])}
+        elif cmd == "-crit" and ctx is not None:
+            ctx["crit"] = True
+        elif cmd == "-hitcount" and ctx is not None:
+            ctx["hitcount"] = True
+        elif cmd == "-activate" and ctx is not None and len(parts) > 3:
+            what = parts[3]
+            if "Substitute" in what:
+                ctx["substitute"] = True
+            if "Endure" in what or "Sturdy" in what or "Focus Sash" in what or "Focus Band" in what:
+                ctx["endure"] = True
+            if "Disguise" in what or "Ice Face" in what:
+                ctx["disguise"] = True
+            if "Sticky Hold" in what:
+                ctx["sticky"] = True
+        elif cmd == "-end" and ctx is not None and len(parts) > 3 and "Substitute" in parts[3]:
+            ctx["substitute"] = True
+        elif cmd == "-end" and len(parts) > 3 and ("Magnet Rise" in parts[3] or "Telekinesis" in parts[3]):
+            s_ = _slot(parts[2])
+            m_ = get_mon(*s_) if s_ else None
+            if m_ is not None:
+                m_.lifted = False
+        elif cmd in ("-damage", "-heal", "-sethp") and len(parts) > 3:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            hpf = parts[3].strip()
+            fm = _FNT.match(hpf)
+            hm = _HP.match(hpf)
+            hp = maxhp = None
+            if fm:
+                hp = 0
+            elif hm:
+                hp, maxhp = int(hm.group(1)), int(hm.group(2))
+                if m is not None:
+                    m.status = hm.group(3) or m.status
+            from_tag = tags.get("from")
+            if from_tag and from_tag.startswith(("item:", "ability:")):
+                h = holder(parts[2], tags)
+                name = from_tag.split(":", 1)[1].strip()
+                if h is not None:
+                    if from_tag.startswith("item:"):
+                        h.item, h.item_gone = name, False
+                    else:
+                        h.ability = name
+            if cmd == "-damage" and ctx is not None:
+                if from_tag is None and m is not None and m is ctx["dfn"]:
+                    ctx["plain"].append((m, hp if hp is not None else 0, maxhp or (m.maxhp if m else None)))
+                elif from_tag == "item: Life Orb" and m is ctx["att"]:
+                    ctx["life_orb_recoil"] = True
+            if m is not None and hp is not None:
+                m.hp = hp
+                if maxhp is not None:
+                    m.maxhp = maxhp
+        elif cmd == "-enditem" and len(parts) > 3:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            name = parts[3]
+            if m is not None:
+                m.item, m.item_gone = None, True
+                if ctx is not None and m is ctx["dfn"]:
+                    if tags.get("from") == "move: Knock Off":
+                        ctx["knocked"] = name
+                    if "weaken" in tags:
+                        ctx["weaken_berry"] = True
+                    if name in ("Focus Sash", "Focus Band"):
+                        ctx["endure"] = True
+                if "Room" in name:
+                    pass
+        elif cmd == "-item" and len(parts) > 3:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.item, m.item_gone = parts[3], False
+        elif cmd in ("-ability", "-endability") and len(parts) > 2:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                if cmd == "-ability" and len(parts) > 3:
+                    m.ability = parts[3]
+                else:
+                    m.ability = "(suppressed)"
+        elif cmd == "-status" and len(parts) > 3:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.status = parts[3]
+        elif cmd in ("-curestatus",) and len(parts) > 2:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.status = None
+        elif cmd == "-boost" and len(parts) > 4:
+            _boost(get_mon, parts, +1)
+        elif cmd == "-unboost" and len(parts) > 4:
+            _boost(get_mon, parts, -1)
+        elif cmd == "-setboost" and len(parts) > 4:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None and parts[3] in m.boosts:
+                m.boosts[parts[3]] = int(parts[4])
+        elif cmd in ("-clearboost", "-clearpositiveboost", "-clearnegativeboost") and len(parts) > 2:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                for k in m.boosts:
+                    if cmd == "-clearboost" or (cmd == "-clearpositiveboost" and m.boosts[k] > 0) or \
+                            (cmd == "-clearnegativeboost" and m.boosts[k] < 0):
+                        m.boosts[k] = 0
+        elif cmd == "-clearallboost":
+            for m in mons.values():
+                for k in m.boosts:
+                    m.boosts[k] = 0
+        elif cmd in ("-swapboost", "-copyboost", "-invertboost", "-restoreboost") and len(parts) > 2:
+            for i in (2, 3):
+                if len(parts) > i:
+                    s = _slot(parts[i])
+                    m = get_mon(*s) if s else None
+                    if m is not None:
+                        m.boosts_known = False
+        elif cmd == "-start" and len(parts) > 3:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            what = parts[3]
+            if m is not None:
+                if what.lower() in ("dynamax",):
+                    m.dynamaxed = True
+                elif what == "typechange" and len(parts) > 4:
+                    m.types = [t.strip() for t in parts[4].split("/")]
+                    if ctx is not None and ctx["att"] is m:      # Protean / Libero: the new type counts for this very hit
+                        ctx["att_view"]["types"] = list(m.types)
+                elif what == "typeadd" and len(parts) > 4:
+                    m.types = (m.types or []) + [parts[4].strip()]
+                elif what in ("move: Ingrain", "Ingrain", "Smack Down", "move: Smack Down"):
+                    m.forced_grounded = True
+                elif what in ("Magnet Rise", "move: Magnet Rise", "Telekinesis", "move: Telekinesis"):
+                    m.lifted = True
+                elif what in ("move: Power Trick", "Power Trick", "move: Power Split", "move: Guard Split"):
+                    m.boosts_known = False
+        elif cmd == "-singleturn" and len(parts) > 3 and "Roost" in parts[3]:
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.roost = True
+        elif cmd == "-weather" and len(parts) > 2:
+            w = parts[2]
+            if w == "none":
+                weather, weather_unknown = None, False
+            elif w in WEATHER_MAP:
+                weather, weather_unknown = WEATHER_MAP[w], False
+            else:
+                weather, weather_unknown = None, True
+        elif cmd == "-fieldstart" and len(parts) > 2:
+            name = parts[2].replace("move: ", "").strip()
+            if name in TERRAIN_MAP:
+                terrain = TERRAIN_MAP[name]
+            elif name in ("Gravity", "Wonder Room", "Magic Room"):
+                pseudo.add(name)
+        elif cmd == "-fieldend" and len(parts) > 2:
+            name = parts[2].replace("move: ", "").strip()
+            if name in TERRAIN_MAP:
+                terrain = None
+            else:
+                pseudo.discard(name)
+        elif cmd == "-sidestart" and len(parts) > 3:
+            side = parts[2].split(":")[0].strip()
+            name = parts[3].replace("move: ", "").strip()
+            if side in screens and name in ("Reflect", "Light Screen", "Aurora Veil"):
+                screens[side].add(name)
+        elif cmd == "-sideend" and len(parts) > 3:
+            side = parts[2].split(":")[0].strip()
+            name = parts[3].replace("move: ", "").strip()
+            if side in screens:
+                screens[side].discard(name)
+        elif cmd == "-message":
+            pass
+
+        # roost / types adjust at context creation time: handled when building the views
+        if cmd == "move" and ctx is not None:
+            for key, mon in (("att_view", ctx["att"]), ("dfn_view", ctx["dfn"])):
+                if mon.roost and ctx[key].get("types") is None:
+                    ctx[key]["roost"] = True
+        if cmd == "-activate" and ctx is not None:
+            pass
+
+    close_ctx()
+    if illusion_seen and g.observations:
+        g.skips["illusion (Zoroark/Zorua revealed)"] += len(g.observations)
+        g.observations = []
+    return g
+
+
+def _boost(get_mon, parts, sign):
+    s = _slot(parts[2])
+    m = get_mon(*s) if s else None
+    if m is None or parts[3] not in m.boosts:
+        return
+    try:
+        n = int(parts[4])
+    except ValueError:
+        return
+    m.boosts[parts[3]] = max(-6, min(6, m.boosts[parts[3]] + sign * n))

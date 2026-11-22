@@ -1,0 +1,108 @@
+"""Ground-truth evaluation of ev_infer on real Showdown-sim battles (see tools/gen_truth_battles.js).
+
+Each fixture player has a fixed team with KNOWN spreads and plays several battles; the omniscient logs go through
+ev_log (parser) and ev_infer exactly as cached replays would. The question: is the true spread inside the
+candidate set, and how wide is that set?
+"""
+from __future__ import annotations
+
+import collections
+import json
+import statistics
+from typing import Dict, List
+
+import ev_infer as E
+import ev_log
+
+
+def _q(ev: int) -> int:
+    return (min(ev, 252) // 4) * 4
+
+
+def _med(values):
+    return round(statistics.median(values), 3) if values else None
+
+
+def evaluate(fixture: dict, *, top_n: int = 5) -> dict:
+    """Run the inference for every player/species in the fixture and compare with the truth."""
+    rows: List[dict] = []
+    skips: collections.Counter = collections.Counter()
+    parse_skips: collections.Counter = collections.Counter()
+    hits_total = hits_used = 0
+    for player in fixture["players"]:
+        gen = player["gen"]
+        truth = {ev_log.base_species(m["species"]): m for m in player["team"]}
+        by_species: Dict[str, List[dict]] = collections.defaultdict(list)
+        for battle in player["battles"]:
+            g = ev_log.parse_game(battle["log"])
+            parse_skips.update(g.skips)
+            for obs in g.observations:
+                if obs["def_side"] == "p1":
+                    by_species[ev_log.base_species(obs["dfn"]["species"])].append(obs)
+        for species, observations in by_species.items():
+            m = truth.get(species)
+            if m is None:
+                continue
+            res = E.infer_bulk(observations)
+            hits_total += len(observations)
+            hits_used += res.used
+            for k, v in res.skipped.items():
+                skips[k] += v
+            if not res.clusters:
+                rows.append({"species": species, "gen": gen, "status": "no data", "hits": len(observations)})
+                continue
+            nat = m["nature"]
+            evs = m["evs"]
+            t = (evs.get("hp", 0), evs.get("def", 0), E.nature_mult(nat, "def"), evs.get("spd", 0), E.nature_mult(nat, "spd"))
+            inside = [cl.contains(*t) for cl in res.clusters]
+            cl = res.clusters[0]
+            ranked = E.likely_spreads(cl, top=top_n)
+            hit = [x["hp_ev"] == _q(t[0]) and x["def_ev"] == _q(t[1]) and x["def_mult"] == t[2]
+                   and x["spd_ev"] == _q(t[3]) and x["spd_mult"] == t[4] for x in ranked]
+            base = E.species_info(gen, species)[0]
+            def stat_of(ev, mult, idx):
+                return E.calc_stat(base[idx], ev, 31, 100, mult)
+            top = ranked[0] if ranked else None
+            def_err = spd_err = None
+            if top and cl.hits_on("def"):
+                tv = stat_of(evs.get("def", 0), t[2], 2)
+                def_err = abs(stat_of(top["def_ev"], top["def_mult"], 2) - tv) / tv
+            if top and cl.hits_on("spd"):
+                tv = stat_of(evs.get("spd", 0), t[4], 4)
+                spd_err = abs(stat_of(top["spd_ev"], top["spd_mult"], 4) - tv) / tv
+            rows.append({
+                "def_stat_error": def_err, "spd_stat_error": spd_err,
+                "hp_candidates": None if cl.hp_evs is None else len(cl.hp_evs),
+                "species": species, "gen": gen, "status": "ok", "hits": len(observations), "used": res.used,
+                "clusters": len(res.clusters), "inside_all": all(inside), "inside_any": any(inside),
+                "def_frac": None if cl.sets["def"] is None else len(cl.sets["def"]) / 192,
+                "spd_frac": None if cl.sets["spd"] is None else len(cl.sets["spd"]) / 192,
+                "def_hits": cl.hits_on("def"), "spd_hits": cl.hits_on("spd"),
+                "likely_top1": bool(hit and hit[0]), "likely_top5": any(hit),
+            })
+    ok = [r for r in rows if r["status"] == "ok"]
+    summary = {
+        "species_total": len(rows), "with_data": len(ok), "no_data": len(rows) - len(ok),
+        "truth_inside_all_clusters": sum(r["inside_all"] for r in ok),
+        "truth_inside_some_cluster": sum(r["inside_any"] for r in ok),
+        "split_into_several_clusters": sum(r["clusters"] > 1 for r in ok),
+        "likely_top1": sum(r["likely_top1"] for r in ok), "likely_top5": sum(r["likely_top5"] for r in ok),
+        "median_likely_def_stat_error": _med([r["def_stat_error"] for r in ok if r["def_stat_error"] is not None]),
+        "median_likely_spd_stat_error": _med([r["spd_stat_error"] for r in ok if r["spd_stat_error"] is not None]),
+        "hp_candidates_median": _med([r["hp_candidates"] for r in ok if r["hp_candidates"] is not None]),
+        "hp_exactly_one_ev_value": sum(1 for r in ok if r["hp_candidates"] == 1),
+        "hits_total": hits_total, "hits_used": hits_used,
+        "median_def_fraction": _med([r["def_frac"] for r in ok if r["def_frac"] is not None]),
+        "median_spd_fraction": _med([r["spd_frac"] for r in ok if r["spd_frac"] is not None]),
+        "skips": skips.most_common(), "parse_skips": parse_skips.most_common(),
+    }
+    return {"rows": rows, "summary": summary}
+
+
+if __name__ == "__main__":      # python ev_truth.py fixtures/ev_truth_battles.json
+    import sys
+    result = evaluate(json.load(open(sys.argv[1])))
+    for k, v in result["summary"].items():
+        print(f"{k}: {v}")
+    bad = [r for r in result["rows"] if r["status"] == "ok" and not r["inside_all"]]
+    print("truth outside:", [(r["species"], r["gen"]) for r in bad])

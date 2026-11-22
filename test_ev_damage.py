@@ -20,7 +20,8 @@ def _mon(x):
 
 def _case_args(c):
     a, d = _mon(c["atk"]), _mon(c["def"])
-    f = E.Field_(c["weather"], c["reflect"], c["light_screen"], c["aurora_veil"])
+    f = E.Field_(c["weather"], c["reflect"], c["light_screen"], c["aurora_veil"], c.get("terrain"), c.get("gravity", False),
+                 knock_boost=c["move"] == "Knock Off" and bool(c["def"]["item"]))
     return c["gen"], a, d, c["move"], f, c["crit"]
 
 
@@ -135,7 +136,7 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
 
     def test_variable_power_and_fixed_damage_moves(self):
         for mv in ("Gyro Ball", "Seismic Toss", "Low Kick", "Fissure", "Foul Play", "Psyshock", "Hidden Power Fire",
-                   "Knock Off", "Weather Ball", "Future Sight", "Freeze-Dry", "Bullet Seed", "Heavy Slam"):
+                   "Weather Ball", "Future Sight", "Freeze-Dry", "Bullet Seed", "Heavy Slam"):
             with self.assertRaises(E.Unsupported, msg=mv):
                 E.damage_rolls(8, self.atk, self.dfn, mv)
 
@@ -157,11 +158,110 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
         self.assertEqual(E.damage_rolls(8, a, self.dfn, "Earthquake"),
                          E.damage_rolls(8, self.atk, self.dfn, "Earthquake"))
 
-    def test_terrain_and_arceus(self):
-        with self.assertRaises(E.Unsupported):
-            E.damage_rolls(8, self.atk, self.dfn, "Earthquake", E.Field_(terrain="grassy"))
+    def test_arceus_and_bad_terrain(self):
         with self.assertRaises(E.Unsupported):
             E.damage_rolls(8, self.atk, E.Mon("Arceus-Fire"), "Earthquake")
+        with self.assertRaises(E.Unsupported):
+            E.damage_rolls(8, self.atk, self.dfn, "Earthquake", E.Field_(terrain="swamp"))
+        with self.assertRaises(E.Unsupported):                      # Psychic Terrain does not exist in gen 6
+            E.damage_rolls(6, self.atk, self.dfn, "Earthquake", E.Field_(terrain="psychic"))
+
+    def test_roles_decide_which_side_an_unmodelled_item_matters_for(self):
+        # Light Ball only matters to the attacker; a defender holding it does not block the calculation
+        E.damage_rolls(8, self.atk, E.Mon("Pikachu", item="Light Ball"), "Earthquake")
+        with self.assertRaises(E.Unsupported):
+            E.damage_rolls(8, E.Mon("Pikachu", item="Light Ball"), self.dfn, "Earthquake")
+
+
+class TestTerrainAndGrounding(unittest.TestCase):
+    def setUp(self):
+        self.atk = E.Mon("Garchomp", evs={"atk": 252, "spa": 252}, nature="Hardy")
+        self.dfn = E.Mon("Heatran")
+
+    def top(self, gen, move, atk=None, dfn=None, **field):
+        return E.damage_rolls(gen, atk or self.atk, dfn or self.dfn, move, E.Field_(**field))[0]
+
+    def test_grassy_terrain_halves_earthquake_but_not_other_ground_moves(self):
+        plain = self.top(8, "Earthquake")
+        self.assertAlmostEqual(self.top(8, "Earthquake", terrain="grassy") / plain, 0.5, delta=0.02)
+        self.assertEqual(self.top(8, "Mud Shot", terrain="grassy"), self.top(8, "Mud Shot"))
+
+    def test_boost_is_1_5_before_gen8_and_1_3_in_gen8(self):
+        elec = E.Mon("Jolteon", evs={"spa": 252})
+        self.assertAlmostEqual(self.top(7, "Thunderbolt", elec, terrain="electric") / self.top(7, "Thunderbolt", elec), 1.5, delta=0.03)
+        self.assertAlmostEqual(self.top(8, "Thunderbolt", elec, terrain="electric") / self.top(8, "Thunderbolt", elec), 1.3, delta=0.03)
+
+    def test_ungrounded_attacker_gets_no_boost(self):
+        flyer = E.Mon("Zapdos", evs={"spa": 252})
+        self.assertEqual(self.top(8, "Thunderbolt", flyer, terrain="electric"), self.top(8, "Thunderbolt", flyer))
+
+    def test_misty_terrain_halves_dragon_moves_on_grounded_targets(self):
+        dragon = E.Mon("Garchomp", evs={"atk": 252})
+        self.assertLess(self.top(8, "Outrage", dragon, terrain="misty"), self.top(8, "Outrage", dragon) * 0.6)
+
+    def test_ground_moves_and_grounding(self):
+        flyer = E.Mon("Zapdos")
+        self.assertEqual(E.damage_rolls(8, self.atk, flyer, "Earthquake"), [0] * 16)
+        self.assertEqual(E.damage_rolls(8, self.atk, E.Mon("Heatran", ability="Levitate"), "Earthquake"), [0] * 16)
+        self.assertEqual(E.damage_rolls(8, self.atk, E.Mon("Heatran", item="Air Balloon"), "Earthquake"), [0] * 16)
+        self.assertGreater(E.damage_rolls(8, self.atk, E.Mon("Zapdos", item="Iron Ball"), "Earthquake")[0], 0)
+        self.assertGreater(E.damage_rolls(8, self.atk, flyer, "Earthquake", E.Field_(gravity=True))[0], 0)
+
+    def test_utility_umbrella_on_the_target_cancels_sun_and_rain_damage_changes(self):
+        fire = E.Mon("Charizard", evs={"spa": 252})
+        plain = self.top(8, "Flamethrower", fire, E.Mon("Garchomp"))
+        self.assertGreater(self.top(8, "Flamethrower", fire, E.Mon("Garchomp"), weather="sun"), plain)
+        self.assertEqual(self.top(8, "Flamethrower", fire, E.Mon("Garchomp", item="Utility Umbrella"), weather="sun"),
+                         self.top(8, "Flamethrower", fire, E.Mon("Garchomp", item="Utility Umbrella")))
+
+    def test_cloud_nine_cancels_weather(self):
+        fire = E.Mon("Charizard", evs={"spa": 252})
+        self.assertEqual(self.top(8, "Flamethrower", fire, E.Mon("Golduck", ability="Cloud Nine"), weather="sun"),
+                         self.top(8, "Flamethrower", fire, E.Mon("Golduck", ability="Cloud Nine")))
+
+
+class TestUnawareKnockOffAndFriends(unittest.TestCase):
+    def setUp(self):
+        self.atk = E.Mon("Garchomp", evs={"atk": 252, "spa": 252}, nature="Adamant")
+
+    def test_unaware_defender_ignores_the_attackers_boosts(self):
+        boosted = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant", boosts={"atk": 2})
+        plain = E.Mon("Garchomp", evs={"atk": 252}, nature="Adamant")
+        unaware = E.Mon("Quagsire", ability="Unaware")
+        self.assertEqual(E.damage_rolls(8, boosted, unaware, "Outrage"), E.damage_rolls(8, plain, unaware, "Outrage"))
+        self.assertGreater(E.damage_rolls(8, boosted, E.Mon("Quagsire"), "Outrage")[0],
+                           E.damage_rolls(8, plain, E.Mon("Quagsire"), "Outrage")[0])
+
+    def test_unaware_attacker_ignores_the_targets_defence_boosts(self):
+        unaware = E.Mon("Clefable", ability="Unaware", evs={"spa": 252})
+        a = E.damage_rolls(8, unaware, E.Mon("Heatran", boosts={"spd": 2}), "Moonblast")
+        b = E.damage_rolls(8, unaware, E.Mon("Heatran"), "Moonblast")
+        self.assertEqual(a, b)
+
+    def test_knock_off_gets_its_boost_only_when_an_item_was_there(self):
+        dfn = E.Mon("Heatran")
+        plain = E.damage_rolls(8, self.atk, dfn, "Knock Off", E.Field_())[0]
+        boosted = E.damage_rolls(8, self.atk, dfn, "Knock Off", E.Field_(knock_boost=True))[0]
+        self.assertAlmostEqual(boosted / plain, 1.5, delta=0.03)
+
+    def test_iron_ball_makes_a_flying_holder_neutral_to_ground(self):
+        plain = E.damage_rolls(8, self.atk, E.Mon("Zubat", item="Iron Ball"), "Earthquake")[0]
+        self.assertEqual(plain, E.damage_rolls(8, self.atk, E.Mon("Zubat", item="Iron Ball"), "Earthquake")[0])
+        self.assertGreater(plain, 0)
+
+    def test_aura_abilities_boost_everyones_moves_and_aura_break_reverses_them(self):
+        fairy = E.Mon("Garchomp", evs={"spa": 252})          # any attacker: the aura belongs to whoever is on the field
+        base = E.damage_rolls(8, fairy, E.Mon("Heatran"), "Dazzling Gleam")[0]
+        boosted = E.damage_rolls(8, fairy, E.Mon("Xerneas", ability="Fairy Aura"), "Dazzling Gleam")[0]
+        reversed_ = E.damage_rolls(8, E.Mon("Garchomp", evs={"spa": 252}, ability="Aura Break"),
+                                   E.Mon("Xerneas", ability="Fairy Aura"), "Dazzling Gleam")[0]
+        plain = E.damage_rolls(8, fairy, E.Mon("Xerneas"), "Dazzling Gleam")[0]
+        self.assertGreater(boosted, plain)
+        self.assertLess(reversed_, plain)
+        self.assertTrue(base > 0)
+
+    def test_revealed_harmless_items_are_accepted(self):
+        E.damage_rolls(8, E.Mon("Garchomp", item="Choice Scarf"), E.Mon("Heatran"), "Earthquake")
 
 
 class TestRoundingOrderAmbiguity(unittest.TestCase):
