@@ -355,8 +355,8 @@ class TestQueue(ServiceTestCase):
 
         self.assertEqual(calls, ["A"])  # only one scout running
         self.assertTrue(ra.texts("status")[0].startswith("Running"))
-        self.assertEqual(rb.texts("status"), ["Queued at position 1."])
-        self.assertEqual(rc.texts("status"), ["Queued at position 2."])
+        self.assertTrue(rb.texts("status")[0].startswith("You are #1 in line."))
+        self.assertTrue(rc.texts("status")[0].startswith("You are #2 in line."))
         self.assertEqual(service.waiting, 2)
 
         gates[0].set()
