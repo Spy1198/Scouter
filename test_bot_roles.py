@@ -320,6 +320,67 @@ class TestQueueMessages(ServiceCase):
         self.assertFalse(any("in line" in t for t in r.texts("status")))
 
 
+class TestQueueCapHoldsUnderConcurrency(ServiceCase):
+    """Found in the code review: the slot used to be counted only after responder.defer(), so simultaneous requests
+    all passed the queue-full check."""
+
+    async def test_simultaneous_requests_cannot_overshoot_the_queue_cap(self):
+        class SlowDefer(PingResponder):
+            async def defer(self):
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                await super().defer()
+
+        run, gates, calls = self.gated()
+        s = self.service(run_fn=run)                                   # max_queue = 2
+        owner = asyncio.create_task(s.handle(OWNER, SlowDefer(), player="O"))
+        await settle()
+        responders = [SlowDefer() for _ in range(4)]
+        tasks = [asyncio.create_task(s.handle(100 + i, r, player=f"P{i}", role_ids=ROLES)) for i, r in enumerate(responders)]
+        await settle()
+        self.assertEqual(s.waiting, 2)
+        self.assertEqual(sum(1 for r in responders if r.kinds()[:1] == ["reject"]), 2)
+        self.assertTrue(all("queue is full" in t for r in responders for t in r.texts("reject")))
+        for _ in range(4):
+            await settle()
+            for g in gates:
+                g.set()
+        await asyncio.gather(owner, *tasks)
+        self.assertEqual((s.waiting, s.active_users), (0, set()))
+
+    async def test_positions_stay_right_when_requests_arrive_together(self):
+        class SlowDefer(PingResponder):
+            async def defer(self):
+                await asyncio.sleep(0)
+                await super().defer()
+
+        run, gates, calls = self.gated()
+        s = self.service(run_fn=run)
+        owner = asyncio.create_task(s.handle(OWNER, SlowDefer(), player="O"))
+        await settle()
+        a, b = SlowDefer(), SlowDefer()
+        ta = asyncio.create_task(s.handle(MEMBER, a, player="A", role_ids=ROLES))
+        tb = asyncio.create_task(s.handle(OTHER_MEMBER, b, player="B", role_ids=ROLES))
+        await settle()
+        self.assertTrue(a.texts("status")[0].startswith("You are #1 in line."), a.texts("status"))
+        self.assertTrue(b.texts("status")[0].startswith("You are #2 in line."), b.texts("status"))
+        for _ in range(4):
+            await settle()
+            for g in gates:
+                g.set()
+        await asyncio.gather(owner, ta, tb)
+
+    async def test_a_failed_acknowledgement_frees_the_slot(self):
+        class Broken(PingResponder):
+            async def defer(self):
+                raise RuntimeError("discord down")
+
+        s = self.service()
+        with self.assertRaises(RuntimeError):
+            await s.handle(MEMBER, Broken(), player="A", role_ids=ROLES)
+        self.assertEqual((s.waiting, s._queue, s.active_users), (0, [], set()))
+
+
 class TestStopOwnJob(ServiceCase):
     async def test_service_tracks_who_runs_the_job(self):
         run, gates, _ = self.gated()
