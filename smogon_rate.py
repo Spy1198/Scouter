@@ -2,7 +2,8 @@
 
 Starts at the current effective rate, raises it by a small step only after a run of clean responses, and on any
 403/429/PoW-challenge/timeout/slowdown halves the rate, pauses every caller and lowers the cap for the rest of the
-run. The lowered cap is persisted (smogon_rate_state.json next to the DB) and respected by later runs for 6 hours.
+run. The lowered cap is persisted (smogon_rate_state.json next to the DB) and respected by later runs for 1 hour.
+A burst of throttles (several 429s in a row) counts as ONE throttle for the cap: it is lowered once, not once per 429.
 Hard cap: env SCOUT_SMOGON_MAX_RPS (default = the starting rate, i.e. no speed-up unless the user raises it).
 """
 
@@ -18,7 +19,8 @@ logger = logging.getLogger(__name__)
 ENV_FLAG = "SCOUT_ADAPTIVE_RATE"
 ENV_MAX_RPS = "SCOUT_SMOGON_MAX_RPS"
 STATE_FILENAME = "smogon_rate_state.json"
-STATE_TTL = 6 * 3600.0  # a persisted cap expires after 6 hours
+STATE_TTL = 3600.0  # a persisted cap expires after 1 hour (was 6: one bad moment held later runs at the floor)
+BURST_WINDOW = 60.0  # throttles closer together than this belong to the same burst and lower the cap only once
 
 STEP_RPS = 0.1  # additive increase
 CLEAN_NEEDED = 20  # consecutive clean responses before each increase
@@ -103,12 +105,14 @@ class AdaptiveRateLimiter:
         self.rate = min(self.start_rps, self.cap_rps)
 
         self._next_start = 0.0
+        self._last_throttle_at: Optional[float] = None
         self._clean = 0
         self._slow_run = 0
         self._ewma: Optional[float] = None
         # report counters
         self.requests = 0
-        self.throttles = 0
+        self.throttles = 0  # bursts (what lowers the cap)
+        self.throttle_events = 0  # every throttle signal, including the extra ones inside a burst
         self.increases = 0
         self.paused_seconds = 0.0
 
@@ -181,9 +185,20 @@ class AdaptiveRateLimiter:
 
     def _throttle_locked(self, kind: str, cooldown: float) -> None:
         trigger = self.rate
-        self.throttles += 1
+        now = self._clock()
+        self.throttle_events += 1
         self._clean = 0
         self._slow_run = 0
+        in_burst = self._last_throttle_at is not None and now - self._last_throttle_at < BURST_WINDOW
+        self._last_throttle_at = now          # sliding: a storm that keeps going stays one burst
+        if in_burst:
+            # Same burst: keep everybody paused, but do not halve / lower the cap again (that is what used to compound
+            # three 429s into the 0.25 req/s floor).
+            self._pause_locked(cooldown)
+            logger.warning(f"adaptive rate: {kind} again within the same burst; cap stays {self.cap_rps:.2f}, "
+                           f"pausing {cooldown:.0f}s")
+            return
+        self.throttles += 1
         # The cap never compounds below MIN_RPS_ABS (unless the user's own cap is lower): repeated throttles
         # must not grind the crawl to ~0 req/s; the existing consecutive-429 abort is the stop condition.
         self.cap_rps = min(self.cap_rps, max(MIN_RPS_ABS, CAP_FACTOR * trigger))
@@ -200,5 +215,6 @@ class AdaptiveRateLimiter:
         with self._lock:
             return {
                 "rate": self.rate, "cap": self.cap_rps, "requests": self.requests,
-                "throttles": self.throttles, "increases": self.increases, "paused_seconds": self.paused_seconds,
+                "throttles": self.throttles, "throttle_events": self.throttle_events, "increases": self.increases,
+                "paused_seconds": self.paused_seconds,
             }
