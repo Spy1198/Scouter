@@ -90,6 +90,8 @@ class ScoutingDB:
                 conn.execute("ALTER TABLE posts ADD COLUMN post_url TEXT")
             if "text_raw" not in columns:
                 conn.execute("ALTER TABLE posts ADD COLUMN text_raw TEXT")
+            # Serves "WHERE thread_id = ? ORDER BY date" (get_posts_by_thread) without scanning the whole posts table.
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_thread ON posts(thread_id, date)")
             conn.commit()
 
     def save_replay(self, replay_id: str, format_tier: str, uploadtime: int, players: list, winner: str, log_data: dict):
