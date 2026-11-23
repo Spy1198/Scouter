@@ -142,11 +142,63 @@ class TestAIMD(unittest.TestCase):
         self.assertGreaterEqual(lim.rate, low)
         self.assertLessEqual(lim.rate, cap + 1e-9)
 
+    def test_a_burst_of_429s_counts_as_one_throttle(self):
+        ft = FakeTime()
+        lim = make(ft, max_rps=2.0)
+        drive(lim, ft, ["ok"] * 100)
+        before = lim.rate
+        drive(lim, ft, ["429", "429", "429"])             # three in a row, each ~30 s after the last
+        self.assertEqual(lim.throttles, 1)
+        self.assertEqual(lim.throttle_events, 3)
+        self.assertAlmostEqual(lim.cap_rps, 0.75 * before)    # lowered once, not three times
+        self.assertGreater(lim.cap_rps, smogon_rate.MIN_RPS_ABS)
+
+    def test_the_saved_cap_after_a_burst_is_the_single_throttle_cap(self):
+        ft = FakeTime()
+        path = os.path.join(tempfile.mkdtemp(), STATE_FILENAME)
+        lim = make(ft, max_rps=2.0, state_path=path)
+        drive(lim, ft, ["ok"] * 100)
+        before = lim.rate
+        drive(lim, ft, ["429", "429", "429"])
+        self.assertAlmostEqual(load_saved_cap(path, ft.clock), 0.75 * before)
+        self.assertGreater(load_saved_cap(path, ft.clock), smogon_rate.MIN_RPS_ABS)
+
+    def test_a_burst_still_pauses_everyone_each_time(self):
+        ft = FakeTime()
+        lim = make(ft, max_rps=2.0)
+        drive(lim, ft, ["429"])
+        t = ft.now
+        lim.record_throttle("429")                         # inside the burst
+        lim.acquire()
+        self.assertGreaterEqual(ft.now - t, smogon_rate.COOLDOWN_BLOCK)
+
+    def test_separate_bursts_still_compound_down_to_the_floor(self):
+        ft = FakeTime()
+        lim = make(ft, max_rps=2.0)
+        drive(lim, ft, ["ok"] * 100)
+        caps = []
+        for _ in range(6):
+            drive(lim, ft, ["429"])
+            caps.append(lim.cap_rps)
+            ft.advance(smogon_rate.BURST_WINDOW + 1)       # quiet for longer than a burst window
+        self.assertEqual(lim.throttles, 6)
+        self.assertEqual(caps, sorted(caps, reverse=True))
+        self.assertLess(caps[-1], caps[0])
+        self.assertGreaterEqual(lim.cap_rps, smogon_rate.MIN_RPS_ABS)
+
+    def test_a_storm_that_keeps_going_stays_one_burst(self):
+        ft = FakeTime()
+        lim = make(ft, max_rps=2.0)
+        for _ in range(8):
+            drive(lim, ft, ["429"])                        # each ~30 s after the previous: always inside the window
+        self.assertEqual(lim.throttles, 1)
+
     def test_rate_never_drops_below_floor_after_repeated_throttles(self):
         ft = FakeTime()
         lim = make(ft)
         for _ in range(10):
             drive(lim, ft, ["429"])
+            ft.advance(smogon_rate.BURST_WINDOW + 1)
         self.assertGreaterEqual(lim.rate, lim.floor_rps)
         self.assertGreaterEqual(lim.rate, smogon_rate.MIN_RPS_ABS)
         self.assertGreaterEqual(lim.cap_rps, smogon_rate.MIN_RPS_ABS)
@@ -232,7 +284,8 @@ class TestPersistence(unittest.TestCase):
         drive(lim, ft, ["ok"] * 300)
         self.assertLessEqual(lim.rate, 0.4 + 1e-9)
 
-    def test_saved_cap_expires_after_six_hours(self):
+    def test_saved_cap_expires_after_one_hour(self):
+        self.assertEqual(STATE_TTL, 3600.0)
         ft = FakeTime()
         save_cap(self.path, 0.4, ft.clock)
         ft.advance(STATE_TTL - 1)
