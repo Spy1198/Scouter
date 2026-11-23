@@ -16,7 +16,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 import discord
 from discord import app_commands
 
-from bot_config import BotConfig, ConfigError, check_subforums_file, is_authorised, load_config
+from bot_config import (BotConfig, ConfigError, check_subforums_file, has_scout_role, is_authorised, is_owner,
+                        load_config)
 import db_backup
 from db import ScoutingDB
 from drive_upload import upload_to_drive
@@ -32,6 +33,15 @@ from validation import (DEFAULT_FORMAT, DEFAULT_TIME_LIMIT, TIME_LIMITS, ScoutRe
 logger = logging.getLogger("scout.bot")
 
 NOT_AUTHORISED = "Not authorised."
+ROLE_MAX_LIMIT_SECONDS = 60 * 60  # longest time limit a role member (non-owner) may pick
+ROLE_LIMIT_MESSAGE = "Role members can pick a time limit of up to 1 hour."
+NOT_YOUR_JOB = "You can only stop your own scout."
+UNTIL_DONE_CAP = 8 * 60 * 60  # queue-estimate cap for an "Until done" job
+
+
+def member_role_ids(interaction: Any) -> Tuple[int, ...]:
+    """Role IDs of the member who ran the command (guild interactions carry them; no Members intent needed)."""
+    return tuple(r.id for r in getattr(interaction.user, "roles", ()) or ())
 
 
 def handle_scout_request(
@@ -46,9 +56,10 @@ def handle_scout_request(
     entries: Sequence[Dict[str, Any]] = (),
     today: Optional[date] = None,
     time_limit: Optional[str] = None,
+    role_ids: Sequence[int] = (),
 ) -> Tuple[bool, str, Optional[ScoutRequest]]:
-    """Allow-list first, then validation. Returns (ok, ephemeral message, request or None)."""
-    if not is_authorised(user_id, config):
+    """Allow-list (or the scout role) first, then validation. Returns (ok, ephemeral message, request or None)."""
+    if not is_authorised(user_id, config, role_ids):
         return False, NOT_AUTHORISED, None
     try:
         request = validate_request(
@@ -57,6 +68,10 @@ def handle_scout_request(
         )
     except ValidationError as e:
         return False, f"Invalid input: {e}", None
+    if not is_owner(user_id, config):
+        seconds = time_limit_seconds(request.time_limit)
+        if seconds is None or seconds > ROLE_MAX_LIMIT_SECONDS:
+            return False, ROLE_LIMIT_MESSAGE, None
     scope = "all subforums" if request.tour is None else f"{len(request.tour)} subforum(s)"
     message = (
         f"Skeleton only, nothing was run. Accepted: `{request.player}` [{request.format}] "
@@ -73,8 +88,8 @@ def handle_alt_remove(
     alt: Optional[str],
     db_path: str = os.path.join(SCOUT_DIR, DEFAULT_DB),
 ) -> str:
-    """/scout-alt-remove: allow-list, validate both names, tombstone the bot_alts row. Returns the ephemeral text."""
-    if not is_authorised(user_id, config):
+    """/scout-alt-remove: owners only, validate both names, tombstone the bot_alts row. Returns the ephemeral text."""
+    if not is_owner(user_id, config):
         return NOT_AUTHORISED
     try:
         p = validate_player(player)
@@ -94,9 +109,9 @@ def handle_alt_remove(
 
 
 def handle_status(user_id: int, config: BotConfig, state: Optional[JobState], waiting: int = 0,
-                  clock: Callable[[], float] = time.monotonic) -> str:
-    """/scout-status: allow-list, then the live counters of the running job (ephemeral text)."""
-    if not is_authorised(user_id, config):
+                  clock: Callable[[], float] = time.monotonic, role_ids: Sequence[int] = ()) -> str:
+    """/scout-status: allow-list or scout role, then the live counters of the running job (ephemeral text)."""
+    if not is_authorised(user_id, config, role_ids):
         return NOT_AUTHORISED
     if state is None:
         return "No scout is running right now."
@@ -106,12 +121,16 @@ def handle_status(user_id: int, config: BotConfig, state: Optional[JobState], wa
     return text[:CHANNEL_MESSAGE_LIMIT_STATUS]
 
 
-def handle_stop(user_id: int, config: BotConfig, running: bool, stop_file: str = STOP_FILE) -> str:
-    """/scout-stop: allow-list, then create the stop file when a job is running (ephemeral text)."""
-    if not is_authorised(user_id, config):
+def handle_stop(user_id: int, config: BotConfig, running: bool, stop_file: str = STOP_FILE, *,
+                role_ids: Sequence[int] = (), job_user_id: Optional[int] = None) -> str:
+    """/scout-stop: owners stop any job; role members only their own (ephemeral text)."""
+    owner = is_owner(user_id, config)
+    if not owner and not has_scout_role(config, role_ids):
         return NOT_AUTHORISED
     if not running:
         return "No scout is running right now."
+    if not owner and job_user_id != user_id:
+        return NOT_YOUR_JOB
     try:
         with open(stop_file, "a", encoding="utf-8"):
             pass
@@ -348,11 +367,38 @@ class ScoutService:
         self.backup_fn = backup_fn or self._default_backup
         self.semaphore = asyncio.Semaphore(1)
         self.waiting = 0  # jobs registered and not yet running
+        self.current_user_id: Optional[int] = None  # who started the running job (/scout-stop, sheet menu)
+        self.active_users: set = set()  # non-owners with a job running or queued (one each)
+        self.cooldown_until: Dict[int, float] = {}  # non-owner id -> clock() time they may scout again
+        self._queue: List[Tuple[object, float]] = []  # (ticket, longest the job may run) in line order
 
     def _default_backup(self, db_path: str) -> Any:
         if not os.path.isfile(db_path):
             return None  # nothing to back up
         return db_backup.backup_db(db_path, os.path.join(SCOUT_DIR, "backups"))
+
+    def _limit_rejection(self, user_id: int) -> Optional[str]:
+        """Role-member limits (owners are exempt): one job each, a cooldown after a finished job, a bounded queue."""
+        if user_id in self.active_users:
+            return "You already have a scout running or queued. Wait for it to finish."
+        until = self.cooldown_until.get(user_id)
+        if until is not None:
+            left = until - self.clock()
+            if left > 0:
+                return f"You can scout again in {max(1, -(-int(left) // 60))} min."
+            del self.cooldown_until[user_id]
+        if self.waiting >= self.config.max_queue:
+            return f"The queue is full ({self.waiting} waiting). Try again later."
+        return None
+
+    def _wait_estimate(self, ahead: int) -> Optional[float]:
+        """Upper bound in seconds: what is left of the running job plus the time limits of the jobs ahead."""
+        total = sum(cap for _, cap in self._queue[:ahead])
+        if self.job_deadline is not None:
+            total += max(0.0, self.job_deadline - self.clock())
+        elif not total:
+            return None
+        return total
 
     async def handle(
         self,
@@ -365,35 +411,53 @@ class ScoutService:
         since: Optional[str] = None,
         format_filter: bool = False,
         time_limit: Optional[str] = None,
+        role_ids: Sequence[int] = (),
     ) -> None:
-        # 1. allow-list, then validation (both answered ephemerally, before any defer)
+        # 1. allow-list or role, then validation (both answered ephemerally, before any defer)
         ok, message, request = handle_scout_request(
             user_id, self.config, player=player, format=format, tour=tour, since=since,
-            format_filter=format_filter, entries=self.entries, time_limit=time_limit,
+            format_filter=format_filter, entries=self.entries, time_limit=time_limit, role_ids=role_ids,
         )
         logger.info("scout request user_id=%s accepted=%s", user_id, ok)
         if not ok:
             await responder.reject(message)
             return
+        owner = is_owner(user_id, self.config)
+        if not owner:
+            refusal = self._limit_rejection(user_id)
+            if refusal:
+                await responder.reject(refusal)
+                return
+            self.active_users.add(user_id)  # registered before the first await: no second job can slip in
+        try:
+            await self._handle_accepted(user_id, owner, request, responder)
+        finally:
+            self.active_users.discard(user_id)
 
+    async def _handle_accepted(self, user_id: int, owner: bool, request: ScoutRequest, responder: Any) -> None:
         # 2. acknowledge within Discord's 3-second limit
         await responder.defer()
 
         # 3. wait for our turn. Position 1 = first job waiting behind the running one.
         self.waiting += 1
+        ticket = object()
+        cap = time_limit_seconds(request.time_limit)
+        self._queue.append((ticket, float(cap if cap is not None else UNTIL_DONE_CAP)))
         position = self.waiting if (self.semaphore.locked() or self.waiting > 1) else 0
         try:
             if position:
-                text = f"Queued at position {position}."
-                left = self.job_deadline - self.clock() if self.job_deadline is not None else 0
-                if left > LONG_JOB_NOTICE:
-                    text += f" The running job has {format_wait(left)} left."
+                text = f"You are #{position} in line."
+                estimate = self._wait_estimate(position - 1)
+                if estimate:
+                    text += f" Estimated wait: {format_wait(estimate)}."
                 await responder.status(text)
             await self.semaphore.acquire()
         finally:
             self.waiting -= 1
+            self._queue = [q for q in self._queue if q[0] is not ticket]
 
         # 4. run, always releasing the semaphore
+        self.current_user_id = user_id
         try:
             limit = time_limit_seconds(request.time_limit)
             if limit is not None and limit <= DEFAULT_TIMEOUT + 60:
@@ -413,11 +477,15 @@ class ScoutService:
                     logger.exception("backup failed")
                     await responder.status(f"Scout for `{request.player}` was not started: the database backup failed.")
                     return
-            await self._run_and_report(request, responder, user_id)
+            completed = await self._run_and_report(request, responder, user_id)
+            if completed and not owner and self.config.cooldown_seconds > 0:
+                self.cooldown_until[user_id] = self.clock() + self.config.cooldown_seconds
         finally:
+            self.current_user_id = None
             self.semaphore.release()
 
-    async def _run_and_report(self, request: ScoutRequest, responder: Any, user_id: Optional[int] = None) -> None:
+    async def _run_and_report(self, request: ScoutRequest, responder: Any, user_id: Optional[int] = None) -> bool:
+        """Runs the job and reports it. True only when it finished and a report was published (starts the cooldown)."""
         def hook(state: JobState) -> None:
             self.job_deadline = state.deadline
             self.current_state = state
@@ -450,16 +518,17 @@ class ScoutService:
         except Exception:
             logger.exception("scout runner crashed")
             await responder.status(f"Scout for `{request.player}` failed unexpectedly. Nothing was uploaded.")
-            return
+            return False
         finally:
             self.job_deadline = None
             self.current_state = None
 
-        await self._report(request, responder, outcome)
+        published = await self._report(request, responder, outcome)
         if outcome.multi and hasattr(responder, "notify"):
             await responder.notify(f"Scout for `{request.player}` is finished.")
+        return bool(published) and outcome.stop_reason != "stopped"
 
-    async def _report(self, request: ScoutRequest, responder: Any, outcome: Any) -> None:
+    async def _report(self, request: ScoutRequest, responder: Any, outcome: Any) -> bool:
         result = outcome.result
         if not is_publishable(result):
             logger.info("scout job %s not published: %s", result.job_id, result.problems)
@@ -470,7 +539,7 @@ class ScoutService:
                 if outcome.multi:
                     text = (text + "\n" + "\n".join(outcome.notes()))[:CHANNEL_MESSAGE_LIMIT]
                 await responder.status(text)
-            return
+            return False
 
         try:
             text = self.summarize_fn(result, self.db_path)
@@ -481,7 +550,7 @@ class ScoutService:
                 f"Internal error: the run's results could not be read (job {result.job_id}). "
                 "Nothing was uploaded."
             )
-            return
+            return False
 
         notes = outcome.notes()
         if notes:
@@ -489,6 +558,7 @@ class ScoutService:
             text = text[: CHANNEL_MESSAGE_LIMIT - len(extra) - 1] + "\n" + extra
         await responder.status(text)
         await self._deliver_files(result, responder)
+        return True
 
     async def _deliver_files(self, result: RunResult, responder: Any) -> None:
         filename = os.path.basename(result.xlsx_path)
@@ -518,7 +588,7 @@ class ScoutService:
 
     async def _build_menu(self, xlsx_path: str) -> Any:
         return make_sheet_menu(xlsx_path, renderer=self.renderer,
-                               allowed_user_ids=self.config.allowed_user_ids)
+                               allowed_user_ids=self.config.allowed_user_ids, requester_id=self.current_user_id)
 
 
 class ScoutBot(discord.Client):
@@ -552,7 +622,7 @@ class ScoutBot(discord.Client):
             await self.service.handle(
                 interaction.user.id, InteractionResponder(interaction),
                 player=player, format=format, tour=tour, since=since, format_filter=format_filter,
-                time_limit=time_limit,
+                time_limit=time_limit, role_ids=member_role_ids(interaction),
             )
 
         @self.tree.command(name="scout-alt-remove", description="Remove an auto-found alt from a player", guild=guild)
@@ -565,13 +635,14 @@ class ScoutBot(discord.Client):
         @self.tree.command(name="scout-status", description="Show the running scout job", guild=guild)
         async def status_command(interaction: discord.Interaction):
             text = handle_status(interaction.user.id, self.config, self.service.current_state,
-                                 self.service.waiting)
+                                 self.service.waiting, role_ids=member_role_ids(interaction))
             await InteractionResponder(interaction).reject(text)
 
         @self.tree.command(name="scout-stop", description="Stop the running scout job after its current run", guild=guild)
         async def stop_command(interaction: discord.Interaction):
             text = handle_stop(interaction.user.id, self.config, self.service.current_state is not None,
-                               self.service.stop_file)
+                               self.service.stop_file, role_ids=member_role_ids(interaction),
+                               job_user_id=self.service.current_user_id)
             await InteractionResponder(interaction).reject(text)
 
     async def setup_hook(self) -> None:

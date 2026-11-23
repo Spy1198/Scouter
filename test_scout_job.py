@@ -572,12 +572,12 @@ class TestServiceLongJob(unittest.IsolatedAsyncioTestCase):
         for _ in range(20):
             await asyncio.sleep(0)
         queued = b.texts("status")[0]
-        self.assertIn("Queued at position 1.", queued)
-        self.assertIn("up to 2 h left", queued)
+        self.assertTrue(queued.startswith("You are #1 in line."), queued)
+        self.assertIn("Estimated wait: up to 2 h", queued)
         gate.set()
         await asyncio.gather(ta, tb)
 
-    async def test_queue_message_unchanged_behind_a_short_job(self):
+    async def test_queue_message_has_an_estimate_behind_a_short_job(self):
         gate = asyncio.Event()
 
         async def run(request, **kw):
@@ -592,7 +592,7 @@ class TestServiceLongJob(unittest.IsolatedAsyncioTestCase):
         tb = asyncio.create_task(service.handle(42, b, player="Bob"))
         for _ in range(20):
             await asyncio.sleep(0)
-        self.assertEqual(b.texts("status")[0], "Queued at position 1.")
+        self.assertTrue(b.texts("status")[0].startswith("You are #1 in line. Estimated wait: up to "), b.texts("status")[0])
         gate.set()
         await asyncio.gather(ta, tb)
 

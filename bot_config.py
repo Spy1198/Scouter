@@ -8,7 +8,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional
 
 from config import SUBFORUMS_CONFIG_FILE
 
@@ -27,8 +27,15 @@ DEFAULT_ATTACH_MAX_MB = 8
 MAX_REPLAY_WORKERS = 4
 ENV_ADAPTIVE_RATE = "SCOUT_ADAPTIVE_RATE"  # opt-in: 1/true/yes turns on the adaptive Smogon rate limiter in scout.py
 ENV_SMOGON_MAX_RPS = "SCOUT_SMOGON_MAX_RPS"  # hard cap (req/s) for that limiter; unset = current rate
+ENV_ROLE_ID = "SCOUT_ROLE_ID"  # optional: members with this Discord role may use /scout and /scout-status (limited)
+ENV_MAX_QUEUE = "SCOUT_MAX_QUEUE"  # optional: most jobs allowed to wait behind the running one (role members only)
+ENV_COOLDOWN_MINUTES = "SCOUT_USER_COOLDOWN_MINUTES"  # optional: minutes a role member waits after a finished job
+DEFAULT_MAX_QUEUE = 5
+DEFAULT_COOLDOWN_MINUTES = 10
+MAX_QUEUE_LIMIT = 50
 _ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS, ENV_SKIP_OFFFORMAT, ENV_REPLAY_WORKERS,
-              ENV_PAIRING_FIRST, ENV_ATTACH_MAX_MB, ENV_ADAPTIVE_RATE, ENV_SMOGON_MAX_RPS)
+              ENV_PAIRING_FIRST, ENV_ATTACH_MAX_MB, ENV_ADAPTIVE_RATE, ENV_SMOGON_MAX_RPS,
+              ENV_ROLE_ID, ENV_MAX_QUEUE, ENV_COOLDOWN_MINUTES)
 
 
 class ConfigError(Exception):
@@ -47,6 +54,9 @@ class BotConfig:
     attach_max_mb: int = DEFAULT_ATTACH_MAX_MB
     adaptive_rate: bool = False
     smogon_max_rps: Optional[float] = None
+    role_id: Optional[int] = None  # None: only the allow-list may use the bot
+    max_queue: int = DEFAULT_MAX_QUEUE
+    cooldown_seconds: float = DEFAULT_COOLDOWN_MINUTES * 60.0
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -124,7 +134,21 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
         if not 0 < max_rps < float("inf"):
             raise ConfigError(f"{ENV_SMOGON_MAX_RPS} must be a positive number.")
 
+    role_text = merged.get(ENV_ROLE_ID, "").strip()
+    role_id = _parse_int(ENV_ROLE_ID, role_text) if role_text else None
+
+    queue_text = merged.get(ENV_MAX_QUEUE, "").strip()
+    max_queue = _parse_int(ENV_MAX_QUEUE, queue_text) if queue_text else DEFAULT_MAX_QUEUE
+    if not 1 <= max_queue <= MAX_QUEUE_LIMIT:
+        raise ConfigError(f"{ENV_MAX_QUEUE} must be between 1 and {MAX_QUEUE_LIMIT}.")
+
+    cool_text = merged.get(ENV_COOLDOWN_MINUTES, "").strip()
+    cooldown_minutes = _parse_int(ENV_COOLDOWN_MINUTES, cool_text) if cool_text else DEFAULT_COOLDOWN_MINUTES
+    if cooldown_minutes > 24 * 60:
+        raise ConfigError(f"{ENV_COOLDOWN_MINUTES} must be at most 1440.")
+
     return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed,
+                     role_id=role_id, max_queue=max_queue, cooldown_seconds=cooldown_minutes * 60.0,
                      adaptive_rate=_parse_flag(merged.get(ENV_ADAPTIVE_RATE)),
                      smogon_max_rps=max_rps,
                      bot_alts=_parse_flag(merged.get(ENV_BOT_ALTS)),
@@ -134,8 +158,18 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
                      attach_max_mb=attach_mb)
 
 
-def is_authorised(user_id: int, config: BotConfig) -> bool:
+def is_owner(user_id: int, config: BotConfig) -> bool:
+    """On the allow-list (SCOUT_ALLOWED_USER_IDS): every command, no queue limits."""
     return user_id in config.allowed_user_ids
+
+
+def has_scout_role(config: BotConfig, role_ids: Iterable[int] = ()) -> bool:
+    return config.role_id is not None and config.role_id in set(role_ids)
+
+
+def is_authorised(user_id: int, config: BotConfig, role_ids: Iterable[int] = ()) -> bool:
+    """May use /scout and /scout-status: an owner, or a member holding the configured role."""
+    return is_owner(user_id, config) or has_scout_role(config, role_ids)
 
 
 def check_subforums_file(

@@ -32,18 +32,20 @@ class SheetSelect(discord.ui.Select):
 
 class SheetSelectView(discord.ui.View):
     def __init__(self, xlsx_path: str, renderer: SheetRenderer, allowed_user_ids: FrozenSet[int],
-                 *, timeout: float = MENU_TIMEOUT):
+                 *, timeout: float = MENU_TIMEOUT, requester_id: Optional[int] = None):
         super().__init__(timeout=timeout)
         self.xlsx_path = xlsx_path
         self.renderer = renderer
         self.allowed_user_ids = frozenset(allowed_user_ids)
+        self.requester_id = requester_id  # who ran the scout: may use this menu without being an owner
         self.message: Optional[Any] = None  # set by the poster, so on_timeout can grey the menu out
         self.select = SheetSelect()
         self.add_item(self.select)
         self._no_mentions = discord.AllowedMentions.none()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id in self.allowed_user_ids:
+        if interaction.user.id in self.allowed_user_ids or (
+                self.requester_id is not None and interaction.user.id == self.requester_id):
             return True
         await interaction.response.send_message("Not authorised.", ephemeral=True)
         return False
@@ -114,9 +116,9 @@ class SheetSelectView(discord.ui.View):
                     f.close()  # never leave handles open, whatever happened inside send()
 
 
-def make_sheet_menu(xlsx_path: str, *, renderer: SheetRenderer,
-                    allowed_user_ids: FrozenSet[int]) -> Optional[SheetSelectView]:
+def make_sheet_menu(xlsx_path: str, *, renderer: SheetRenderer, allowed_user_ids: FrozenSet[int],
+                    requester_id: Optional[int] = None) -> Optional[SheetSelectView]:
     """The dropdown for a finished report, or None when the workbook is not on disk."""
     if not xlsx_path or not os.path.isfile(xlsx_path):
         return None
-    return SheetSelectView(xlsx_path, renderer, allowed_user_ids)
+    return SheetSelectView(xlsx_path, renderer, allowed_user_ids, requester_id=requester_id)
