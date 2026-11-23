@@ -2785,5 +2785,11 @@ class TestYieldFirstSubforumOrder(unittest.TestCase):
         self.assertEqual([v.split(".")[-1].strip("/") for v in visited][:8], self.AGREED)
 
 
+# Tests must never open the real scout.db (see test_support.py).
+from test_support import isolate_default_db  # noqa: E402
+
+setUpModule, tearDownModule = isolate_default_db()
+
+
 if __name__ == "__main__":
     unittest.main()
