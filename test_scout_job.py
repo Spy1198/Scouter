@@ -3,6 +3,7 @@
 Fake runner, fake clock and fake sleep: nothing really waits, nothing is crawled.
 """
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import asyncio
 import dataclasses
 import os

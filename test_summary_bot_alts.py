@@ -1,5 +1,6 @@
 """Summary lines for bot-found alts (5.5). Absent or empty bot_alts must leave the output unchanged."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import unittest
 
 from scout_runner import RunResult

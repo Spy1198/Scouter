@@ -1,5 +1,6 @@
 """Tests for scout_batch.py: fake scout_cli.main (scripted output) and the real scout_cli.main with a fake runner.
 No network, no database, no real sleeping."""
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import io
 import os
 import tempfile

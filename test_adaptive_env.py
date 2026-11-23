@@ -1,6 +1,7 @@
 """SCOUT_ADAPTIVE_RATE / SCOUT_SMOGON_MAX_RPS reach the scout child process; every other SCOUT_* variable and the
 bot token stay stripped. Fake envs and a fake spawn only: no network, no real DB, no real subprocess."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
 import tempfile
 import unittest

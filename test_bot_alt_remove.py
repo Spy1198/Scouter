@@ -1,5 +1,6 @@
 """/scout-alt-remove (5.6): allow-list, validation, bot_alts tombstone only. Temp DBs only."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
 import tempfile
 import unittest

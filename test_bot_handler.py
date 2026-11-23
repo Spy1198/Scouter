@@ -4,6 +4,7 @@ A fake responder, fake runner, fake uploader and fake renderer are injected: no 
 no Discord connection.
 """
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import asyncio
 import os
 import tempfile

@@ -1,5 +1,6 @@
 """Tests for scout_cli (terminal long job). Fake runners only: no network, no real DB, no real sleeping."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import io
 import os
 import tempfile

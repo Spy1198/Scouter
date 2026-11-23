@@ -3,6 +3,7 @@
 Covers: matcher.extract_replay_id / to_unix_timestamp, crawler.parse_since_timestamp / extract_round_label /
 load_subforums_from_config / extract_replay_links, excel_writer.extract_species.
 """
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import json
 import os
 import tempfile

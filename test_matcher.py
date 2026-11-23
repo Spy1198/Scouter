@@ -10,6 +10,7 @@ Plus additional edge cases: dual-source merging (search + forum), corrupted logs
 and bracketed clan tag normalization.
 """
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
 import unittest
 from matcher import (

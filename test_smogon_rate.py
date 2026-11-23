@@ -1,6 +1,7 @@
 """Tests for the adaptive Smogon rate limiter. Fake clock/sleep/session and temp dirs only: no network, never the
 real scout.db. Run with: python -m unittest test_smogon_rate -v < /dev/null"""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import json
 import os
 import tempfile

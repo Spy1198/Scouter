@@ -44,6 +44,7 @@ def seed_db(db: ScoutingDB) -> None:
 def run_scenarios(**extra):
     """Runs the plain and user-alt scenarios on fresh DBs; returns JSON-safe, key-sorted output."""
     out = {}
+    extra.setdefault("auto_confirm", True)  # never reach the "Fetch missing replay logs?" prompt
     for name, kwargs in (("plain", {}), ("user_alt", {"user_alts": ["Me Ember"]})):
         with tempfile.TemporaryDirectory() as tmp:
             db = ScoutingDB(os.path.join(tmp, "t.db"))
@@ -88,6 +89,7 @@ class BotAltsCase(unittest.TestCase):
         return []
 
     def run_it(self, discoverer=None, **kw):
+        kw.setdefault("auto_confirm", True)  # never reach the "Fetch missing replay logs?" prompt
         return run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
                             log_fetcher=lambda *a, **k: {}, alt_discoverer=discoverer, **kw)
 
@@ -255,7 +257,8 @@ class TestProbableAltHintPipeline(BotAltsCase):
         off = run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
                            log_fetcher=lambda *a, **k: {}, auto_confirm=True)
         on = run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
-                          log_fetcher=lambda *a, **k: {}, bot_alts=True, alt_discoverer=lambda **k: [])
+                          log_fetcher=lambda *a, **k: {}, bot_alts=True, alt_discoverer=lambda **k: [],
+                          auto_confirm=True)
         reasons = lambda res: [m["why_not_counted"] for m in res["unconfirmed"] if "uuriwkjod" in
                                "".join(to_id(p) for p in m.get("players", []))]
         self.assertTrue(reasons(off) and all("Probable alt" not in r for r in reasons(off)))
@@ -265,6 +268,7 @@ class TestProbableAltHintPipeline(BotAltsCase):
 
 
 # Tests must never open the real scout.db (see test_support.py).
+import test_support  # noqa: E402,F401  (installs the stdin guard)
 from test_support import isolate_default_db  # noqa: E402
 
 setUpModule, tearDownModule = isolate_default_db()

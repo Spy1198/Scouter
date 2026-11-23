@@ -1,5 +1,6 @@
 """Tests for /scout-status, /scout-stop, the finish ping, the attach fallback, backup guard and pairing-first switch."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
 import tempfile
 import unittest

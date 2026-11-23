@@ -1,5 +1,6 @@
 """Unit tests for drive_upload.py. A fake rclone (injected spawn, or a local shell script): no network."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import asyncio
 import os
 import stat

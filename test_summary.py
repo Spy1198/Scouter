@@ -1,5 +1,6 @@
 """Unit tests for summary.py. Fixture dicts and temp SQLite files only: no network, no scout run."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
 import sqlite3
 import tempfile

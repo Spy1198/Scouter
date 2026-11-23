@@ -1,5 +1,6 @@
 """Tests for discover_alts policy."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import unittest
 from unittest import mock
 

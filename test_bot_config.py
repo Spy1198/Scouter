@@ -1,5 +1,6 @@
 """Unit tests for bot_config.py and the bot.py request handler. No network, no Discord connection."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import json
 import os
 import tempfile

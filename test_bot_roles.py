@@ -3,6 +3,7 @@
 Owners (SCOUT_ALLOWED_USER_IDS) keep every command and are exempt from the role limits. Members with the
 configured role may use /scout and /scout-status, and may stop only their own job. No network, no Discord.
 """
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import asyncio
 import os
 import tempfile

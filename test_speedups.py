@@ -1,6 +1,7 @@
 """Tests for the long-scout speed-ups: A1 subforum filter, B parallel replay-log fetches, C crawl-plan ETA and the
 no-new-games warning, D scaled run limit, E long continuation runs. Fake DB / fetchers / clock: no network."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import json
 import os
 import random

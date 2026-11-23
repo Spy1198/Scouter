@@ -1,6 +1,7 @@
 """Runner-side tests for the long-job features: cached-only report command line, forum-cap detection,
 marker rules, live progress counters. Fake subprocess; no network."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import asyncio
 import os
 import re

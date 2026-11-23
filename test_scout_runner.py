@@ -1,5 +1,6 @@
 """Unit tests for scout_runner.py. A fake subprocess is injected, so no scout.py run, no network."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import asyncio
 import json
 import os

@@ -9,10 +9,53 @@ read (and could write) it, and took over an hour. Modules that call scout.main()
 
 so those calls get a throw-away database in a temp folder instead.
 """
+import builtins
+import io
 import os
 import shutil
+import sys
 import tempfile
 from unittest import mock
+
+
+class StdinReadError(AssertionError):
+    """A test tried to read from stdin (input() / sys.stdin.read*); patch the prompt in the test instead."""
+
+
+class _NoStdin(io.StringIO):
+    """Stand-in for sys.stdin: never a terminal, always empty, and any read fails loudly instead of blocking."""
+
+    def isatty(self):
+        return False
+
+    def _refuse(self, *a, **k):
+        raise StdinReadError("test read from stdin; patch input()/sys.stdin or pass auto_confirm=True")
+
+    read = readline = readlines = _refuse
+
+
+def _refusing_input(prompt=""):
+    raise StdinReadError(f"test called input({prompt!r}); patch builtins.input in the test")
+
+
+_guard = {"installed": False}
+
+
+def install_stdin_guard():
+    """Make a test run unable to block on stdin, even in a real terminal (idempotent, process-wide).
+
+    sys.stdin becomes a non-tty that errors on read, and builtins.input raises. Tests that exercise a prompt
+    patch both explicitly (mock.patch("builtins.input", ...) and mock.patch("sys.stdin")); those patches win.
+    Importing this module installs the guard, so `import test_support` in a test module is enough.
+    """
+    if _guard["installed"]:
+        return
+    _guard["installed"] = True
+    sys.stdin = _NoStdin()
+    builtins.input = _refusing_input
+
+
+install_stdin_guard()
 
 
 def isolate_default_db():

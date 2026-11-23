@@ -1,5 +1,6 @@
 """Unit tests for sheet_menu.py and the bot.py wiring of the sheet menu. No network, no Discord connection."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
 import tempfile
 import unittest

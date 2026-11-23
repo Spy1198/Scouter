@@ -1,5 +1,6 @@
 """Runner wiring for bot alts: argv flags, deadline arithmetic, default OFF. Fake subprocess, no network."""
 
+import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import unittest
 from unittest.mock import patch
 
