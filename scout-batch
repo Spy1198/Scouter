@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Batch scout: ./scout-batch players.txt FORMAT [--since YYYY-MM-DD] [--cache-only] ...
+# Runs every player through scout-cli, one after another; stops cleanly on 3 Smogon blocks in a row. See scout_batch.py.
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+exec .venv/bin/python scout_batch.py "$@"
