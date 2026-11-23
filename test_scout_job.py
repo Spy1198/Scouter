@@ -8,6 +8,7 @@ import dataclasses
 import os
 import tempfile
 import unittest
+import unittest.mock
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
@@ -99,14 +100,84 @@ class TestDefaultBehavesLikeToday(JobTestCase):
         self.assertEqual(out.notes(), [])
         self.assertFalse(out.report_run)
 
-    async def test_timeout_in_default_mode_stays_a_plain_failure(self):
-        out = await self.job([res(("timeout",))], limit="15 min (default)")
-        self.assertEqual(len(self.runner.calls), 1)
+    async def test_timeout_in_default_mode_builds_the_report_from_the_cache(self):
+        # Changed from "stays a plain failure": the timed-out run's cached work is published through one cache-only report run.
+        report = res(tier="report")
+        out = await self.job([res(("timeout",)), report], limit="15 min (default)")
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(self.runner.calls[0], {"timeout": 840})                    # the first run is unchanged
+        self.assertEqual(self.runner.calls[1].get("tier"), "report")
+        self.assertFalse(self.runner.calls[1].get("write_marker_on_clean", True))   # a partial report must not mark the player done
+        self.assertIs(out.result, report)
+        self.assertTrue(out.report_run)
+        self.assertTrue(is_publishable(out.result))
+
+    async def test_timeout_then_failed_report_is_still_a_plain_failure(self):
+        out = await self.job([res(("timeout",)), res(("timeout",), tier="report")], limit="15 min (default)")
+        self.assertEqual(len(self.runner.calls), 2)
         self.assertFalse(is_publishable(out.result))
+
+    async def test_a_crash_in_the_report_run_leaves_the_plain_timeout_failure(self):
+        calls = []
+
+        async def run(request, **kw):
+            calls.append(kw)
+            self.clock.t += 840
+            if len(calls) == 1:
+                return res(("timeout",))
+            raise RuntimeError("boom")
+
+        with unittest.mock.patch.object(scout_job.logger, "exception"):
+            out = await run_job(req(), run, limit_seconds=900, clock=self.clock, sleep=self.clock.sleep, stop_file=self.stop_file,
+                                backstop_grace=5, first_tier_fn=lambda p: "cold", block_retries=0)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(is_publishable(out.result))
+
+    async def test_a_hung_runner_is_not_retried(self):
+        calls = []
+
+        async def run(request, **kw):
+            calls.append(kw)
+            await asyncio.sleep(3600)
+
+        out = await run_job(req(), run, limit_seconds=900, run_timeout=0.05, backstop_grace=0.05,
+                            stop_file=self.stop_file, first_tier_fn=lambda p: "cold", block_retries=0)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(out.backstop_timeout)
+
+    async def test_other_failures_in_default_mode_do_not_trigger_a_report_run(self):
+        for problems in (("rate_limited",), ("pow_gate",), ("no_xlsx",)):
+            out = await self.job([res(problems)], limit="15 min (default)")
+            self.assertEqual(len(self.runner.calls), 1, problems)
+            self.assertFalse(out.report_run)
 
     async def test_bot_alts_flag_only_when_on(self):
         await self.job([res()], limit="15 min (default)", bot_alts=True)
         self.assertEqual(self.runner.calls, [{"timeout": 840, "bot_alts": True}])
+
+
+class TestBotPublishesAfterADefaultTimeout(unittest.IsolatedAsyncioTestCase):
+    async def test_a_cold_player_that_times_out_still_gets_a_report_and_no_failure_message(self):
+        from test_bot_handler import FakeResponder, make_result
+        calls = []
+
+        async def run(request, *, timeout, **kw):
+            calls.append(kw.get("tier"))
+            if len(calls) == 1:
+                return make_result(problems=("timeout",), xlsx_path="", results=None, tier="cold")
+            return make_result(problems=("crawl_capped",), tier="report")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        service = ScoutService(CONFIG, ENTRIES, run_fn=run, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
+                               db_path=os.path.join(tmp.name, "absent.db"), stop_file=os.path.join(tmp.name, "stop"))
+        r = FakeResponder()
+        await service.handle(42, r, player="Alice")
+        self.assertEqual(calls, [None, "report"])
+        statuses = r.texts("status")
+        self.assertFalse(any("timed out" in t for t in statuses), statuses)
+        self.assertTrue(statuses[-1].startswith("Scout results"))
+        self.assertEqual(len(r.texts("post")), 1)                                  # the Excel link
 
 
 class TestAutoContinue(JobTestCase):

@@ -74,7 +74,7 @@ class FakeRunner:
         self.exc = exc
         self.calls = []
 
-    async def __call__(self, request, *, timeout):
+    async def __call__(self, request, *, timeout, **kw):
         self.calls.append((request, timeout))
         if self.exc:
             raise self.exc
