@@ -64,7 +64,7 @@ class TestPingAndAttach(ServiceTestCase):
 
     async def run_with(self, limit, cfg=CONFIG, uploader=None, **mk):
         runner = KwargsRunner(make_result(xlsx_path=self.xlsx, **mk))
-        service = bot.ScoutService(cfg, ENTRIES, run_fn=runner, upload_fn=uploader or self.uploader,
+        service = bot.ScoutService(cfg, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=uploader or self.uploader,
                                    render_fn=self.renderer, db_path=self.db_path, backup_fn=lambda p: None)
         r = PingResponder()
         await service.handle(42, r, player="Alice", time_limit=limit)
@@ -90,7 +90,7 @@ class TestPingAndAttach(ServiceTestCase):
         def refuse(path):
             raise db_backup.BackupError("only 1.0 GB of disk space is free (need 5 GB)")
         runner = KwargsRunner(make_result())
-        service = bot.ScoutService(CONFIG, ENTRIES, run_fn=runner, upload_fn=self.uploader,
+        service = bot.ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=self.uploader,
                                    render_fn=self.renderer, db_path=self.db_path, backup_fn=refuse)
         r = PingResponder()
         await service.handle(42, r, player="Alice", time_limit="2 hours")
@@ -101,7 +101,7 @@ class TestPingAndAttach(ServiceTestCase):
     async def test_backup_not_called_for_default_job(self):
         calls = []
         runner = KwargsRunner(make_result())
-        service = bot.ScoutService(CONFIG, ENTRIES, run_fn=runner, upload_fn=self.uploader,
+        service = bot.ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=self.uploader,
                                    render_fn=self.renderer, db_path=self.db_path, backup_fn=calls.append)
         await service.handle(42, PingResponder(), player="Alice")
         self.assertEqual(calls, [])
@@ -129,7 +129,7 @@ class TestPairingFirst(ServiceTestCase):
         for on in (False, True):
             cfg = BotConfig(token="T", guild_id=1, allowed_user_ids=frozenset({42}), pairing_first=on)
             runner = KwargsRunner(make_result())
-            service = bot.ScoutService(cfg, ENTRIES, run_fn=runner, upload_fn=self.uploader,
+            service = bot.ScoutService(cfg, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=self.uploader,
                                        render_fn=self.renderer, db_path=self.db_path)
             await service.handle(42, FakeResponder(), player="Alice")
             self.assertEqual(runner.kwargs[0].get("pairing_first"), True if on else None)

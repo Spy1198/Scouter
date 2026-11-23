@@ -121,7 +121,7 @@ class ServiceTestCase(unittest.IsolatedAsyncioTestCase):
     def make_service(self, **kw):
         args = dict(run_fn=self.runner, upload_fn=self.uploader, render_fn=self.renderer, db_path=self.db_path)
         args.update(kw)
-        return ScoutService(CONFIG, ENTRIES, **args)
+        return ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", **args)
 
     async def go(self, service=None, user_id=42, **params):
         service = service or self.make_service()
@@ -169,7 +169,7 @@ class TestHappyPath(ServiceTestCase):
         self.assertEqual(service.waiting, 0)
 
     async def test_default_stubs_post_host_path_note(self):
-        service = ScoutService(CONFIG, ENTRIES, run_fn=self.runner, upload_fn=FakeUploader(link=None),
+        service = ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=self.runner, upload_fn=FakeUploader(link=None),
                                db_path=self.db_path)  # upload "fails" (returns None); the render stub stays real
         _, r = await self.go(service)
         self.assertEqual(r.texts("post"),
@@ -610,7 +610,7 @@ class TestInteractionResponderExpiry(unittest.IsolatedAsyncioTestCase):
 
     async def test_service_posts_summary_and_link_via_channel_when_expired(self):
         i = make_interaction(age=timedelta(minutes=14, seconds=30))
-        service = ScoutService(CONFIG, ENTRIES, run_fn=FakeRunner(),
+        service = ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=FakeRunner(),
                                upload_fn=FakeUploader(link="https://drive.example/file"),
                                render_fn=FakeRenderer(), db_path="/nonexistent/scout.db")
         await service.handle(42, InteractionResponder(i), player="Alice")
@@ -640,7 +640,7 @@ class TestBotAltsSwitch(ServiceTestCase):
     async def _run(self, on, tier):
         cfg = BotConfig(token="T", guild_id=1, allowed_user_ids=frozenset({42}), bot_alts=on)
         runner = KwargsRunner(make_result(tier=tier))
-        service = ScoutService(cfg, ENTRIES, run_fn=runner, upload_fn=self.uploader,
+        service = ScoutService(cfg, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=self.uploader,
                                render_fn=self.renderer, db_path=self.db_path)
         await service.handle(42, FakeResponder(), player="Alice")
         return runner.kwargs

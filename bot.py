@@ -21,9 +21,9 @@ from bot_config import (BotConfig, ConfigError, check_subforums_file, has_scout_
 import db_backup
 from db import ScoutingDB
 from drive_upload import upload_to_drive
-from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, format_progress, format_wait,
-                       is_publishable, run_job)
-from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, run_scout
+from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, auto_chunk_limit, format_progress,
+                       format_wait, is_publishable, limit_label_for, run_job)
+from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, choose_tier, run_scout
 from sheet_menu import make_sheet_menu
 from sheet_render import SheetRenderer
 from summary import summarize
@@ -349,6 +349,7 @@ class ScoutService:
         clock: Callable[[], float] = time.monotonic,
         progress_interval: float = 30,
         backup_fn: Optional[Callable[[str], Any]] = None,
+        first_tier_fn: Callable[[str], str] = choose_tier,
     ):
         self.config = config
         self.entries = list(entries)
@@ -365,6 +366,7 @@ class ScoutService:
         self.job_deadline: Optional[float] = None  # clock() time the running job must be over by
         self.current_state: Optional[JobState] = None  # live state of the running job (/scout-status)
         self.backup_fn = backup_fn or self._default_backup
+        self.first_tier_fn = first_tier_fn  # "cold"/"cached": a cold player with the default limit runs as chunked work
         self.semaphore = asyncio.Semaphore(1)
         self.waiting = 0  # jobs registered and not yet running
         self.current_user_id: Optional[int] = None  # who started the running job (/scout-stop, sheet menu)
@@ -440,7 +442,7 @@ class ScoutService:
         #    still acknowledging the first of them.
         self.waiting += 1
         ticket = object()
-        cap = time_limit_seconds(request.time_limit)
+        cap = self._effective_limit(request)
         self._queue.append((ticket, float(cap if cap is not None else UNTIL_DONE_CAP)))
         position = self.waiting if (self.semaphore.locked() or self.waiting > 1) else 0
         ahead = position - 1
@@ -462,13 +464,16 @@ class ScoutService:
         # 4. run, always releasing the semaphore
         self.current_user_id = user_id
         try:
-            limit = time_limit_seconds(request.time_limit)
+            limit = self._effective_limit(request)  # a cold player on the default limit becomes 30 min of chunks
             if limit is not None and limit <= DEFAULT_TIMEOUT + 60:
                 await responder.status(f"Running scout for `{request.player}`. This can take several minutes.")
             else:
-                until = "until done (up to 8 hours)" if limit is None else f"for up to {request.time_limit}"
+                until = ("until done (up to 8 hours)" if limit is None
+                         else f"for up to {limit_label_for(limit, request.time_limit)}")
+                cold_note = (" `%s` has no cached data yet, so the default 15 minutes were extended to run in chunks."
+                             % request.player if limit != time_limit_seconds(request.time_limit) else "")
                 await responder.status(f"Running scout for `{request.player}` {until}. "
-                                       "It continues automatically; progress is posted below.")
+                                       f"It continues automatically; progress is posted below.{cold_note}")
             if limit is None or limit > DEFAULT_TIMEOUT + 60:  # long job: back up the database first
                 try:
                     await asyncio.get_running_loop().run_in_executor(None, self.backup_fn, self.db_path)
@@ -480,14 +485,18 @@ class ScoutService:
                     logger.exception("backup failed")
                     await responder.status(f"Scout for `{request.player}` was not started: the database backup failed.")
                     return
-            completed = await self._run_and_report(request, responder, user_id)
+            completed = await self._run_and_report(request, responder, user_id, limit)
             if completed and not owner and self.config.cooldown_seconds > 0:
                 self.cooldown_until[user_id] = self.clock() + self.config.cooldown_seconds
         finally:
             self.current_user_id = None
             self.semaphore.release()
 
-    async def _run_and_report(self, request: ScoutRequest, responder: Any, user_id: Optional[int] = None) -> bool:
+    def _effective_limit(self, request: ScoutRequest) -> Optional[int]:
+        return auto_chunk_limit(time_limit_seconds(request.time_limit), request.player, self.first_tier_fn)
+
+    async def _run_and_report(self, request: ScoutRequest, responder: Any, user_id: Optional[int] = None,
+                              limit: Optional[int] = None) -> bool:
         """Runs the job and reports it. True only when it finished and a report was published (starts the cooldown)."""
         def hook(state: JobState) -> None:
             self.job_deadline = state.deadline
@@ -511,7 +520,8 @@ class ScoutService:
             # cancels a hung runner (which also kills the process).
             outcome = await run_job(
                 request, self.run_fn,
-                limit_seconds=time_limit_seconds(request.time_limit),
+                limit_seconds=limit if limit is not None else self._effective_limit(request),
+                first_tier_fn=self.first_tier_fn,
                 run_timeout=self.run_timeout, backstop_grace=self.backstop_grace,
                 bot_alts=self.config.bot_alts, clock=self.clock, sleep=self.sleep,
                 stop_file=self.stop_file, pause=self.pause,

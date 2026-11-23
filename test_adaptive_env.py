@@ -112,7 +112,7 @@ class TestBotPassesAdaptiveEnv(unittest.IsolatedAsyncioTestCase):
         from test_scout_job import FakeResponder
         config = BotConfig(token=TOKEN, guild_id=1, allowed_user_ids=frozenset({42}), **cfg)
         runner = KwargsRunner(make_result())
-        service = ScoutService(config, ENTRIES, run_fn=runner, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
+        service = ScoutService(config, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
                                db_path="/nonexistent/scout.db")
         await service.handle(42, FakeResponder(), player="Alice")
         return runner.kwargs[0]

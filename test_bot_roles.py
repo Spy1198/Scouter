@@ -136,7 +136,7 @@ class ServiceCase(unittest.IsolatedAsyncioTestCase):
         args = dict(run_fn=self.runner, upload_fn=FakeUploader(), render_fn=FakeRenderer(), db_path=self.db_path,
                     stop_file=self.stop_file, clock=lambda: self.now[0])
         args.update(kw)
-        return ScoutService(CFG, ENTRIES, **args)
+        return ScoutService(CFG, ENTRIES, first_tier_fn=lambda p: "cached", **args)
 
     async def go(self, service, user, roles=ROLES, **params):
         r = PingResponder()  # also handles the progress messages of multi-run jobs
@@ -270,7 +270,7 @@ class TestCooldown(ServiceCase):
 
     async def test_cooldown_zero_disables_it(self):
         cfg = BotConfig(token="t", guild_id=1, allowed_user_ids=frozenset({OWNER}), role_id=ROLE, cooldown_seconds=0.0)
-        s = ScoutService(cfg, ENTRIES, run_fn=self.runner, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
+        s = ScoutService(cfg, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=self.runner, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
                          db_path=self.db_path, stop_file=self.stop_file)
         await self.go(s, MEMBER)
         self.assertNotIn(MEMBER, s.cooldown_until)
@@ -418,7 +418,7 @@ class TestMenuAccess(unittest.IsolatedAsyncioTestCase):
 
     async def test_service_menu_is_built_for_the_requester(self):
         with tempfile.NamedTemporaryFile(suffix=".xlsx") as f:
-            s = ScoutService(CFG, ENTRIES)
+            s = ScoutService(CFG, ENTRIES, first_tier_fn=lambda p: "cached")
             s.current_user_id = MEMBER
             view = await s._build_menu(f.name)
             self.assertEqual(view.requester_id, MEMBER)
