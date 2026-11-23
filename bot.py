@@ -435,19 +435,22 @@ class ScoutService:
             self.active_users.discard(user_id)
 
     async def _handle_accepted(self, user_id: int, owner: bool, request: ScoutRequest, responder: Any) -> None:
-        # 2. acknowledge within Discord's 3-second limit
-        await responder.defer()
-
-        # 3. wait for our turn. Position 1 = first job waiting behind the running one.
+        # 2. take our place in line BEFORE the first await: the queue-full and one-job checks in handle() run just before
+        #    this with no await in between, so concurrent requests cannot all slip past the cap while Discord is
+        #    still acknowledging the first of them.
         self.waiting += 1
         ticket = object()
         cap = time_limit_seconds(request.time_limit)
         self._queue.append((ticket, float(cap if cap is not None else UNTIL_DONE_CAP)))
         position = self.waiting if (self.semaphore.locked() or self.waiting > 1) else 0
+        ahead = position - 1
         try:
+            # 3. acknowledge within Discord's 3-second limit, then wait for our turn (position 1 = first job waiting
+            #    behind the running one).
+            await responder.defer()
             if position:
                 text = f"You are #{position} in line."
-                estimate = self._wait_estimate(position - 1)
+                estimate = self._wait_estimate(ahead)
                 if estimate:
                     text += f" Estimated wait: {format_wait(estimate)}."
                 await responder.status(text)
