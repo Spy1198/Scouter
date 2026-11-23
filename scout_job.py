@@ -21,6 +21,7 @@ from validation import DEFAULT_TIME_LIMIT, ScoutRequest, time_limit_seconds
 logger = logging.getLogger("scout.job")
 
 DEFAULT_LIMIT_SECONDS = time_limit_seconds(DEFAULT_TIME_LIMIT)  # 15 min: a single run, like before
+COLD_CHUNK_SECONDS = 30 * 60  # a default-limit job for a player without cached data runs as chunked work for this long
 PAUSE_BETWEEN_RUNS = 30  # seconds between runs
 SAFETY_CEILING = 8 * 3600  # "Until done" never runs longer than this
 MAX_RUNS = 20  # lower bound of the run limit; longer time limits scale it up (see scaled_max_runs)
@@ -62,6 +63,26 @@ def continuation_fetch_cap(timeout: float) -> int:
     """
     avail = timeout - RUN_OVERHEAD_SECONDS - FETCH_SAFETY_MARGIN - CONT_REQUEST_BUDGET * SECONDS_PER_REQUEST_P90
     return int(max(LONG_CAPS[1], min(CONT_FETCH_MAX, math.floor(avail / SECONDS_PER_FETCH))))
+
+
+def auto_chunk_limit(limit_seconds: Optional[int], player: str,
+                     first_tier_fn: Callable[[str], str] = choose_tier) -> Optional[int]:
+    """The limit a job really gets: a default (15 min) request for a cold player becomes 30 minutes of chunked work.
+
+    A cold player's first run (crawl + ~150 s fixed cost on the big DB) does not fit the single 840 s run of the
+    default limit. Longer limits already run in chunks with progress, so the default is upgraded to the shortest of
+    those (30 min, well inside the 1 hour role cap). Marked (cached) players and every explicit longer limit are unchanged.
+    """
+    if limit_seconds == DEFAULT_LIMIT_SECONDS and first_tier_fn(player) == "cold":
+        return COLD_CHUNK_SECONDS
+    return limit_seconds
+
+
+def limit_label_for(seconds: Optional[int], requested: str) -> str:
+    """Label for the limit a job runs with: the requested one, or '30 min' after the cold-player upgrade."""
+    if seconds == time_limit_seconds(requested):
+        return requested
+    return f"{int(seconds // 60)} min" if seconds is not None else requested
 
 
 def is_publishable(result: RunResult) -> bool:
@@ -271,13 +292,15 @@ async def run_job(
     block_retries: int = BLOCK_RETRIES,
     first_tier_fn: Callable[[str], str] = choose_tier,  # "cold"/"cached" for run 1 (cold becomes the long tier)
 ) -> JobOutcome:
+    limit_seconds = auto_chunk_limit(limit_seconds, request.player, first_tier_fn)  # no-op for an already upgraded limit
+    limit_label = limit_label_for(limit_seconds, request.time_limit)
     multi = limit_seconds is None or limit_seconds > DEFAULT_LIMIT_SECONDS
     effective = ceiling if limit_seconds is None else min(limit_seconds, ceiling)
     if max_runs is None:
         max_runs = scaled_max_runs(effective)
     limit_stop = "safety_ceiling" if limit_seconds is None or limit_seconds > ceiling else "time_limit"
     started = clock()
-    state = JobState(request.player, request.time_limit, limit_seconds, started, started + effective, clock)
+    state = JobState(request.player, limit_label, limit_seconds, started, started + effective, clock)
     if state_hook:
         state_hook(state)
     reserve = REPORT_RESERVE if multi else 0
@@ -461,7 +484,7 @@ async def run_job(
                 final = last if is_publishable(last) else (best or report)
         return JobOutcome(
             result=final, runs=state.run_no, elapsed=clock() - started, stop_reason=stop or "done",
-            multi=multi, limit_label=request.time_limit, report_run=report_run, backstop_timeout=backstop_hit,
+            multi=multi, limit_label=limit_label, report_run=report_run, backstop_timeout=backstop_hit,
             requests_since_gain=state.requests_since_gain,
             block_retries=blocks_used, total_requests=state.done_requests, last_problems=tuple(last.problems),
         )

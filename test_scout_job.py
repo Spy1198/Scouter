@@ -25,7 +25,7 @@ XLSX = "/srv/Scouter/output/Alice_gen9ou_20261116_020000.xlsx"
 CONFIG = BotConfig(token="TOKEN-SECRET", guild_id=1, allowed_user_ids=frozenset({42}))
 
 
-def req(limit="15 min (default)"):
+def req(limit="15 min (default)", first_tier_fn=lambda p: "cached"):
     return ScoutRequest(player="Alice", format="gen9ou", since="2025-11-16", tour=None,
                         format_filter=False, time_limit=limit)
 
@@ -87,14 +87,14 @@ class JobTestCase(unittest.IsolatedAsyncioTestCase):
 
 class TestDefaultBehavesLikeToday(JobTestCase):
     async def test_single_run_with_exactly_todays_arguments(self):
-        out = await self.job([res()], limit="15 min (default)")
+        out = await self.job([res()], limit="15 min (default)", first_tier_fn=lambda p: "cached")
         self.assertEqual(self.runner.calls, [{"timeout": 840}])  # no progress/tier kwargs, same timeout
         self.assertEqual((out.runs, out.stop_reason, out.report_run), (1, "done", False))
         self.assertEqual(out.notes(), [])
 
     async def test_truncated_default_run_is_published_as_is_without_a_second_run(self):
         first = res(TRUNC)
-        out = await self.job([first, res()], limit="15 min (default)")
+        out = await self.job([first, res()], limit="15 min (default)", first_tier_fn=lambda p: "cached")
         self.assertEqual(len(self.runner.calls), 1)
         self.assertIs(out.result, first)
         self.assertEqual(out.notes(), [])
@@ -103,7 +103,7 @@ class TestDefaultBehavesLikeToday(JobTestCase):
     async def test_timeout_in_default_mode_builds_the_report_from_the_cache(self):
         # Changed from "stays a plain failure": the timed-out run's cached work is published through one cache-only report run.
         report = res(tier="report")
-        out = await self.job([res(("timeout",)), report], limit="15 min (default)")
+        out = await self.job([res(("timeout",)), report], limit="15 min (default)", first_tier_fn=lambda p: "cached")
         self.assertEqual(len(self.runner.calls), 2)
         self.assertEqual(self.runner.calls[0], {"timeout": 840})                    # the first run is unchanged
         self.assertEqual(self.runner.calls[1].get("tier"), "report")
@@ -113,7 +113,7 @@ class TestDefaultBehavesLikeToday(JobTestCase):
         self.assertTrue(is_publishable(out.result))
 
     async def test_timeout_then_failed_report_is_still_a_plain_failure(self):
-        out = await self.job([res(("timeout",)), res(("timeout",), tier="report")], limit="15 min (default)")
+        out = await self.job([res(("timeout",)), res(("timeout",), tier="report")], limit="15 min (default)", first_tier_fn=lambda p: "cached")
         self.assertEqual(len(self.runner.calls), 2)
         self.assertFalse(is_publishable(out.result))
 
@@ -129,7 +129,7 @@ class TestDefaultBehavesLikeToday(JobTestCase):
 
         with unittest.mock.patch.object(scout_job.logger, "exception"):
             out = await run_job(req(), run, limit_seconds=900, clock=self.clock, sleep=self.clock.sleep, stop_file=self.stop_file,
-                                backstop_grace=5, first_tier_fn=lambda p: "cold", block_retries=0)
+                                backstop_grace=5, first_tier_fn=lambda p: "cached", block_retries=0)
         self.assertEqual(len(calls), 2)
         self.assertFalse(is_publishable(out.result))
 
@@ -141,18 +141,18 @@ class TestDefaultBehavesLikeToday(JobTestCase):
             await asyncio.sleep(3600)
 
         out = await run_job(req(), run, limit_seconds=900, run_timeout=0.05, backstop_grace=0.05,
-                            stop_file=self.stop_file, first_tier_fn=lambda p: "cold", block_retries=0)
+                            stop_file=self.stop_file, first_tier_fn=lambda p: "cached", block_retries=0)
         self.assertEqual(len(calls), 1)
         self.assertTrue(out.backstop_timeout)
 
     async def test_other_failures_in_default_mode_do_not_trigger_a_report_run(self):
         for problems in (("rate_limited",), ("pow_gate",), ("no_xlsx",)):
-            out = await self.job([res(problems)], limit="15 min (default)")
+            out = await self.job([res(problems)], limit="15 min (default)", first_tier_fn=lambda p: "cached")
             self.assertEqual(len(self.runner.calls), 1, problems)
             self.assertFalse(out.report_run)
 
     async def test_bot_alts_flag_only_when_on(self):
-        await self.job([res()], limit="15 min (default)", bot_alts=True)
+        await self.job([res()], limit="15 min (default)", bot_alts=True, first_tier_fn=lambda p: "cached")
         self.assertEqual(self.runner.calls, [{"timeout": 840, "bot_alts": True}])
 
 
@@ -169,7 +169,7 @@ class TestBotPublishesAfterADefaultTimeout(unittest.IsolatedAsyncioTestCase):
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        service = ScoutService(CONFIG, ENTRIES, run_fn=run, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
+        service = ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=run, upload_fn=FakeUploader(), render_fn=FakeRenderer(),
                                db_path=os.path.join(tmp.name, "absent.db"), stop_file=os.path.join(tmp.name, "stop"))
         r = FakeResponder()
         await service.handle(42, r, player="Alice")
@@ -178,6 +178,64 @@ class TestBotPublishesAfterADefaultTimeout(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("timed out" in t for t in statuses), statuses)
         self.assertTrue(statuses[-1].startswith("Scout results"))
         self.assertEqual(len(r.texts("post")), 1)                                  # the Excel link
+
+
+class TestColdPlayerDefaultLimitRunsInChunks(JobTestCase):
+    """A default (15 min) request for a player without cached data becomes 30 minutes of chunked work."""
+
+    DEFAULT = "15 min (default)"
+
+    def test_auto_chunk_limit_only_upgrades_a_cold_default(self):
+        cold, cached = (lambda p: "cold"), (lambda p: "cached")
+        self.assertEqual(scout_job.auto_chunk_limit(900, "A", cold), 1800)
+        self.assertEqual(scout_job.auto_chunk_limit(900, "A", cached), 900)
+        for other in (1800, 3600, 7200, None):  # explicit longer limits are never touched
+            self.assertEqual(scout_job.auto_chunk_limit(other, "A", cold), other)
+
+    def test_upgraded_limit_is_within_the_role_cap_and_labelled(self):
+        self.assertLessEqual(scout_job.COLD_CHUNK_SECONDS, bot.ROLE_MAX_LIMIT_SECONDS)
+        self.assertEqual(scout_job.limit_label_for(1800, self.DEFAULT), "30 min")
+        self.assertEqual(scout_job.limit_label_for(900, self.DEFAULT), self.DEFAULT)
+        self.assertEqual(scout_job.limit_label_for(None, "Until done"), "Until done")
+
+    async def test_cold_default_runs_as_a_chunked_job_with_a_progress_message(self):
+        rep = RecordingReporter()
+        out = await self.job([res(TRUNC), res()], limit=self.DEFAULT, reporter=rep)
+        self.assertTrue(out.multi)
+        self.assertEqual(out.limit_label, "30 min")
+        self.assertEqual(self.tiers(), ["long", "long"])            # long caps, like a longer limit
+        self.assertTrue(all("progress" in c for c in self.runner.calls))
+        self.assertEqual(self.runner.calls[0]["timeout"], scout_job.LONG_RUN_TIMEOUT)
+        self.assertEqual(out.stop_reason, "done")
+        self.assertEqual(out.runs, 2)
+        self.assertTrue(rep.events and "Time: 0 min / 30 min" in rep.events[0][1], rep.events[:1])
+        self.assertIn("Completed in 2 runs", out.notes()[0])
+
+    async def test_cold_default_that_finishes_in_one_run_is_still_one_report(self):
+        clean = res()
+        out = await self.job([clean], limit=self.DEFAULT)
+        self.assertIs(out.result, clean)
+        self.assertEqual(out.runs, 1)
+
+    async def test_cached_player_keeps_the_single_840_second_run(self):
+        out = await self.job([res()], limit=self.DEFAULT, first_tier_fn=lambda p: "cached")
+        self.assertEqual(self.runner.calls, [{"timeout": 840}])
+        self.assertFalse(out.multi)
+        self.assertEqual(out.limit_label, self.DEFAULT)
+
+    async def test_time_limit_stops_the_job_at_30_minutes_and_reports_from_the_cache(self):
+        report = res(tier="report")
+        out = await self.job([res(("timeout",)), report], limit=self.DEFAULT, cost=10_000)
+        self.assertEqual(self.tiers(), ["long", "report"])           # the chunk timed out, then the cache-only report run
+        self.assertIs(out.result, report)
+        self.assertTrue(out.report_run)
+        self.assertEqual(out.stop_reason, "time_limit")
+        self.assertLessEqual(self.clock.t - 1000.0, scout_job.COLD_CHUNK_SECONDS + scout_job.REPORT_TIMEOUT_MAX)
+        self.assertIn("30 min time limit was reached", " ".join(out.notes()))
+
+    async def test_failed_cache_report_after_a_timeout_is_not_published(self):
+        out = await self.job([res(("timeout",)), res(("timeout",), tier="report")], limit=self.DEFAULT, cost=10_000)
+        self.assertFalse(is_publishable(out.result))
 
 
 class TestAutoContinue(JobTestCase):
@@ -221,7 +279,7 @@ class TestAutoContinue(JobTestCase):
         self.assertEqual(self.runner.calls[-1]["tier"], "report")
 
     async def test_no_extra_kwargs_by_default(self):
-        await self.job([res()], limit="15 min (default)")
+        await self.job([res()], limit="15 min (default)", first_tier_fn=lambda p: "cached")
         self.assertEqual(self.runner.calls, [{"timeout": 840}])
 
     async def test_max_runs_scales_with_the_limit_when_not_given(self):
@@ -490,7 +548,7 @@ class TestProgressAndEta(JobTestCase):
 
     async def test_default_job_posts_no_progress_message(self):
         rep = RecordingReporter()
-        await self.job([res()], limit="15 min (default)", reporter=rep)
+        await self.job([res()], limit="15 min (default)", reporter=rep, first_tier_fn=lambda p: "cached")
         self.assertEqual(rep.events, [])
 
     async def test_reporter_finished_even_when_the_job_is_cancelled(self):
@@ -588,7 +646,8 @@ class TestServiceLongJob(unittest.IsolatedAsyncioTestCase):
         self.runner = ScriptedRunner(self.clock, script)
         args = dict(run_fn=self.runner, upload_fn=self.uploader, render_fn=FakeRenderer(),
                     db_path=os.path.join(self.tmp.name, "absent.db"), clock=self.clock, sleep=self.clock.sleep,
-                    stop_file=os.path.join(self.tmp.name, "scout_stop"), backstop_grace=5)
+                    stop_file=os.path.join(self.tmp.name, "scout_stop"), backstop_grace=5,
+                    first_tier_fn=lambda p: "cached")
         args.update(kw)
         return ScoutService(CONFIG, ENTRIES, **args)
 
@@ -668,6 +727,67 @@ class TestServiceLongJob(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(ta, tb)
 
 
+class TestServiceColdDefault(unittest.IsolatedAsyncioTestCase):
+    """The bot side: message, backup and queue estimate for the upgraded job."""
+
+    setUp = TestServiceLongJob.setUp
+    service = TestServiceLongJob.service
+
+    def cold_service(self, script, **kw):
+        self.backups = []
+        return self.service(script, first_tier_fn=lambda p: "cold", backup_fn=self.backups.append, **kw)
+
+    async def test_cold_default_announces_chunks_posts_progress_and_backs_up(self):
+        service = self.cold_service([res(TRUNC), RunResult(True, (), "cold", "j", 0, XLSX, results=make_results())])
+        r = FakeResponder()
+        await service.handle(42, r, player="Alice")
+        first = r.texts("status")[0]
+        self.assertIn("for up to 30 min", first)
+        self.assertIn("no cached data", first)
+        self.assertEqual(len(self.backups), 1)                      # a long job: database backup first
+        self.assertEqual(len(r.texts("progress_post")), 1)
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(len(r.texts("post")), 1)                   # still one report
+
+    async def test_cached_default_is_unchanged(self):
+        service = self.service([RunResult(True, (), "cold", "j", 0, XLSX, results=make_results())])
+        r = FakeResponder()
+        await service.handle(42, r, player="Alice")
+        self.assertEqual(r.texts("status")[0], "Running scout for `Alice`. This can take several minutes.")
+        self.assertEqual(r.texts("progress_post"), [])
+
+    async def test_queue_estimate_counts_30_minutes_for_a_cold_default_job(self):
+        gate = asyncio.Event()
+
+        async def run(request, **kw):
+            await gate.wait()
+            return RunResult(True, (), "cold", "j", 0, XLSX, results=make_results())
+
+        service = self.cold_service([res()], run_fn=run)
+        b = FakeResponder()
+        ta = asyncio.create_task(service.handle(42, FakeResponder(), player="Alice"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        tb = asyncio.create_task(service.handle(42, b, player="Bob"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertIn("Estimated wait: up to 30 min", b.texts("status")[0])
+        gate.set()
+        await asyncio.gather(ta, tb)
+
+    async def test_role_member_default_is_chunked_but_a_2_hour_request_is_still_refused(self):
+        cfg = BotConfig(token="T", guild_id=1, allowed_user_ids=frozenset(), role_id=777)
+        service = self.cold_service([RunResult(True, (), "cold", "j", 0, XLSX, results=make_results())])
+        service.config = cfg
+        r = FakeResponder()
+        await service.handle(55, r, player="Alice", role_ids=[777])
+        self.assertIn("for up to 30 min", r.texts("status")[0])
+        r2 = FakeResponder()
+        await service.handle(56, r2, player="Alice", time_limit="2 hours", role_ids=[777])
+        self.assertEqual([k for k, _ in r2.events], ["reject"])
+        self.assertEqual(r2.events[0][1], bot.ROLE_LIMIT_MESSAGE)
+
+
 class TestDiscordFallbackAndProgressChannel(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         import unittest.mock
@@ -714,7 +834,7 @@ class TestDiscordFallbackAndProgressChannel(unittest.IsolatedAsyncioTestCase):
         i = make_interaction(age=timedelta(minutes=14, seconds=30))
         clock = FakeClock()
         runner = ScriptedRunner(clock, [RunResult(True, (), "cold", "j", 0, XLSX, results=make_results())])
-        service = ScoutService(CONFIG, ENTRIES, run_fn=runner, upload_fn=FakeUploader(),
+        service = ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", run_fn=runner, upload_fn=FakeUploader(),
                                render_fn=FakeRenderer(), db_path="/nonexistent/scout.db",
                                clock=clock, sleep=clock.sleep, progress_interval=1000)
         await service.handle(42, bot.InteractionResponder(i), player="Alice", time_limit="1 hour")
@@ -758,7 +878,8 @@ class TestBlockRetry(JobTestCase):
         self.assertIn("cached data only", text)
 
     async def test_default_single_run_job_does_not_retry(self):
-        out = await self.job([self.blocked()] * 3, limit="15 min (default)", block_retries=2)
+        out = await self.job([self.blocked()] * 3, limit="15 min (default)", block_retries=2,
+                              first_tier_fn=lambda p: "cached")
         self.assertEqual(out.runs, 1)
 
     async def test_stop_file_during_the_block_pause_stops(self):

@@ -228,7 +228,7 @@ class TestServiceWiring(unittest.IsolatedAsyncioTestCase):
     def service(self, result=None, **kw):
         args = dict(run_fn=FakeRunner(result), upload_fn=FakeUploader(), db_path=self.db_path)
         args.update(kw)
-        return ScoutService(CONFIG, ENTRIES, **args)
+        return ScoutService(CONFIG, ENTRIES, first_tier_fn=lambda p: "cached", **args)
 
     async def go(self, service):
         r = ViewResponder()
