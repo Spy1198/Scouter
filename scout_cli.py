@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from bot_config import (DEFAULT_ENV_PATH, ENV_ADAPTIVE_RATE, ENV_BOT_ALTS, ENV_REPLAY_WORKERS, ENV_SKIP_OFFFORMAT,
                         ENV_SMOGON_MAX_RPS, MAX_REPLAY_WORKERS, ConfigError, check_subforums_file, load_env_file)
+from alt_report import alt_games_lines
 from scout_job import (BLOCK_RETRY_PAUSE, PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, STOP_TEXT, JobOutcome,
                        is_publishable, run_job)
 from scout_runner import REPORT_CAPS, REPORT_TIER, SCOUT_DIR, RunResult, run_scout
@@ -317,6 +318,8 @@ def print_final(console: Console, outcome: JobOutcome, runner: CliRunner, settin
         alts = (result.results or {}).get("scouted_alts") or []
         names = [a.get("name", str(a)) if isinstance(a, dict) else str(a) for a in alts]
         say(f"Alts: {len(names)}" + (f" ({', '.join(names)})" if names else ""))
+        for line in alt_games_lines(result.results or {}):
+            say(line)
     else:
         say("No results were produced.")
     say("=" * 60)
@@ -352,6 +355,12 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     p.add_argument("--cache-only", action="store_true", help="no forum requests and no replay fetches")
     p.add_argument("--ev-infer", action="store_true",
                    help="also write a copy of the report with the EV Inference + Paste sheets and a paste .txt (reads cached logs only)")
+    p.add_argument("--exclude-alt", action="append", default=[], metavar="NAME",
+                   help="never treat NAME as an alt of the player in this run (repeatable, comma-separated); "
+                        "stored alt rows are kept, only skipped")
+    p.add_argument("--ignore-stored-alts", action="store_true",
+                   help="do not read the stored alt rows of the player in this run (alts from current evidence only; "
+                        "the rows are kept)")
     p.add_argument("--max-runs", type=int, default=DEFAULT_MAX_RUNS)
     args = p.parse_args(argv)
     if args.max_runs < 1:
@@ -371,6 +380,11 @@ async def _run(args: argparse.Namespace, settings: CliSettings, console: Console
         run_kwargs["skip_offformat"] = True
     if settings.replay_workers > 1:
         run_kwargs["replay_workers"] = settings.replay_workers
+    excluded = [n.strip() for item in args.exclude_alt for n in item.split(",") if n.strip()]
+    if excluded:
+        run_kwargs["exclude_alts"] = excluded
+    if args.ignore_stored_alts:
+        run_kwargs["ignore_stored_alts"] = True
     child_env = settings.child_env()
     if child_env:
         run_kwargs["child_env"] = child_env

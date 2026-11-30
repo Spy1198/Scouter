@@ -8,7 +8,7 @@ import re
 import logging
 from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
-from typing import Optional, List, Dict, Tuple, Any, Sequence
+from typing import Iterable, Optional, List, Dict, Tuple, Any, Sequence
 
 from alt_names import is_plausible_alt_name
 
@@ -278,6 +278,46 @@ def extract_matchup_players(text: str) -> List[Tuple[str, str]]:
     return results
 
 
+_REPLAY_URL_RE = re.compile(r"https?://replay\.pokemonshowdown\.com/\S+", re.IGNORECASE)
+
+
+def local_replay_header(content: str, replay_id: str) -> Tuple[str, int, int]:
+    """The pairing line a replay link sits under, how many distinct replays the post links, and how many
+    distinct pairing lines those links sit under (>= 2 means a roundup post listing several matchups).
+
+    The header is the last non-blank line before the link that is not itself a replay link (links of the
+    same matchup share one header). Returns ("", n_replays, n_headers) when the replay has no such line.
+    """
+    if not content or not replay_id:
+        return "", 0, 0
+    header = ""
+    mine = ""
+    seen_ids: set[str] = set()
+    headers: set[str] = set()
+    for line in re.split(r"[\r\n]+", content.replace("\u00a0", " ")):
+        line = line.strip()
+        if not line:
+            continue
+        urls = list(_REPLAY_URL_RE.finditer(line))
+        if not urls:
+            header = line
+            continue
+        here = header
+        rest = _REPLAY_URL_RE.sub("", line).strip()
+        if rest:
+            here = rest  # "Round 1 vs Foo https://replay..." carries its own header
+        for m in urls:
+            rid = extract_replay_id(m.group(0))
+            if not rid:
+                continue
+            seen_ids.add(rid)
+            if here:
+                headers.add(here)
+            if rid == replay_id and not mine:
+                mine = here
+    return mine, len(seen_ids), len(headers)
+
+
 def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], str]]:
     """Extract candidate player pairings from forum post text line by line.
 
@@ -443,9 +483,26 @@ class MatchClassifier:
         forum_usernames: Optional[List[str]] = None,
         target_format: Optional[str] = None,
         user_alts: Optional[List[str]] = None,
+        exclude_ids: Optional[Iterable[str]] = None,
+        protected_ids: Optional[Iterable[str]] = None,
+        origin_hints: Optional[Dict[str, Dict[str, Any]]] = None,
+        ignore_stored: bool = False,
     ):
         self.target_player = target_player
         self.target_id = to_id(target_player)
+        # Never attachable as an alt of this target: per-run excludes (--exclude-alt) and the names of other
+        # scouted players. A user-asserted alt (--alt) overrides protection but not an exclude.
+        self.exclude_ids: set[str] = {to_id(x) for x in (exclude_ids or []) if to_id(x)} - {self.target_id}
+        self.protected_ids: set[str] = {to_id(x) for x in (protected_ids or []) if to_id(x)} - {self.target_id}
+        # How an alt was first attached earlier in this run (a later classifier reloads it from player_alts and
+        # would otherwise report it as "stored").
+        self.origin_hints: Dict[str, Dict[str, Any]] = origin_hints or {}
+        self.blocked: dict[str, str] = {}  # alt_id -> why it was refused ("excluded" / "other scouted player")
+        # alt_id -> how it was attached: {"rule", "post_id", "replay_id", "author", "thread"}
+        self.alt_origin: dict[str, Dict[str, Any]] = {self.target_id: {"rule": "primary"}}
+        # Only these may vouch for a contextual alt (the target and its forum names): an alt inferred earlier
+        # in the run, or loaded from player_alts, never vouches for more alts (no transitive merging).
+        self.anchor_ids: set[str] = {self.target_id}
         self.db = db
         self.target_format = target_format
         self.other_format_replays: set[str] = set()
@@ -463,8 +520,9 @@ class MatchClassifier:
             for ua in user_alts:
                 ua_clean = str(ua).strip()
                 ua_id = to_id(ua_clean)
-                if ua_id and is_plausible_alt_name(ua_clean):
+                if ua_id and ua_id not in self.exclude_ids and is_plausible_alt_name(ua_clean):
                     self.user_alts[ua_id] = ua_clean
+                    self.alt_origin.setdefault(ua_id, {"rule": "user (--alt)"})
                     self.target_ids.add(ua_id)
                     if ua_id not in self.scouted_alts:
                         self.scouted_alts[ua_id] = ua_clean
@@ -477,38 +535,59 @@ class MatchClassifier:
         self._name_unmatched: dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
 
         # Load alts from DB if available
-        if self.db:
+        if self.db and not ignore_stored:  # ignore_stored: rebuild the alts from evidence only (rows are kept)
             db_alts = self.db.get_player_alts(target_player)
             for alt in db_alts:
-                self.add_alt(alt, persist=False)
+                self.add_alt(alt, persist=False, origin={"rule": "stored (player_alts)"})
 
         # Add explicit known alts
         if known_alts:
             for alt in known_alts:
-                self.add_alt(alt, persist=True)
+                self.add_alt(alt, persist=True, origin={"rule": "known (passed in)"})
 
         # Add forum usernames
         if forum_usernames:
             for fu in forum_usernames:
                 fu_id = to_id(fu)
+                if fu_id in self.exclude_ids:
+                    continue
                 self.target_ids.add(fu_id)
+                self.anchor_ids.add(fu_id)
+                self.alt_origin.setdefault(fu_id, {"rule": "forum username"})
                 if fu_id not in self.scouted_alts:
                     self.scouted_alts[fu_id] = fu
 
-    def add_alt(self, alt_name: str, persist: bool = True):
-        """Register an alt for the target player."""
+    def can_attach(self, alt_name: str) -> bool:
+        """False for a name that must never become an alt of this target (excluded / another scouted player)."""
+        alt_id = to_id(alt_name)
+        if not alt_id or alt_id == self.target_id or alt_id in self.user_alts:
+            return True
+        if alt_id in self.exclude_ids:
+            self.blocked.setdefault(alt_id, "excluded (--exclude-alt)")
+            return False
+        if alt_id in self.protected_ids:
+            self.blocked.setdefault(alt_id, "another scouted player")
+            return False
+        return True
+
+    def add_alt(self, alt_name: str, persist: bool = True, origin: Optional[Dict[str, Any]] = None) -> bool:
+        """Register an alt for the target player. Returns False when the name was refused."""
         if not alt_name or re.search(r"\s+vs\.?$", alt_name.strip(), re.IGNORECASE):
-            return
+            return False
         alt_id = to_id(alt_name)
         if not alt_id:
-            return
+            return False
         if alt_id != self.target_id and not is_plausible_alt_name(alt_name):
-            return  # score/percentage/digit-heavy tokens (e.g. '1-0', '55.55%') are never names
+            return False  # score/percentage/digit-heavy tokens (e.g. '1-0', '55.55%') are never names
+        if not self.can_attach(alt_name):
+            return False
+        self.alt_origin.setdefault(alt_id, self.origin_hints.get(alt_id) or origin or {"rule": "added"})
         self.target_ids.add(alt_id)
         if alt_id not in self.scouted_alts:
             self.scouted_alts[alt_id] = alt_name
         if persist and self.db and alt_id not in self.user_alts:
             self.db.save_player_alt(self.target_player, alt_name)
+        return True
 
     def is_forum_target(self, name: str) -> bool:
         """Check if name matches the target player or forum identities, excluding user-asserted alts."""
@@ -520,7 +599,8 @@ class MatchClassifier:
         stripped_id = to_id(strip_clan_tag(name))
         if stripped_id and stripped_id in self.user_alts:
             return False
-        return self.is_target_player(name)
+        # Only the target and its forum names vouch (an inferred or stored alt does not).
+        return nid in self.anchor_ids or bool(stripped_id and stripped_id in self.anchor_ids)
 
     def is_target_player(self, name: str) -> bool:
         """Check whether a name matches the target player or any known alt/forum identity."""
@@ -537,6 +617,8 @@ class MatchClassifier:
     def link_forum_identity(self, forum_name: str, showdown_name: str, persist: bool = True):
         """Explicitly links a forum username to a Showdown username."""
         if not is_plausible_alt_name(forum_name) or not is_plausible_alt_name(showdown_name):
+            return
+        if not (self.can_attach(forum_name) and self.can_attach(showdown_name)):
             return
         f_id = to_id(forum_name)
         s_id = to_id(showdown_name)
@@ -719,33 +801,47 @@ class MatchClassifier:
             p1_id = to_id(p1)
             p2_id = to_id(p2)
 
+            # Evidence is the pairing line the replay link sits under, never the whole post. A roundup post
+            # (several different pairing lines) vouches only for a replay whose own line names the target;
+            # a replay under another matchup says nothing about its players. A post with one matchup keeps
+            # the old behaviour (the author is the target).
+            content = forum_context.get("post_content", "") or ""
+            header, n_replays, n_headers = local_replay_header(content, rid)
+            roundup = n_headers >= 2
+            header_names_target = any(
+                self.is_target_player(a) or self.is_target_player(b) for a, b in extract_matchup_players(header)
+            ) if header else False
+            vouched = self.is_forum_target(post_author) and (not roundup or header_names_target)
+            origin_base = {"post_id": forum_context.get("post_id"), "replay_id": rid, "author": post_author,
+                           "thread": forum_context.get("thread_title")}
+
             # Check if one of the replay players matches a declared opponent of the target player
-            if self.is_forum_target(post_author) and p2_id in declared_opponents:
+            if vouched and p2_id in declared_opponents and self.can_attach(p1):
                 # p2 is opponent; p1 must be target player's alt
                 target_side = "p1"
                 player_name = p1
                 opponent_name = p2
-                self.add_alt(p1)
-            elif self.is_forum_target(post_author) and p1_id in declared_opponents:
+                self.add_alt(p1, origin={"rule": "declared opponent", **origin_base})
+            elif vouched and p1_id in declared_opponents and self.can_attach(p2):
                 # p1 is opponent; p2 must be target player's alt
                 target_side = "p2"
                 player_name = p2
                 opponent_name = p1
-                self.add_alt(p2)
-            elif self.is_forum_target(post_author):
-                # Target player posted their own replay
-                # If post content mentions one player as opponent, the other is target player
-                content = forum_context.get("post_content", "")
-                if to_id(p2) and re.search(r"\bvs\.?\s*" + re.escape(p2), content, re.I):
+                self.add_alt(p2, origin={"rule": "declared opponent", **origin_base})
+            elif vouched:
+                # Target player posted their own replay: the pairing line (or, when the replay has no line of its
+                # own, the post) names the opponent, so the other player is the target.
+                scope = header or content
+                if to_id(p2) and scope and re.search(r"\bvs\.?\s*" + re.escape(p2), scope, re.I) and self.can_attach(p1):
                     target_side = "p1"
                     player_name = p1
                     opponent_name = p2
-                    self.add_alt(p1)
-                elif to_id(p1) and re.search(r"\bvs\.?\s*" + re.escape(p1), content, re.I):
+                    self.add_alt(p1, origin={"rule": "vs line", "line": scope[:120], **origin_base})
+                elif to_id(p1) and scope and re.search(r"\bvs\.?\s*" + re.escape(p1), scope, re.I) and self.can_attach(p2):
                     target_side = "p2"
                     player_name = p2
                     opponent_name = p1
-                    self.add_alt(p2)
+                    self.add_alt(p2, origin={"rule": "vs line", "line": scope[:120], **origin_base})
 
         if not target_side:
             unconf = UnconfirmedMatchRecord(
@@ -825,7 +921,7 @@ class MatchClassifier:
             opponent_team = p1_team
 
         # Ensure player_name is tracked in scouted_alts
-        self.add_alt(player_name, persist=False)
+        self.add_alt(player_name, persist=False, origin={"rule": "played as target"})
 
         # Determine date string
         uploadtime = parsed.get("uploadtime") if parsed else replay_data.get("uploadtime")
@@ -915,13 +1011,15 @@ class MatchClassifier:
 
             declared = extract_declared_alts(content)
             for primary, alt in declared:
+                org = {"rule": "declared alt", "post_id": post.get("post_id"), "author": author,
+                       "thread": post.get("thread_title") or (threads_map.get(post.get("thread_id")) or {}).get("title")}
                 if primary and self.is_forum_target(primary):
-                    self.add_alt(alt)
+                    self.add_alt(alt, origin=org)
                 elif not primary and self.is_forum_target(author):
-                    self.add_alt(alt)
+                    self.add_alt(alt, origin=org)
 
             if self.is_forum_target(author):
-                self.add_alt(author, persist=False)
+                self.add_alt(author, persist=False, origin={"rule": "forum author", "post_id": post.get("post_id")})
 
         # Pass 2: classify replays
         for post in posts:

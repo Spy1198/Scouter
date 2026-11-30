@@ -22,6 +22,7 @@ import argparse
 import logging
 import time
 
+from alt_report import alt_games_lines
 from config import DEFAULT_DB_PATH, SUBFORUMS_CONFIG_FILE
 from db import ScoutingDB
 from pipeline import (
@@ -67,6 +68,21 @@ def parse_args():
         action="append",
         default=[],
         help="User-asserted Showdown alt name for target player (repeatable, comma-separated)",
+    )
+    parser.add_argument(
+        "--exclude-alt",
+        type=str,
+        action="append",
+        default=[],
+        help="Showdown name that must NOT be treated as an alt of the target in this run (repeatable, "
+             "comma-separated). Stored player_alts rows are kept, only skipped for this run.",
+    )
+    parser.add_argument(
+        "--ignore-stored-alts",
+        action="store_true",
+        default=False,
+        help="Do not read the stored player_alts rows of the target in this run: alts come only from current "
+             "evidence. The rows are kept (nothing is deleted).",
     )
     parser.add_argument(
         "--auto-alts",
@@ -275,6 +291,8 @@ def print_summary(results):
     print(f"Ties:               {stats.get('ties', 0)}")
     print(f"Unknown:            {stats.get('unknown', 0)}")
     print(f"Alts Discovered:    {len(alts)} ({', '.join(alts_display)})")
+    for _line in alt_games_lines(results):
+        print(_line)
     if names_used:
         print(f"Showdown Names:     {', '.join(names_used)}")
     print(f"Unconfirmed Count:  {stats.get('unconfirmed_count', 0)}")
@@ -440,6 +458,12 @@ def main():
                 if cleaned and cleaned not in user_alts:
                     user_alts.append(cleaned)
     user_alts_param = user_alts if user_alts else None
+    exclude_alts = []
+    for item in args.exclude_alt:
+        for part in item.split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in exclude_alts:
+                exclude_alts.append(cleaned)
 
     # Resolve selected subforums
     selected_subforum_urls = []
@@ -669,6 +693,8 @@ def main():
         truncate_to_cap=args.truncate_to_cap,
         bot_alts=args.bot_alts,
         alt_deadline=args.alt_deadline,
+        **({"exclude_alts": exclude_alts} if exclude_alts else {}),
+        **({"ignore_stored_alts": True} if args.ignore_stored_alts else {}),
         **({"pairing_first": True} if args.pairing_first else {}),
         **({"replay_workers": args.replay_workers} if args.replay_workers > 1 else {}),
     )

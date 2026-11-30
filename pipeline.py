@@ -33,6 +33,7 @@ from matcher import (
     extract_pairings_from_text,
     MatchClassifier,
     resolve_player_matches,
+    strip_clan_tag,
 )
 from suggestions import suggest_alts
 from auto_alts import discover_auto_alts
@@ -247,6 +248,31 @@ def estimate_pipeline_requests(
     }
 
 
+def build_alt_report(alts_map: Dict[str, str], confirmed: List[Dict[str, Any]],
+                     origins: Dict[str, Dict[str, Any]], target_cid: str) -> List[Dict[str, Any]]:
+    """One row per scouted name: how it was attached and how many confirmed games were played as that name.
+
+    Case and clan-tag variants of a name ("Aiko Plum", "lokeropapobom ☬") count toward the same row; names
+    that do not match any row are grouped under "(other names)". Sorted by games, the target first.
+    """
+    stats: Dict[str, Dict[str, int]] = {cid: {"games": 0, "wins": 0, "losses": 0, "ties": 0} for cid in alts_map}
+    other = {"games": 0, "wins": 0, "losses": 0, "ties": 0}
+    for m in confirmed:
+        pid = to_id(m.get("player"))
+        row = stats.get(pid) or stats.get(to_id(strip_clan_tag(m.get("player") or "")))
+        row = row if row is not None else other
+        row["games"] += 1
+        key = {"WIN": "wins", "LOSS": "losses", "TIE": "ties"}.get(m.get("result"))
+        if key:
+            row[key] += 1
+    report = [{"name": alts_map[cid], "id": cid, **st, "origin": origins.get(cid) or {"rule": "unknown"}}
+              for cid, st in stats.items()]
+    if other["games"]:
+        report.append({"name": "(other names)", "id": "", **other, "origin": {"rule": "name matched by context"}})
+    report.sort(key=lambda r: (r["id"] != target_cid, -r["games"], r["name"].lower()))
+    return report
+
+
 def run_pipeline(
     player: str,
     format_tier: str,
@@ -275,6 +301,8 @@ def run_pipeline(
     alt_discoverer: Optional[Callable] = None,
     replay_workers: int = 1,
     pairing_first: bool = False,
+    exclude_alts: Optional[List[str]] = None,
+    ignore_stored_alts: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -298,8 +326,9 @@ def run_pipeline(
 
     # Track discovered alts: canonical_id -> display_name
     discovered_alts: Dict[str, str] = {to_id(player): player}
-    for alt in db.get_player_alts(player):
-        discovered_alts[to_id(alt)] = alt
+    if not ignore_stored_alts:  # opt-in: the stored rows are neither read nor deleted, alts come from evidence only
+        for alt in db.get_player_alts(player):
+            discovered_alts[to_id(alt)] = alt
 
     # Bot alts already applied on earlier runs join like player_alts do (forum search, pairings),
     # but are kept out of the MatchClassifier constructor so they are never persisted to player_alts.
@@ -319,6 +348,22 @@ def run_pipeline(
             if ua_id:
                 user_alt_ids.add(ua_id)
                 discovered_alts[ua_id] = ua_clean
+
+    # Alt precision: --exclude-alt names and the names of every other scouted player never become alts of this
+    # target (a user-asserted --alt overrides the second rule, never the first). Stored rows stay in player_alts;
+    # they are only skipped for this run, so nothing is searched, counted or merged for them.
+    target_cid = to_id(player)
+    exclude_ids = {to_id(x) for x in (exclude_alts or []) if to_id(x)} - {target_cid}
+    protected_ids = (db.get_other_scouted_ids(player) if db else set()) - user_alt_ids - {target_cid}
+    blocked_alts: Dict[str, Dict[str, str]] = {}
+    for cid in list(discovered_alts):
+        if cid == target_cid:
+            continue
+        why = "excluded (--exclude-alt)" if cid in exclude_ids else ("another scouted player" if cid in protected_ids else "")
+        if why:
+            blocked_alts[cid] = {"name": discovered_alts.pop(cid), "reason": why}
+            bot_alt_ids.discard(cid)
+    bot_alt_rows = [r for r in bot_alt_rows if r["alt_id"] not in blocked_alts]
 
     # -------------------------------------------------------------
     # Step 1: Smogon Forum Crawling (Only if crawl_approved is True)
@@ -488,11 +533,12 @@ def run_pipeline(
             if not cand_name or re.search(r"\s+vs\.?$", cand_name.strip(), re.IGNORECASE):
                 continue
             cand_cid = to_id(cand_name)
-            if cand_cid:
+            if cand_cid and cand_cid not in exclude_ids and cand_cid not in protected_ids:
                 discovered_alts[cand_cid] = cand_name
                 auto_alt_ids.add(cand_cid)
 
     # Bot alts (opt-in): stored in bot_alts, applied in memory only, never written to player_alts.
+    alt_origins: Dict[str, Dict[str, Any]] = {}  # how each alt was first attached in this run's alt rounds
     bot_search_cache: Dict[str, List[Dict[str, Any]]] = {}
     bot_search_truncated: Dict[str, bool] = {}
     alt_stats: Dict[str, Any] = {}  # shared budget of discovery pass one and the post-fetch pass two
@@ -512,7 +558,8 @@ def run_pipeline(
                 since_timestamp=since_timestamp,
                 db_or_rows=db,
                 deadline=alt_deadline,
-                removed_ids=[r["alt_id"] for r in db.get_bot_alts(player, "removed")],
+                removed_ids=([r["alt_id"] for r in db.get_bot_alts(player, "removed")]
+                             + sorted(exclude_ids | protected_ids)),
                 **extra_discover,
             )
             recheck_candidates = [
@@ -520,6 +567,7 @@ def run_pipeline(
                 if d.get("source") == "declared" and d.get("status") == "candidate"
                 and (d.get("evidence") or {}).get("reject") == "below_threshold"
             ]
+            decisions = [d for d in decisions if d["id"] not in exclude_ids | protected_ids]
             for d in decisions:
                 db.upsert_bot_alt(player, d["name"], d["id"], d["source"], d["status"], d["evidence"])
                 if d["status"] == "applied":
@@ -602,6 +650,10 @@ def run_pipeline(
             known_alts=classifier_known,
             target_format=format_tier,
             user_alts=user_alts,
+            exclude_ids=exclude_ids,
+            protected_ids=protected_ids,
+            origin_hints=alt_origins,
+            ignore_stored=ignore_stored_alts,
         )
         for aid in sorted(auto_alt_ids | bot_alt_ids):
             if aid in discovered_alts:
@@ -614,6 +666,11 @@ def run_pipeline(
 
         current_alts = classifier.get_scouted_alts()
         new_alts_found = False
+        for oid, org in classifier.alt_origin.items():
+            if not str(org.get("rule", "")).startswith(("stored", "known")):
+                alt_origins.setdefault(oid, org)  # found by a rule this run
+        for bid, why in classifier.blocked.items():
+            blocked_alts.setdefault(bid, {"name": bid, "reason": why})
         for alt_cid, alt_display in current_alts.items():
             if alt_cid not in discovered_alts:
                 discovered_alts[alt_cid] = alt_display
@@ -767,12 +824,16 @@ def run_pipeline(
         known_alts=classifier_known,
         target_format=format_tier,
         user_alts=user_alts,
+        exclude_ids=exclude_ids,
+        protected_ids=protected_ids,
+        origin_hints=alt_origins,
+        ignore_stored=ignore_stored_alts,
     )
 
     if auto_alts and auto_res:
         for cand_id, cand_info in auto_res.get("strong", {}).items():
             cand_name = cand_info.get("name")
-            if cand_name:
+            if cand_name and to_id(cand_name) not in exclude_ids | protected_ids:
                 cand_cid = to_id(cand_name)
                 already_in_db = (cand_cid in {to_id(a) for a in db.get_player_alts(player)}) if db else False
                 final_classifier.add_alt(cand_name, persist=not dry_run)
@@ -786,7 +847,8 @@ def run_pipeline(
                         print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
 
     for row in bot_alt_rows:
-        final_classifier.add_alt(row["alt_name"], persist=False)  # never written to player_alts
+        final_classifier.add_alt(row["alt_name"], persist=False,  # never written to player_alts
+                                 origin={"rule": f"bot alt ({row.get('source')})"})
 
     if forum_posts:
         final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
@@ -832,6 +894,9 @@ def run_pipeline(
     alts_map = final_classifier.get_scouted_alts()
     alts_map = {k: v for k, v in alts_map.items() if k == to_id(player) or is_plausible_alt_name(v)}
     alts_list = sorted(list(alts_map.values()))
+    for bid, why in final_classifier.blocked.items():
+        blocked_alts.setdefault(bid, {"name": bid, "reason": why})
+    alt_report = build_alt_report(alts_map, confirmed, final_classifier.alt_origin, target_cid)
     showdown_names_used = sorted(list({m["player"] for m in confirmed if m.get("player")}))
 
     suggested_alts = suggest_alts(
@@ -887,6 +952,8 @@ def run_pipeline(
         "since_timestamp": since_timestamp,
         "scouted_alts": scouted_alts_out,
         "scouted_alts_map": alts_map,
+        "alt_report": alt_report,
+        "blocked_alts": [{"id": k, **v} for k, v in sorted(blocked_alts.items())],
         "showdown_names_used": showdown_names_used,
         "confirmed": confirmed,
         "unconfirmed": unconfirmed,

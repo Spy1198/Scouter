@@ -258,6 +258,21 @@ class ScoutingDB:
             """, (primary_name.lower(), alt_name.lower()))
             conn.commit()
 
+    def get_other_scouted_ids(self, primary_name: str) -> set:
+        """Ids (to_id form) of every other scouted player: the other primary names in player_alts plus the
+        alt names stored under them. Used to keep the accounts of different players apart. Read-only."""
+        me = primary_name.lower()
+        out: set = set()
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT primary_name, alt_name FROM player_alts WHERE primary_name != ?", (me,)).fetchall()
+        for r in rows:
+            for name in (r["primary_name"], r["alt_name"]):
+                nid = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+                if nid:
+                    out.add(nid)
+        out.discard(re.sub(r"[^a-z0-9]", "", me))
+        return out
+
     def get_player_alts(self, primary_name: str) -> list:
         with self.get_connection() as conn:
             rows = conn.execute("SELECT alt_name FROM player_alts WHERE primary_name = ?", (primary_name.lower(),)).fetchall()

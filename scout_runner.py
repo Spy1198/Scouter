@@ -232,6 +232,8 @@ def build_argv(
     pairing_first: bool = False,
     max_requests_override: Optional[int] = None,
     max_fetches_override: Optional[int] = None,
+    exclude_alts: Optional[List[str]] = None,
+    ignore_stored_alts: bool = False,
 ) -> List[str]:
     if tier == REPORT_TIER:
         max_requests, max_fetches = REPORT_CAPS
@@ -271,6 +273,10 @@ def build_argv(
         argv.append(f"--replay-workers={replay_workers}")
     if pairing_first:
         argv.append("--pairing-first")
+    if ignore_stored_alts:
+        argv.append("--ignore-stored-alts")
+    for name in exclude_alts or []:
+        argv.append(f"--exclude-alt={name}")
     if bot_alts:
         argv.append("--bot-alts")
         if alt_deadline is not None:
@@ -321,6 +327,8 @@ async def run_scout(
     max_requests: Optional[int] = None,  # override of the tier's request cap (continuation runs)
     max_replay_fetches: Optional[int] = None,  # override of the tier's replay-fetch cap
     child_env: Optional[Mapping[str, str]] = None,  # allow-listed extras only (see CHILD_ENV_ALLOWLIST)
+    exclude_alts: Optional[List[str]] = None,  # names never treated as alts of the target (scout-cli --exclude-alt)
+    ignore_stored_alts: bool = False,  # scout-cli --ignore-stored-alts: alts from current evidence only
 ) -> RunResult:
     spawn = spawn or asyncio.create_subprocess_exec
     job_id = job_id or uuid.uuid4().hex[:8]
@@ -342,7 +350,8 @@ async def run_scout(
                           bot_alts=bot_alts, alt_deadline=alt_deadline,
                           skip_offformat=skip_offformat, replay_workers=replay_workers,
                           pairing_first=pairing_first, max_requests_override=max_requests,
-                          max_fetches_override=max_replay_fetches)
+                          max_fetches_override=max_replay_fetches, exclude_alts=exclude_alts,
+                          ignore_stored_alts=ignore_stored_alts)
         proc = None
         try:
             proc = await spawn(
