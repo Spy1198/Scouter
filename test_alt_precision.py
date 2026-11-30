@@ -166,8 +166,11 @@ class TestPipeline(unittest.TestCase):
         res = run(self.db)
         self.assertEqual(self.games(res), {"sikodulurih": 1, "realalt": 1, "activitywin": 0})
         self.assertEqual(res["stats"]["total_games"], 2)
-        self.assertEqual({b["id"]: b["reason"] for b in res["blocked_alts"]},
-                         {k: "another scouted player" for k in ("sorrel", "kamormorl", "cordimorla")})
+        reasons = {b["id"]: b["reason"] for b in res["blocked_alts"]}
+        self.assertEqual(reasons["sorrel"], "another scouted player")
+        self.assertEqual(reasons["kamormorl"], "another scouted player")
+        self.assertTrue(reasons["cordimorla"].startswith("conflict: stored under"))  # no own evidence for either
+        self.assertEqual([c["id"] for c in res["alt_conflicts"]], ["cordimorla"])
         self.assertTrue({"sorrel", "kamormorl", "cordimorla"} <= set(self.db.get_player_alts(TARGET)))  # rows are kept
 
     def test_exclude_alt_skips_for_this_run_only(self):
@@ -191,6 +194,7 @@ class TestPipeline(unittest.TestCase):
         text = "\n".join(alt_games_lines(res))
         self.assertIn("realalt: 1 games, 1-0-0  [stored (player_alts)]", text)
         self.assertIn("not merged: sorrel (another scouted player)", text)
+        self.assertIn("CONFLICT: cordimorla (conflict: stored under", text)
 
     def test_alt_found_this_run_keeps_its_rule_not_stored(self):
         """A rule-found alt is saved to player_alts; the final classifier reloads it but must report the rule."""
@@ -219,6 +223,118 @@ class TestPipeline(unittest.TestCase):
         rep = build_alt_report({"sikodulurih": "Sikodulu Rih", "realalt": "Realalt"}, confirmed, {}, "sikodulurih")
         self.assertEqual([(r["name"], r["games"]) for r in rep], [("Sikodulu Rih", 0), ("Realalt", 2), ("(other names)", 1)])
         self.assertEqual((rep[1]["wins"], rep[1]["losses"]), (1, 1))
+
+
+KAFKA = "Kamormorl"
+DECLARE = "Smogon Username: Cordimorla\n\nPS Username: Cordimorla"
+SIGNUP = "Team Name: Pearl River Slowpokes\n\nSlot 1: Sikodulu Rih\n\nSlot 2: Cordimorla\n\nSlot 3: huwahu"
+
+
+class TestSharedOwnership(unittest.TestCase):
+    """cordimorla is stored under Kamormorl (its owner) and under Sikodulu Rih (a polluted row)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = ScoutingDB(os.path.join(self.tmp.name, "t.db"))
+        for primary, alt in ((KAFKA, KAFKA), (KAFKA, "Cordimorla"), (TARGET, TARGET), (TARGET, "Cordimorla")):
+            self.db.save_player_alt(primary, alt)
+        for i, (p1, p2, w) in enumerate((("Cordimorla", "Muna", "Cordimorla"), ("Kamormorl", "Mik", "Mik"),
+                                         ("Cordimorla", "Hark", "Hark"))):
+            self.db.save_replay(f"smogtours-gen8ou-{i + 1}", "gen8ou", 1776000000 + i, [p1, p2], w,
+                                _make_mock_replay_log(p1, p2, winner=w))
+
+    def post(self, pid, author, text):
+        self.db.save_post(post_id=pid, thread_id="t1", author=author, date="2026-01-01", content=text,
+                          replay_links=[], round_label="", text_raw=text)
+
+    def run_for(self, player, **kw):
+        return run_pipeline(player=player, format_tier="gen8ou", db=self.db, auto_confirm=True,
+                            search_fetcher=lambda **k: self.db.find_cached_replays_for_players(
+                                {"".join(c for c in k["player"].lower() if c.isalnum())}, "gen8ou", 0),
+                            log_fetcher=lambda *a, **k: {}, **kw)
+
+    def games(self, res):
+        return {r["id"]: r["games"] for r in res["alt_report"]}
+
+    def test_owner_with_own_declaration_keeps_it_and_the_polluted_row_does_not(self):
+        self.post("p-k", KAFKA, DECLARE)
+        self.post("p-s", TARGET, SIGNUP)  # a teammate listing is not a declaration
+        kres = self.run_for(KAFKA)
+        self.assertEqual(self.games(kres), {"kamormorl": 1, "cordimorla": 2})
+        self.assertEqual((kres["stats"]["total_games"], kres["alt_conflicts"]), (3, []))
+        sres = self.run_for(TARGET)
+        self.assertNotIn("cordimorla", self.games(sres))
+        self.assertEqual(sres["stats"]["total_games"], 0)
+        why = {b["id"]: b["reason"] for b in sres["blocked_alts"]}["cordimorla"]
+        self.assertEqual(why, "owned by kamormorl (also stored under another player's row)")
+        self.assertEqual(sres["alt_conflicts"], [])
+        self.assertIn("cordimorla", {a.lower() for a in self.db.get_player_alts(TARGET)})  # row kept
+
+    def test_title_forum_linked_candidate_counts_as_evidence(self):
+        self.db.upsert_bot_alt(KAFKA, "Cordimorla", "cordimorla", "title", "candidate",
+                               {"reason": "title+forum_linked", "games": 2})
+        self.assertEqual(self.games(self.run_for(KAFKA))["cordimorla"], 2)
+        self.assertNotIn("cordimorla", self.games(self.run_for(TARGET)))
+
+    def test_pairing_only_candidate_is_not_evidence(self):
+        self.db.upsert_bot_alt(TARGET, "Cordimorla", "cordimorla", "strong", "candidate", {"reason": "B_PAIRING only"})
+        res = self.run_for(KAFKA)
+        self.assertNotIn("cordimorla", self.games(res))
+        self.assertEqual([c["id"] for c in res["alt_conflicts"]], ["cordimorla"])
+
+    def test_no_evidence_or_evidence_for_both_is_a_listed_conflict_skipped_for_all(self):
+        for setup in (lambda: None,
+                      lambda: (self.post("p-k", KAFKA, DECLARE), self.post("p-s", TARGET, "PS Username: Cordimorla"))):
+            setup()
+            for player in (KAFKA, TARGET):
+                res = self.run_for(player)
+                self.assertNotIn("cordimorla", self.games(res))
+                self.assertEqual([c["id"] for c in res["alt_conflicts"]], ["cordimorla"])
+                self.assertEqual(sorted(res["alt_conflicts"][0]["primaries"]), ["kamormorl", "sikodulu rih"])
+                self.assertIn("CONFLICT: cordimorla", "\n".join(alt_games_lines(res)))
+
+    def test_user_alt_overrides_a_conflict(self):
+        res = self.run_for(TARGET, user_alts=["Cordimorla"])
+        self.assertEqual(self.games(res)["cordimorla"], 2)
+        self.assertEqual(res["alt_conflicts"], [])
+
+    def test_name_stored_only_under_another_row_says_so(self):
+        from alt_ownership import ownership_for
+        self.db.save_player_alt("Someone", "Loneralt")
+        with self.db.get_connection() as conn:
+            self.assertEqual(ownership_for(conn, TARGET)["protected"]["loneralt"],
+                             "stored under another player's row (someone)")
+
+    def test_audit_lists_every_name_under_two_or_more_primaries(self):
+        from alt_ownership import shared_alt_audit
+        self.db.save_player_alt("Third", "Cordimorla")
+        self.db.save_player_alt("Third", "Solo")
+        self.db.save_player_alt(KAFKA, "Dup")
+        self.db.save_player_alt(TARGET, "Dup")
+        self.post("p-k", KAFKA, DECLARE)
+        with self.db.get_connection() as conn:
+            audit = {r["alt_id"]: r for r in shared_alt_audit(conn)}
+        self.assertEqual(sorted(audit), ["cordimorla", "dup"])
+        self.assertEqual(audit["cordimorla"]["primaries"], ["kamormorl", "sikodulu rih", "third"])
+        self.assertEqual(audit["cordimorla"]["verdict"], "owned by kamormorl")
+        self.assertEqual(audit["dup"]["verdict"], "CONFLICT")
+
+    def test_audit_tool_is_read_only(self):
+        import contextlib
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "alt_ownership_audit", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "alt_ownership_audit.py"))
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        self.post("p-k", KAFKA, DECLARE)
+        before = os.path.getmtime(self.db.db_path)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(tool.main(["--db", self.db.db_path]), 0)
+        self.assertIn("1 alt name(s) stored under 2+ primaries", buf.getvalue())
+        self.assertIn("owned by kamormorl", buf.getvalue())
+        self.assertEqual(os.path.getmtime(self.db.db_path), before)
 
 
 class TestPlumbing(unittest.TestCase):

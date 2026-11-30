@@ -23,6 +23,7 @@ def alt_games_lines(results: Dict[str, Any]) -> List[str]:
     lines = ["Games per alt (games, W-L-T, how attached):"]
     for r in report:
         lines.append(f"  {r['name']}: {r['games']} games, {r['wins']}-{r['losses']}-{r['ties']}  [{_how(r.get('origin') or {})}]")
+    conflicts = {c["id"] for c in results.get("alt_conflicts") or []}
     for b in results.get("blocked_alts") or []:
-        lines.append(f"  not merged: {b.get('name')} ({b.get('reason')})")
+        lines.append(f"  {'CONFLICT' if b.get('id') in conflicts else 'not merged'}: {b.get('name')} ({b.get('reason')})")
     return lines

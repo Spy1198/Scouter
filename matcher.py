@@ -484,7 +484,7 @@ class MatchClassifier:
         target_format: Optional[str] = None,
         user_alts: Optional[List[str]] = None,
         exclude_ids: Optional[Iterable[str]] = None,
-        protected_ids: Optional[Iterable[str]] = None,
+        protected_ids: Optional[Iterable[str]] = None,  # ids, or {id: reason} to say why each is protected
         origin_hints: Optional[Dict[str, Dict[str, Any]]] = None,
         ignore_stored: bool = False,
     ):
@@ -494,6 +494,8 @@ class MatchClassifier:
         # scouted players. A user-asserted alt (--alt) overrides protection but not an exclude.
         self.exclude_ids: set[str] = {to_id(x) for x in (exclude_ids or []) if to_id(x)} - {self.target_id}
         self.protected_ids: set[str] = {to_id(x) for x in (protected_ids or []) if to_id(x)} - {self.target_id}
+        self.protected_reason: Dict[str, str] = (
+            {to_id(k): str(v) for k, v in protected_ids.items()} if isinstance(protected_ids, dict) else {})
         # How an alt was first attached earlier in this run (a later classifier reloads it from player_alts and
         # would otherwise report it as "stored").
         self.origin_hints: Dict[str, Dict[str, Any]] = origin_hints or {}
@@ -566,7 +568,7 @@ class MatchClassifier:
             self.blocked.setdefault(alt_id, "excluded (--exclude-alt)")
             return False
         if alt_id in self.protected_ids:
-            self.blocked.setdefault(alt_id, "another scouted player")
+            self.blocked.setdefault(alt_id, self.protected_reason.get(alt_id, "another scouted player"))
             return False
         return True
 

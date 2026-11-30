@@ -39,6 +39,7 @@ from suggestions import suggest_alts
 from auto_alts import discover_auto_alts
 from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
 from alt_aliases import forum_alias_ids
+from alt_ownership import ownership_for
 from alt_forum_evidence import forum_linked_support
 from pairing_first import PairingGate, load_aliases
 from alt_hints import probable_alt_hints
@@ -354,12 +355,18 @@ def run_pipeline(
     # they are only skipped for this run, so nothing is searched, counted or merged for them.
     target_cid = to_id(player)
     exclude_ids = {to_id(x) for x in (exclude_alts or []) if to_id(x)} - {target_cid}
-    protected_ids = (db.get_other_scouted_ids(player) if db else set()) - user_alt_ids - {target_cid}
+    own = {"protected": {}, "conflicts": []}
+    if db:
+        with db.get_connection() as _conn:
+            own = ownership_for(_conn, player)
+    protected_map = {k: v for k, v in own["protected"].items() if k not in user_alt_ids and k != target_cid}
+    protected_ids = set(protected_map)
+    alt_conflicts = [c for c in own["conflicts"] if c["id"] not in user_alt_ids]
     blocked_alts: Dict[str, Dict[str, str]] = {}
     for cid in list(discovered_alts):
         if cid == target_cid:
             continue
-        why = "excluded (--exclude-alt)" if cid in exclude_ids else ("another scouted player" if cid in protected_ids else "")
+        why = "excluded (--exclude-alt)" if cid in exclude_ids else (protected_map.get(cid, "") if cid in protected_ids else "")
         if why:
             blocked_alts[cid] = {"name": discovered_alts.pop(cid), "reason": why}
             bot_alt_ids.discard(cid)
@@ -651,7 +658,7 @@ def run_pipeline(
             target_format=format_tier,
             user_alts=user_alts,
             exclude_ids=exclude_ids,
-            protected_ids=protected_ids,
+            protected_ids=protected_map,
             origin_hints=alt_origins,
             ignore_stored=ignore_stored_alts,
         )
@@ -825,7 +832,7 @@ def run_pipeline(
         target_format=format_tier,
         user_alts=user_alts,
         exclude_ids=exclude_ids,
-        protected_ids=protected_ids,
+        protected_ids=protected_map,
         origin_hints=alt_origins,
         ignore_stored=ignore_stored_alts,
     )
@@ -953,6 +960,7 @@ def run_pipeline(
         "scouted_alts": scouted_alts_out,
         "scouted_alts_map": alts_map,
         "alt_report": alt_report,
+        "alt_conflicts": alt_conflicts,
         "blocked_alts": [{"id": k, **v} for k, v in sorted(blocked_alts.items())],
         "showdown_names_used": showdown_names_used,
         "confirmed": confirmed,

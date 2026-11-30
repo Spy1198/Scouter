@@ -52,7 +52,7 @@ def run_scenarios(**extra):
             res = run_pipeline(player=PLAYER, format_tier="gen9ou", db=db,
                                search_fetcher=lambda **kw: [], log_fetcher=lambda *a, **k: {},
                                **kwargs, **extra)
-            for key in ("alt_report", "blocked_alts"):  # additive reporting keys (alt-precision), not part of the golden
+            for key in ("alt_report", "blocked_alts", "alt_conflicts"):  # additive reporting keys (alt-precision), not part of the golden
                 res.pop(key, None)
             out[name] = json.loads(json.dumps(res, sort_keys=True, default=str))
     return out
