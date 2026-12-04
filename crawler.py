@@ -904,6 +904,19 @@ class SmogonCrawler:
             return False
         return int(last_post_date) > int(checked.timestamp())
 
+    def _known_total_pages(self, url: str, first_html: str) -> int:
+        """Highest page count shown by page 1 OR any cached later page: a cached page 1 keeps the count from the day
+        it was saved, while a later page saved afterwards may already show that the thread grew."""
+        total = thread_total_pages(first_html)
+        base = url.rstrip("/")
+        i = 2
+        while i <= total:
+            page = self.db.get_cached_page(f"{base}/page-{i}")
+            if page and page.get("content"):
+                total = max(total, thread_total_pages(page["content"]))
+            i += 1
+        return total
+
     def _deep_gap(self, thread_id: str, url: str, last_post_date: int, cap: int) -> bool:
         """True when a stored deep thread must be read again: a newer post than its last check, or a page of the
         plan that was never cached (e.g. the pages beyond the old 5-page cap)."""
@@ -913,7 +926,7 @@ class SmogonCrawler:
         if not (first and first.get("content")):
             return False
         base = url.rstrip("/")
-        for i in plan_deep_pages(thread_total_pages(first["content"]), cap):
+        for i in plan_deep_pages(self._known_total_pages(url, first["content"]), cap):
             if i == 1:
                 continue
             page = self.db.get_cached_page(f"{base}/page-{i}")
@@ -1005,7 +1018,7 @@ class SmogonCrawler:
             deep_force: set = set()
             if deep_cap and not getattr(self, "_last_thread_gated", False):
                 # Deep thread: every page up to the cap, the LAST pages always included, from the page count in the nav
-                total = thread_total_pages(content)
+                total = self._known_total_pages(thread_url, content)
                 plan = [i for i in plan_deep_pages(total, deep_cap) if i > 1]
                 base_u = thread_url.rstrip("/")
                 target_pages = [f"{base_u}/page-{i}" for i in plan]

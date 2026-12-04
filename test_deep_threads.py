@@ -121,6 +121,15 @@ class TestPoolsCase(Case):
         self.assertEqual(self.pages_asked(), {1, 2})
 
 
+class TestStalePageOneCount(Case):
+    def test_later_cached_page_showing_more_pages_gets_them_fetched(self):
+        # page 1 saved when the thread had 5 pages; page 5 saved later already says 9; no newer post since the check
+        self.seed(cached_pages=5, total=5)
+        self.db.save_cached_page(f"{BASE}/page-5", page_html(9, 5), 200)
+        self.crawl(live_total=9)
+        self.assertEqual(self.pages_asked(), {6, 7, 8, 9})
+
+
 class TestFormatFilter(Case):
     """The gen8ou title filter ("SS OU") must not hide the threads named by --thread-include."""
 
