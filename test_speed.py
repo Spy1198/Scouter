@@ -103,5 +103,26 @@ class PairingParsing(unittest.TestCase):
         self.assertEqual(len(self.matcher.extract_pairings_from_text("One\u00a0vs\u202fTwo")), 1)
 
 
+class OpponentAdmission(unittest.TestCase):
+    def test_same_authors_as_checking_every_pairing_per_post(self):
+        from pipeline import opponents_in_pairings, to_id
+        names = ["Tada", "tada alt", "Bo", "Cy", "Dee", "???", ""]
+        pairings = [([a], [b, c], "line") for a in names for b in names[1:4] for c in names[4:]]
+        known = {"tada"}
+
+        def old_rule(author_id, some):
+            for p1, p2, _ in some:
+                s1 = {to_id(c) for c in p1 if to_id(c)}
+                s2 = {to_id(c) for c in p2 if to_id(c)}
+                if (bool(s1 & known) and author_id in s2) or (bool(s2 & known) and author_id in s1):
+                    return True
+            return False
+
+        for some in (pairings, pairings[:5], pairings[40:], []):
+            admitted = opponents_in_pairings(some, known)
+            for author in {to_id(n) for n in names} - {""}:
+                self.assertEqual(author in admitted, old_rule(author, some), author)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -155,6 +155,19 @@ def order_yield_first(
     return head + tail
 
 
+def opponents_in_pairings(pairings: List[Any], known_ids: set) -> set:
+    """Ids on the other side of every pairing that has one of known_ids on one side (once per thread, not per post)."""
+    out: set = set()
+    for p1_cands, p2_cands, _ in pairings:
+        s1 = {to_id(c) for c in p1_cands} - {""}
+        s2 = {to_id(c) for c in p2_cands} - {""}
+        if s1 & known_ids:
+            out |= s2
+        if s2 & known_ids:
+            out |= s1
+    return out
+
+
 def estimate_pipeline_requests(
     player: str,
     format_tier: str,
@@ -477,7 +490,7 @@ def run_pipeline(
         # opponent-authored posts below; they are never Showdown names and never searched.
         forum_alias_map = forum_alias_ids(db, player, known_target_ids)
         known_target_ids = known_target_ids | set(forum_alias_map)
-    thread_pairings_cache: Dict[str, List[Any]] = {}
+    thread_admitted_cache: Dict[str, set] = {}  # thread -> authors paired against the target there
 
     candidate_posts = db.get_posts_with_replay_links() if db else []
     for cand in candidate_posts:
@@ -493,24 +506,16 @@ def run_pipeline(
         if not tid:
             continue
 
-        if tid not in thread_pairings_cache:
+        if tid not in thread_admitted_cache:
             t_pairings = []
             t_posts = db.get_posts_for_thread(tid) if db else []
             for tp in t_posts:
                 text_raw = tp.get("text_raw")
                 if text_raw:
                     t_pairings.extend(extract_pairings_from_text(text_raw))
-            thread_pairings_cache[tid] = t_pairings
+            thread_admitted_cache[tid] = opponents_in_pairings(t_pairings, known_target_ids)
 
-        matched = False
-        for p1_cands, p2_cands, _ in thread_pairings_cache[tid]:
-            s1 = {to_id(c) for c in p1_cands if to_id(c)}
-            s2 = {to_id(c) for c in p2_cands if to_id(c)}
-            if (bool(s1 & known_target_ids) and author_id in s2) or (bool(s2 & known_target_ids) and author_id in s1):
-                matched = True
-                break
-
-        if matched:
+        if author_id in thread_admitted_cache[tid]:
             forum_posts.append(cand)
             if pid:
                 existing_post_ids.add(pid)
