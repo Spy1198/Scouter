@@ -15,7 +15,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from auto_alts import _extract_all_post_replay_ids, _get_replay, is_valid_alt_name
+from auto_alts import _extract_all_post_replay_ids, _get_replay, _replay_getter, is_valid_alt_name
 from matcher import extract_pairings_from_text, strip_clan_tag, to_id
 
 MIN_GAMES = 3
@@ -47,7 +47,7 @@ def _raw_uploadtime(db_or_rows: Any, rid: str) -> Optional[int]:
                 row = next((i for i in db_or_rows if isinstance(i, dict)
                             and str(i.get("id") or "").lower() == cand.lower()), None)
             elif hasattr(db_or_rows, "get_replay"):
-                row = db_or_rows.get_replay(cand)
+                row = _replay_getter(db_or_rows)(cand)
             elif hasattr(db_or_rows, "execute"):
                 row = db_or_rows.execute("SELECT * FROM replays WHERE id = ?", (cand,)).fetchone()
             if row:

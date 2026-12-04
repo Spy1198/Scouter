@@ -10,6 +10,7 @@ class ScoutingDB:
     def __init__(self, db_path="scout.db"):
         self.db_path = db_path
         self.include_usage_threads = False  # debugging opt-in (--include-usage-threads); see usage_threads.py
+        self._replay_meta = None  # id -> row without the log, filled on first get_replay_meta
         self.init_db()
 
     @contextmanager
@@ -122,6 +123,22 @@ class ScoutingDB:
                 datetime.now(timezone.utc).isoformat()
             ))
             conn.commit()
+        self._replay_meta = None
+
+    def get_replay_meta(self, replay_id: str) -> dict:
+        """get_replay without the log (id, players, winner, uploadtime), served from one read of the whole table.
+
+        The alt rules ask this hundreds of thousands of times a run, mostly for ids that are not cached.
+        """
+        if self._replay_meta is None:
+            with self.get_connection() as conn:
+                self._replay_meta = {r["id"]: tuple(r) for r in
+                                     conn.execute("SELECT id, players, winner, uploadtime FROM replays")}
+        row = self._replay_meta.get(replay_id)
+        if row is None:
+            return None
+        return {"id": row[0], "players": json.loads(row[1]) if row[1] else [], "winner": row[2],
+                "uploadtime": row[3]}
 
     def get_replay(self, replay_id: str) -> dict:
         with self.get_connection() as conn:

@@ -51,5 +51,31 @@ class PerThreadUsageCheck(unittest.TestCase):
         self.assertLess(len(steps), 5)  # a scan of 5000 titles takes hundreds of thousands of VM steps
 
 
+class LogFreeReplayLookup(unittest.TestCase):
+    def setUp(self):
+        self.db = _temp_db(self)
+        self.db.save_replay("gen8ou-1", "gen8ou", 1700000000, ["A", "[X] B"], "A", {"log": "x" * 1000})
+
+    def test_same_answer_as_get_replay_and_one_read_for_many_lookups(self):
+        from alt_forum_evidence import _raw_uploadtime
+        from auto_alts import _get_replay
+        full = self.db.get_replay("gen8ou-1")
+        full.pop("log_data")
+        meta = self.db.get_replay_meta("gen8ou-1")
+        self.assertEqual(meta, {k: full[k] for k in meta})
+        self.assertIsNone(self.db.get_replay_meta("GEN8OU-1"))  # exact id, as get_replay
+        with mock.patch.object(self.db, "get_replay", side_effect=AssertionError("log read")):
+            with mock.patch.object(self.db, "get_connection", side_effect=AssertionError("second read")):
+                for rid in ("gen8ou-1", "smogtours-gen8ou-1"):
+                    self.assertEqual(_get_replay(self.db, rid)["players"], ["A", "[X] B"])
+                    self.assertEqual(_raw_uploadtime(self.db, rid), 1700000000)
+                self.assertIsNone(_get_replay(self.db, "gen8ou-2"))
+
+    def test_a_replay_saved_later_is_seen(self):
+        self.assertIsNone(self.db.get_replay_meta("gen8ou-2"))
+        self.db.save_replay("gen8ou-2", "gen8ou", 5, ["C", "D"], "D", {})
+        self.assertEqual(self.db.get_replay_meta("gen8ou-2")["winner"], "D")
+
+
 if __name__ == "__main__":
     unittest.main()

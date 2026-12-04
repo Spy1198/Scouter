@@ -172,6 +172,13 @@ def _normalize_replay_record(data: Any, replay_id: str) -> Optional[Dict[str, An
     }
 
 
+def _replay_getter(db: Any):
+    """The database's log-free lookup when it has one (looked up on the class, so test doubles keep get_replay)."""
+    if hasattr(type(db), "get_replay_meta"):
+        return db.get_replay_meta
+    return db.get_replay
+
+
 def _get_replay(db_or_rows: Any, replay_id: str, post: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Lookup replay record by extracted full id across dicts, lists, or DB objects."""
     if db_or_rows is not None:
@@ -208,10 +215,11 @@ def _get_replay(db_or_rows: Any, replay_id: str, post: Optional[Dict[str, Any]] 
         # 3. DB instance with get_replay (e.g. ScoutingDB)
         elif hasattr(db_or_rows, "get_replay"):
             try:
-                row = db_or_rows.get_replay(replay_id)
+                get = _replay_getter(db_or_rows)
+                row = get(replay_id)
                 if not row:
                     alt_id = replay_id[len("smogtours-"):] if replay_id.lower().startswith("smogtours-") else f"smogtours-{replay_id}"
-                    row = db_or_rows.get_replay(alt_id)
+                    row = get(alt_id)
                 if row:
                     return _normalize_replay_record(row, replay_id)
             except Exception:
