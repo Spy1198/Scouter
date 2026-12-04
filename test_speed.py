@@ -1,4 +1,5 @@
 """Speed changes must not change results: each test pins both the answer and the saving."""
+import test_support  # noqa: F401  (stdin guard)
 import os
 import sqlite3
 import tempfile
