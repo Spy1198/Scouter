@@ -30,10 +30,14 @@ USAGE_STEMS = ("usa", "useage", "uso", "stat", "estad", "uti", "nutz", "\u4f7f\u
 # re.ASCII keeps case folding and "letter" the same as SQLite's lower() and [a-z]
 USAGE_RE = re.compile("(?<![a-z])(?:" + "|".join(map(re.escape, USAGE_PHRASES)) + ")|"
                       + "|".join(map(re.escape, USAGE_ANYWHERE)), re.I | re.ASCII)
-USAGE_THREAD_IDS_SQL = (
-    "SELECT thread_id FROM threads WHERE (" + " OR ".join(f"title LIKE '%{p}%'" for p in USAGE_STEMS) + ") AND ("
+_USAGE_CONDITION_SQL = (
+    "(" + " OR ".join(f"title LIKE '%{p}%'" for p in USAGE_STEMS) + ") AND ("
     + " OR ".join([f"lower(' ' || title) GLOB '*[^a-z]{p}*'" for p in USAGE_PHRASES]
                   + [f"title GLOB '*{p}*'" for p in USAGE_ANYWHERE]) + ")")
+USAGE_THREAD_IDS_SQL = "SELECT thread_id FROM threads WHERE " + _USAGE_CONDITION_SQL
+# The same rule asked about one thread (parameter: its id). It reads one threads row by primary key, where
+# "NOT IN (USAGE_THREAD_IDS_SQL)" tests every title in the table (about 5 ms each time, thousands of times a run).
+USAGE_THREAD_ROW_SQL = "SELECT 1 FROM threads WHERE thread_id = ? AND " + _USAGE_CONDITION_SQL
 
 
 def is_usage_title(title) -> bool:

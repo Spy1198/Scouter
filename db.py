@@ -1,7 +1,7 @@
 import os
 import re
 import sqlite3
-from usage_threads import USAGE_THREAD_IDS_SQL
+from usage_threads import USAGE_THREAD_IDS_SQL, USAGE_THREAD_ROW_SQL
 import json
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -207,7 +207,11 @@ class ScoutingDB:
 
     def get_posts_for_thread(self, thread_id: str) -> list:
         with self.get_connection() as conn:
-            rows = conn.execute("SELECT * FROM posts WHERE thread_id = ?" + self._no_usage() + " ORDER BY date ASC", (thread_id,)).fetchall()
+            sql, params = "SELECT * FROM posts WHERE thread_id = ?", [thread_id]
+            if not self.include_usage_threads:  # one thread: test only its own title, not every title in the table
+                sql += f" AND NOT EXISTS ({USAGE_THREAD_ROW_SQL})"
+                params.append(thread_id)
+            rows = conn.execute(sql + " ORDER BY date ASC", params).fetchall()
             results = []
             for r in rows:
                 d = dict(r)
