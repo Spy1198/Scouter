@@ -78,7 +78,7 @@ class Case(unittest.TestCase):
             crawler = SmogonCrawler(db=self.db, delay=0.0, **({"max_thread_pages": kw["max_pages"]} if "max_pages" in kw else {}))
             crawler.robots_checker.loaded = True
             crawler.deep_patterns = [re.compile(p, re.I) for p in patterns]
-            return crawler.crawl_subforum(LISTING_URL, no_format_filter=True,
+            return crawler.crawl_subforum(LISTING_URL, no_format_filter="target_format" not in kw, target_format=kw.get("target_format"),
                                           **({"max_thread_pages": kw["max_pages"]} if "max_pages" in kw else {}))
 
     def pages_asked(self):
@@ -119,6 +119,18 @@ class TestPoolsCase(Case):
         self.seed(cached_pages=1, total=1, checked_days_ago_from_post=2, stored_last_post=1_795_000_000 - 3 * 86400)
         self.crawl(live_total=2, title="OUPL X - Week 6", patterns=("oupl x - week",))
         self.assertEqual(self.pages_asked(), {1, 2})
+
+
+class TestFormatFilter(Case):
+    """The gen8ou title filter ("SS OU") must not hide the threads named by --thread-include."""
+
+    def test_included_thread_without_format_words_is_crawled(self):
+        self.crawl(2, patterns=(r"oupl x - week \d",), title="OUPL X - Week 7", target_format="gen8ou")
+        self.assertEqual(self.pages_asked(), {1, 2})
+
+    def test_other_threads_are_still_filtered_by_format(self):
+        self.crawl(2, patterns=(r"oupl x - week \d",), title="OUPL X - Commencement", target_format="gen8ou")
+        self.assertEqual(self.pages_asked(), set())
 
 
 class TestOnlyWhereAsked(Case):

@@ -583,6 +583,14 @@ def matches_format_filter(title: str, target_format: str | None) -> bool:
     return any(p.lower() in title_lower for p in patterns)
 
 
+def passes_format_filter(title: str | None, target_format: str | None, include_patterns) -> bool:
+    """The crawl's title filter. A thread the user named with --thread-include always passes: tour titles such as
+    "OUPL X - Week 7" or "SS World Cup I - Pools" carry no format words (replays are still filtered by format)."""
+    if title and any(p.search(title) for p in include_patterns or ()):
+        return True
+    return matches_format_filter(title, target_format)
+
+
 def matches_title_contains(title: str | None, terms: list[str] | None) -> bool:
     """
     Checks if a thread title contains any of the given terms.
@@ -1100,7 +1108,7 @@ class SmogonCrawler:
             replies = extract_reply_counts(content)
             eligible = pending = 0
             for th in threads:
-                if not no_format_filter and not matches_format_filter(th["title"], target_format):
+                if not no_format_filter and not passes_format_filter(th["title"], target_format, getattr(self, "deep_patterns", ())):
                     continue
                 if not matches_title_contains(th["title"], title_contains):
                     continue
@@ -1238,7 +1246,7 @@ class SmogonCrawler:
 
                 # Optional format filter by thread title
                 if not effective_no_format:
-                    if not matches_format_filter(title, effective_format):
+                    if not passes_format_filter(title, effective_format, self.deep_patterns):
                         stats["threads_skipped_format"] += 1
                         logger.debug(f"Skipping thread {thread_id} ('{title}'): title does not match format '{effective_format}'")
                         continue
