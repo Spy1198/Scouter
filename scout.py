@@ -23,6 +23,7 @@ import logging
 import time
 
 from alt_report import alt_games_lines
+from thread_filter import compile_patterns, filter_lines
 from config import DEFAULT_DB_PATH, SUBFORUMS_CONFIG_FILE
 from db import ScoutingDB
 from pipeline import (
@@ -76,6 +77,23 @@ def parse_args():
         default=[],
         help="Showdown name that must NOT be treated as an alt of the target in this run (repeatable, "
              "comma-separated). Stored player_alts rows are kept, only skipped for this run.",
+    )
+    parser.add_argument(
+        "--thread-include",
+        type=str,
+        action="append",
+        default=[],
+        metavar="REGEX",
+        help="Keep only confirmed games whose source thread title matches REGEX (case-insensitive, repeatable; "
+             "commas are part of the regex). Stats, W-L-T, alt report and Excel use the kept games only; "
+             "unconfirmed games are not filtered.",
+    )
+    parser.add_argument(
+        "--include-usage-threads",
+        action="store_true",
+        default=False,
+        help="DEBUGGING ONLY: also read threads whose title matches /usage stat/i. By default those threads are "
+             "never read (no fetch, no cache read, no classification).",
     )
     parser.add_argument(
         "--ignore-stored-alts",
@@ -465,6 +483,12 @@ def main():
             if cleaned and cleaned not in exclude_alts:
                 exclude_alts.append(cleaned)
 
+    thread_include = [x for x in args.thread_include if x.strip()]
+    try:
+        compile_patterns(thread_include)
+    except ValueError as exc:
+        parser.error(str(exc))
+
     # Resolve selected subforums
     selected_subforum_urls = []
     skipped_subforums = []
@@ -695,6 +719,8 @@ def main():
         alt_deadline=args.alt_deadline,
         **({"exclude_alts": exclude_alts} if exclude_alts else {}),
         **({"ignore_stored_alts": True} if args.ignore_stored_alts else {}),
+        **({"thread_include": thread_include} if thread_include else {}),
+        **({"include_usage_threads": True} if args.include_usage_threads else {}),
         **({"pairing_first": True} if args.pairing_first else {}),
         **({"replay_workers": args.replay_workers} if args.replay_workers > 1 else {}),
     )
@@ -703,6 +729,12 @@ def main():
 
     # Print summary at the end
     print_summary(results)
+    if args.include_usage_threads:
+        print("usage-stats threads were READ (--include-usage-threads, debugging only)")
+    else:
+        print(f"skipped {results.get('skipped_usage_threads', 0)} usage-stats threads")
+    for line in filter_lines(results):
+        print(line)
     print_suggested_alts(results.get("suggested_alts"))
     print_auto_discovered_alts(results, args.dry_run)
 

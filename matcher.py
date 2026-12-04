@@ -470,6 +470,30 @@ class UnconfirmedMatchRecord:
 NAME_MISMATCH_REASON = "Neither player matches target player or known alts"
 
 
+def opponent_name_variants(name: Any) -> List[str]:
+    """ids a pairing line may use for a Showdown name: the whole name without the clan tag, then every shorter run of
+    its words ("Seni SIB" -> "sib", "seni"). Runs under 3 characters are dropped. Used only after an exact match failed."""
+    words = strip_clan_tag(str(name or "")).split()
+    out: List[str] = []
+    for n in range(len(words) - 1, 0, -1):
+        for i in range(len(words) - n + 1):
+            vid = to_id(" ".join(words[i:i + n]))
+            if len(vid) >= 3 and vid not in out:
+                out.append(vid)
+    # initials of the leading words + the remaining words whole: "Elastic web" -> "eweb"
+    for k in range(1, len(words)):
+        vid = to_id("".join(w[0] for w in words[:k]) + "".join(words[k:]))
+        if len(vid) >= 3 and vid not in out:
+            out.append(vid)
+    return out
+
+
+def contained_pairing_key(name: Any, keys: Iterable[str]) -> Optional[str]:
+    """The one pairing key equal to a word run of the Showdown name; None when there is none or several."""
+    hits = [v for v in opponent_name_variants(name) if v in set(keys)]
+    return hits[0] if len(hits) == 1 else None
+
+
 class MatchClassifier:
     """Classifies replays for a target player into confirmed tournament/scouted matches
     vs unconfirmed matches with explanatory reasons, resolving player alts and forum identities.
@@ -1343,6 +1367,9 @@ class MatchClassifier:
             opp_id = to_id(record.opponent)
             stripped_opp_id = to_id(strip_clan_tag(record.opponent))
             occurrences = pairings_by_opp.get(opp_id) or pairings_by_opp.get(stripped_opp_id)
+            if not occurrences:  # "SIB" in the pairing, "Seni SIB" on Showdown
+                key = contained_pairing_key(record.opponent, pairings_by_opp)
+                occurrences = pairings_by_opp.get(key) if key else None
 
             # Check candidate threads for this pairing
             candidate_thread_ids = sorted(list({occ["thread_id"] for occ in occurrences if occ.get("thread_id")})) if occurrences else []

@@ -1,5 +1,7 @@
+import os
 import re
 import sqlite3
+from usage_threads import USAGE_THREAD_IDS_SQL
 import json
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -7,14 +9,25 @@ from contextlib import contextmanager
 class ScoutingDB:
     def __init__(self, db_path="scout.db"):
         self.db_path = db_path
+        self.include_usage_threads = False  # debugging opt-in (--include-usage-threads); see usage_threads.py
         self.init_db()
 
     @contextmanager
     def get_connection(self):
-        conn = sqlite3.connect(self.db_path)
+        readonly = bool(os.environ.get("SCOUTER_DB_READONLY")) and not str(self.db_path).startswith("file:")
+        if readonly:
+            # Opt-in read-only use of a real database (cache-only checks): never writes, never creates files.
+            # A write attempt is skipped (counted in self.skipped_writes) instead of failing the run.
+            conn = sqlite3.connect(f"file:{os.path.abspath(self.db_path)}?mode=ro", uri=True)
+        else:
+            conn = sqlite3.connect(self.db_path, uri=str(self.db_path).startswith("file:"))
         conn.row_factory = sqlite3.Row
         try:
             yield conn
+        except sqlite3.OperationalError as exc:
+            if not (readonly and "readonly" in str(exc).lower()):
+                raise
+            self.skipped_writes = getattr(self, "skipped_writes", 0) + 1
         finally:
             conn.close()
 
@@ -174,9 +187,18 @@ class ScoutingDB:
             ))
             conn.commit()
 
+    def _no_usage(self, column: str = "thread_id") -> str:
+        """SQL condition leaving out the posts of usage-stats threads (empty when the opt-in is on)."""
+        return "" if self.include_usage_threads else f" AND {column} NOT IN ({USAGE_THREAD_IDS_SQL})"
+
+    def usage_thread_ids(self) -> set:
+        """Ids of the usage-stats threads the database knows (reads the threads table only)."""
+        with self.get_connection() as conn:
+            return {str(r[0]) for r in conn.execute(USAGE_THREAD_IDS_SQL)}
+
     def get_post(self, post_id: str) -> dict:
         with self.get_connection() as conn:
-            row = conn.execute("SELECT * FROM posts WHERE post_id = ?", (post_id,)).fetchone()
+            row = conn.execute("SELECT * FROM posts WHERE post_id = ?" + self._no_usage(), (post_id,)).fetchone()
             if row:
                 d = dict(row)
                 d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
@@ -185,7 +207,7 @@ class ScoutingDB:
 
     def get_posts_for_thread(self, thread_id: str) -> list:
         with self.get_connection() as conn:
-            rows = conn.execute("SELECT * FROM posts WHERE thread_id = ? ORDER BY date ASC", (thread_id,)).fetchall()
+            rows = conn.execute("SELECT * FROM posts WHERE thread_id = ?" + self._no_usage() + " ORDER BY date ASC", (thread_id,)).fetchall()
             results = []
             for r in rows:
                 d = dict(r)
@@ -195,7 +217,7 @@ class ScoutingDB:
 
     def get_all_posts(self) -> list:
         with self.get_connection() as conn:
-            rows = conn.execute("SELECT * FROM posts ORDER BY date ASC").fetchall()
+            rows = conn.execute("SELECT * FROM posts WHERE 1=1" + self._no_usage() + " ORDER BY date ASC").fetchall()
             results = []
             for r in rows:
                 d = dict(r)
@@ -208,7 +230,7 @@ class ScoutingDB:
         if not player_names:
             return []
         with self.get_connection() as conn:
-            rows = conn.execute("SELECT * FROM posts WHERE replay_links != '[]' AND replay_links IS NOT NULL").fetchall()
+            rows = conn.execute("SELECT * FROM posts WHERE replay_links != '[]' AND replay_links IS NOT NULL" + self._no_usage()).fetchall()
             results = []
             lower_names = [name.lower() for name in player_names]
             for r in rows:
@@ -223,7 +245,7 @@ class ScoutingDB:
     def get_posts_with_replay_links(self) -> list:
         """Finds all posts that contain replay links."""
         with self.get_connection() as conn:
-            rows = conn.execute("SELECT * FROM posts WHERE replay_links != '[]' AND replay_links IS NOT NULL").fetchall()
+            rows = conn.execute("SELECT * FROM posts WHERE replay_links != '[]' AND replay_links IS NOT NULL" + self._no_usage()).fetchall()
             results = []
             for r in rows:
                 d = dict(r)

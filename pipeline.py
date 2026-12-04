@@ -36,6 +36,7 @@ from matcher import (
     strip_clan_tag,
 )
 from suggestions import suggest_alts
+from thread_filter import build_replay_weeks, build_week_pairings, compile_patterns, filter_confirmed, label_weeks
 from auto_alts import discover_auto_alts
 from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
 from alt_aliases import forum_alias_ids
@@ -304,6 +305,8 @@ def run_pipeline(
     pairing_first: bool = False,
     exclude_alts: Optional[List[str]] = None,
     ignore_stored_alts: bool = False,
+    thread_include: Optional[List[str]] = None,
+    include_usage_threads: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -318,12 +321,21 @@ def run_pipeline(
         db = ScoutingDB(DEFAULT_DB_PATH)
 
     if search_fetcher is None:
-        search_fetcher = fetch_replay_search
+        if max_requests == 0 and db is not None:
+            # --max-requests 0 means "no network at all" (scout-cli --cache-only): the Showdown search is answered from
+            # the replays already stored, never from replay.pokemonshowdown.com/search.json
+            def search_fetcher(player, format_tier, since_timestamp=0, delay=0.0, _db=db):
+                return _db.find_cached_replays_for_players({to_id(player)}, format_tier, since_timestamp)
+            logger.info("offline run (max_requests=0): Showdown search is read from the replay cache")
+        else:
+            search_fetcher = fetch_replay_search
 
     if log_fetcher is None:
         log_fetcher = fetch_replay_log
 
     since_timestamp = parse_since_timestamp(since)
+    if db is not None:
+        db.include_usage_threads = bool(include_usage_threads)  # default: usage-stats threads are never read
 
     # Track discovered alts: canonical_id -> display_name
     discovered_alts: Dict[str, str] = {to_id(player): player}
@@ -407,6 +419,8 @@ def run_pipeline(
                 crawler.max_thread_pages = max_thread_pages
         if getattr(crawler, "target_format", None) is None:
             crawler.target_format = format_tier
+        if thread_include:  # threads matching --thread-include are read deeper (DEEP_THREAD_PAGES, last pages first-class)
+            crawler.deep_patterns = compile_patterns(thread_include)
 
         if pairing_first:
             # Needs the forum aliases (pairings use the forum name); without them crawl exactly as without the flag.
@@ -898,6 +912,35 @@ def run_pipeline(
 
     confirmed = final_classifier.get_confirmed_matches()
     unconfirmed = final_classifier.get_unconfirmed_matches()
+    for m in confirmed:
+        t_title = m.get("thread_title")
+        if not t_title and m.get("thread_id"):
+            t_info = threads_map.get(m["thread_id"]) or (db.get_thread(m["thread_id"]) if db else None)
+            if t_info:
+                t_title = t_info.get("title")
+                m["thread_title"] = t_title
+        if t_title:
+            t_title = str(t_title).strip()
+            if t_title and t_title not in m.get("why_it_counts", ""):
+                base_why = m.get("why_it_counts") or f"Player '{m.get('player')}' matches target player '{player}'"
+                m["why_it_counts"] = f"{base_why}; found in thread '{t_title}'"
+
+    thread_filter_info = None
+    if thread_include:
+        patterns = compile_patterns(thread_include)
+        confirmed, thread_filter_info = filter_confirmed(confirmed, patterns, len(unconfirmed))
+        _titles: Dict[str, str] = {}
+
+        def _title_of(tid: str) -> str:
+            if tid not in _titles:
+                info_ = threads_map.get(tid) or (db.get_thread(tid) if db else None) or {}
+                _titles[tid] = str(info_.get("title") or "")
+            return _titles[tid]
+
+        week_pairings = build_week_pairings(all_pairing_posts, _title_of, extract_pairings_from_text)
+        label_weeks(confirmed, week_pairings, final_classifier.get_scouted_alts().keys(),
+                    build_replay_weeks(all_pairing_posts, _title_of))
+
     alts_map = final_classifier.get_scouted_alts()
     alts_map = {k: v for k, v in alts_map.items() if k == to_id(player) or is_plausible_alt_name(v)}
     alts_list = sorted(list(alts_map.values()))
@@ -933,19 +976,6 @@ def run_pipeline(
     else:
         scouted_alts_out = alts_list
 
-    for m in confirmed:
-        t_title = m.get("thread_title")
-        if not t_title and m.get("thread_id"):
-            t_info = threads_map.get(m["thread_id"]) or (db.get_thread(m["thread_id"]) if db else None)
-            if t_info:
-                t_title = t_info.get("title")
-                m["thread_title"] = t_title
-        if t_title:
-            t_title = str(t_title).strip()
-            if t_title and t_title not in m.get("why_it_counts", ""):
-                base_why = m.get("why_it_counts") or f"Player '{m.get('player')}' matches target player '{player}'"
-                m["why_it_counts"] = f"{base_why}; found in thread '{t_title}'"
-
     wins = sum(1 for m in confirmed if m.get("result") == "WIN")
     losses = sum(1 for m in confirmed if m.get("result") == "LOSS")
     ties = sum(1 for m in confirmed if m.get("result") == "TIE")
@@ -980,6 +1010,14 @@ def run_pipeline(
             "alts": len(alts_list),
         },
     }
+    if not include_usage_threads:
+        usage_ids = set(crawl_results.get("usage_thread_ids") or [])
+        if db:
+            usage_ids |= db.usage_thread_ids()
+        if usage_ids:
+            res["skipped_usage_threads"] = len(usage_ids)
+    if thread_filter_info:
+        res["thread_filter"] = thread_filter_info
     if auto_alts:
         res["auto_alts"] = auto_res
     if pairing_first:

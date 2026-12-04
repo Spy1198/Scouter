@@ -10,6 +10,7 @@ import sqlite3
 from typing import Dict, Iterable, List, Optional
 
 from matcher import to_id, strip_clan_tag
+from usage_threads import USAGE_THREAD_IDS_SQL
 
 MAX_TITLE_NAMES = 3
 
@@ -81,11 +82,12 @@ def load_target_pages(db_path: str, target: str) -> List[str]:
         return []
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        thread_ids = {
-            str(r[0])
-            for r in conn.execute("SELECT DISTINCT thread_id, author FROM posts")
-            if r[0] is not None and to_id(strip_clan_tag(r[1] or "")) == target_id
-        }
+        try:
+            rows = conn.execute("SELECT DISTINCT thread_id, author FROM posts WHERE thread_id NOT IN ("
+                                + USAGE_THREAD_IDS_SQL + ")").fetchall()
+        except sqlite3.OperationalError:  # no threads table: no titles known, nothing to leave out
+            rows = conn.execute("SELECT DISTINCT thread_id, author FROM posts").fetchall()
+        thread_ids = {str(r[0]) for r in rows if r[0] is not None and to_id(strip_clan_tag(r[1] or "")) == target_id}
         pages: List[str] = []
         for tid in sorted(thread_ids):
             for (content,) in conn.execute(

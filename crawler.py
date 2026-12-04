@@ -12,6 +12,7 @@ Follows Crawler Approval rules:
 - Fetch and respect robots.txt first
 """
 
+from usage_threads import is_usage_title
 import os
 import sys
 import time
@@ -447,6 +448,36 @@ def extract_thread_pagination(html: str, base_url: str = SMOGON_BASE_URL) -> lis
     return page_urls
 
 
+DEEP_THREAD_PAGES = 15  # page cap for threads matching --thread-include (and for an explicit --max-thread-pages N: N)
+DEEP_TAIL_PAGES = 5     # of those, the last pages are always fetched when a thread is longer than the cap
+
+
+def thread_total_pages(html: str) -> int:
+    """Highest page number shown in the thread's XenForo page navigation (1 when there is none)."""
+    if not html:
+        return 1
+    soup = BeautifulSoup(html, "html.parser")
+    best = 1
+    for a in soup.select(".pageNav-page a, .pageNav-main a"):
+        txt = a.get_text(strip=True)
+        nums = [int(txt)] if txt.isdigit() else []
+        m = re.search(r"/page-(\d+)", a.get("href") or "")
+        if m:
+            nums.append(int(m.group(1)))
+        best = max([best] + nums)
+    return best
+
+
+def plan_deep_pages(total: int, cap: int) -> list[int]:
+    """Pages to read: all of them up to `cap`, else the first cap-DEEP_TAIL_PAGES plus the last DEEP_TAIL_PAGES."""
+    total = max(1, total)
+    if total <= cap:
+        return list(range(1, total + 1))
+    tail = min(DEEP_TAIL_PAGES, max(cap - 1, 0))
+    head = max(cap - tail, 1)
+    return list(range(1, head + 1)) + list(range(total - tail + 1, total + 1))
+
+
 def extract_subforum_pagination_next(
     html: str,
     current_url: str = "",
@@ -604,6 +635,15 @@ def _retry_after_seconds(response) -> float | None:
         return None
 
 
+def usage_skipped(db, title, thread_id: str = "") -> bool:
+    """True for a usage-stats thread (by title, or by the title the database already has for its id)."""
+    if getattr(db, "include_usage_threads", False):
+        return False
+    if is_usage_title(title):
+        return True
+    return bool(thread_id) and str(thread_id) in db.usage_thread_ids()
+
+
 class SmogonCrawler:
     """
     Polite, low-volume crawler for Smogon tournament subforums.
@@ -647,6 +687,8 @@ class SmogonCrawler:
         self.cap_dry_run = cap_dry_run
         self.max_thread_pages = max_thread_pages
         self._in_crawl = False
+        self.deep_patterns: list = []  # --thread-include regexes: matching threads get the deep page cap
+        self.deep_page_cap = DEEP_THREAD_PAGES
         self._last_thread_incomplete = False
         self._last_thread_truncated = False
         self._last_thread_truncated_info = None
@@ -832,6 +874,48 @@ class SmogonCrawler:
 
         return None, False
 
+    def _deep_cap(self, title: str | None, effective_cap: int) -> int | None:
+        """Page cap for a thread read in deep mode (explicit --max-thread-pages N: N; --thread-include match:
+        DEEP_THREAD_PAGES); None for an ordinary thread (default cap, first pages only)."""
+        if effective_cap != 5:
+            return effective_cap
+        if title and any(p.search(title) for p in self.deep_patterns):
+            return self.deep_page_cap
+        return None
+
+    def _is_stale(self, thread_id: str, last_post_date: int) -> bool:
+        """The listing shows a post newer than the moment this thread was last checked."""
+        row = self.db.get_thread(thread_id) if thread_id else None
+        if not row or not last_post_date or not row.get("last_checked_at"):
+            return False
+        try:
+            checked = datetime.fromisoformat(str(row["last_checked_at"]))
+            if checked.tzinfo is None:
+                checked = checked.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        return int(last_post_date) > int(checked.timestamp())
+
+    def _deep_gap(self, thread_id: str, url: str, last_post_date: int, cap: int) -> bool:
+        """True when a stored deep thread must be read again: a newer post than its last check, or a page of the
+        plan that was never cached (e.g. the pages beyond the old 5-page cap)."""
+        if self._is_stale(thread_id, last_post_date):
+            return True
+        first = self.db.get_cached_page(url)
+        if not (first and first.get("content")):
+            return False
+        base = url.rstrip("/")
+        for i in plan_deep_pages(thread_total_pages(first["content"]), cap):
+            if i == 1:
+                continue
+            page = self.db.get_cached_page(f"{base}/page-{i}")
+            if not (page and page.get("content")):
+                return True
+        return False
+
+    def _is_skipped_usage(self, title: str | None, thread_id: str = "") -> bool:
+        return usage_skipped(self.db, title, thread_id)
+
     def crawl_thread(
         self,
         thread_url: str,
@@ -849,6 +933,9 @@ class SmogonCrawler:
         self._last_thread_truncated = False
         self._last_thread_truncated_info = None
         self._last_thread_gated = False
+        if self._is_skipped_usage(thread_title, thread_id):
+            logger.info(f"Skipping thread {thread_id or thread_url}: usage-stats thread")
+            return []
         effective_max_pages = (
             max_thread_pages
             if max_thread_pages != 5
@@ -879,6 +966,12 @@ class SmogonCrawler:
                 has_cached_pages = True
 
         force_p1 = (not has_cached_pages) if self.refresh_listings else False
+        deep_cap = self._deep_cap(thread_title, effective_max_pages)
+        deep_stale = bool(deep_cap) and self._is_stale(thread_id, last_post_date)
+        if deep_cap:
+            effective_max_pages = deep_cap
+        if deep_stale:
+            force_p1 = True  # newer posts than the last check: page 1 shows the current page count
         content, _ = self.fetch_url(thread_url, force_network=force_p1)
         if not content:
             missing_pages += 1
@@ -901,18 +994,36 @@ class SmogonCrawler:
 
             # Check for pagination
             seen_pages = {thread_url.rstrip("/")}
-            page_urls = ([] if getattr(self, "_last_thread_gated", False)
-                         else extract_thread_pagination(content, base_url=self.base_url))
-            all_pagination_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages]
-            target_pages = all_pagination_pages[:effective_max_pages - 1]
-            if len(all_pagination_pages) > len(target_pages):
-                more_pages_exist = True
+            deep_force: set = set()
+            if deep_cap and not getattr(self, "_last_thread_gated", False):
+                # Deep thread: every page up to the cap, the LAST pages always included, from the page count in the nav
+                total = thread_total_pages(content)
+                plan = [i for i in plan_deep_pages(total, deep_cap) if i > 1]
+                base_u = thread_url.rstrip("/")
+                target_pages = [f"{base_u}/page-{i}" for i in plan]
+                if deep_stale:
+                    cached_nums = []
+                    for i in plan:
+                        pg = self.db.get_cached_page(f"{base_u}/page-{i}")
+                        if pg and pg.get("content"):
+                            cached_nums.append(i)
+                    if cached_nums:
+                        deep_force.add(f"{base_u}/page-{max(cached_nums)}")  # the last page we had may have grown
+                if total > deep_cap:
+                    more_pages_exist = True
+            else:
+                page_urls = ([] if getattr(self, "_last_thread_gated", False)
+                             else extract_thread_pagination(content, base_url=self.base_url))
+                all_pagination_pages = [u for u in page_urls if u.rstrip("/") not in seen_pages]
+                target_pages = all_pagination_pages[:effective_max_pages - 1]
+                if len(all_pagination_pages) > len(target_pages):
+                    more_pages_exist = True
             for u in target_pages:
                 seen_pages.add(u.rstrip("/"))
 
             for idx, page_url in enumerate(target_pages):
                 is_last_page = (idx == len(target_pages) - 1)
-                force_net = (self.refresh_listings and is_last_page)
+                force_net = (self.refresh_listings and is_last_page) or (page_url in deep_force)
                 page_content, _ = self.fetch_url(page_url, force_network=force_net)
                 if page_content:
                     extra_posts = extract_posts_from_thread(page_content, thread_id, thread_title)
@@ -995,6 +1106,8 @@ class SmogonCrawler:
                     continue
                 if matches_title_exclude(th["title"], title_exclude):
                     continue
+                if usage_skipped(self.db, th["title"]):
+                    continue
                 if since_timestamp and th["last_post_date"] and th["last_post_date"] < since_timestamp:
                     continue
                 eligible += 1
@@ -1065,6 +1178,8 @@ class SmogonCrawler:
             "threads_skipped_since": 0,
             "threads_skipped_format": 0,
             "threads_skipped_title": 0,
+            "threads_skipped_usage": 0,
+            "usage_thread_ids": [],
             "threads_incomplete": 0,
             "posts_saved": 0,
             "stopped_reason": "done",
@@ -1114,6 +1229,13 @@ class SmogonCrawler:
                 url = th["url"]
                 last_post_date = th["last_post_date"]
 
+                # Permanent rule: usage-stats threads are never read (no fetch, no cache read, no classification)
+                if self._is_skipped_usage(title):
+                    stats["threads_skipped_usage"] += 1
+                    stats["usage_thread_ids"].append(str(thread_id))
+                    logger.info(f"Skipping thread {thread_id} ('{title}'): usage-stats thread")
+                    continue
+
                 # Optional format filter by thread title
                 if not effective_no_format:
                     if not matches_format_filter(title, effective_format):
@@ -1141,8 +1263,13 @@ class SmogonCrawler:
 
                 stats["threads_eligible"] += 1
 
-                # Check if thread needs recheck
-                if not self.db.thread_needs_recheck(thread_id, last_post_date):
+                # Check if thread needs recheck (a deep thread also when it is stale or has uncached planned pages)
+                needs_recheck = self.db.thread_needs_recheck(thread_id, last_post_date)
+                deep_cap = self._deep_cap(title, effective_thread_pages)
+                if not needs_recheck and deep_cap and self._deep_gap(thread_id, url, last_post_date, deep_cap):
+                    needs_recheck = True
+                    stats["threads_deep_refetch"] = stats.get("threads_deep_refetch", 0) + 1
+                if not needs_recheck:
                     stats["threads_skipped_unchanged"] += 1
                     logger.debug(f"Skipping thread {thread_id} ('{title}'): unchanged latest-post date {last_post_date}")
                     continue
@@ -1256,6 +1383,8 @@ class SmogonCrawler:
             "threads_skipped_unchanged": 0,
             "threads_skipped_format": 0,
             "threads_skipped_title": 0,
+            "threads_skipped_usage": 0,
+            "usage_thread_ids": [],
             "threads_incomplete": 0,
             "posts_saved": 0,
             "subforum_details": [],
@@ -1299,6 +1428,8 @@ class SmogonCrawler:
                 overall_stats["threads_skipped_unchanged"] += subforum_stats["threads_skipped_unchanged"]
                 overall_stats["threads_skipped_format"] += subforum_stats.get("threads_skipped_format", 0)
                 overall_stats["threads_skipped_title"] += subforum_stats.get("threads_skipped_title", 0)
+                overall_stats["threads_skipped_usage"] += subforum_stats.get("threads_skipped_usage", 0)
+                overall_stats["usage_thread_ids"].extend(subforum_stats.get("usage_thread_ids", []))
                 overall_stats["threads_incomplete"] += subforum_stats.get("threads_incomplete", 0)
                 overall_stats["posts_saved"] += subforum_stats["posts_saved"]
                 if subforum_stats.get("truncated_threads"):

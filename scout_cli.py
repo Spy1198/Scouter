@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from bot_config import (DEFAULT_ENV_PATH, ENV_ADAPTIVE_RATE, ENV_BOT_ALTS, ENV_REPLAY_WORKERS, ENV_SKIP_OFFFORMAT,
                         ENV_SMOGON_MAX_RPS, MAX_REPLAY_WORKERS, ConfigError, check_subforums_file, load_env_file)
 from alt_report import alt_games_lines
+from thread_filter import compile_patterns, filter_lines
 from scout_job import (BLOCK_RETRY_PAUSE, PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, STOP_TEXT, JobOutcome,
                        is_publishable, run_job)
 from scout_runner import REPORT_CAPS, REPORT_TIER, SCOUT_DIR, RunResult, run_scout
@@ -320,6 +321,12 @@ def print_final(console: Console, outcome: JobOutcome, runner: CliRunner, settin
         say(f"Alts: {len(names)}" + (f" ({', '.join(names)})" if names else ""))
         for line in alt_games_lines(result.results or {}):
             say(line)
+        if getattr(runner, "include_usage_threads", False):
+            say("usage-stats threads were READ (--include-usage-threads, debugging only)")
+        else:
+            say(f"skipped {(result.results or {}).get('skipped_usage_threads', 0)} usage-stats threads")
+        for line in filter_lines(result.results or {}):
+            say(line)
     else:
         say("No results were produced.")
     say("=" * 60)
@@ -358,6 +365,13 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     p.add_argument("--exclude-alt", action="append", default=[], metavar="NAME",
                    help="never treat NAME as an alt of the player in this run (repeatable, comma-separated); "
                         "stored alt rows are kept, only skipped")
+    p.add_argument("--thread-include", action="append", default=[], metavar="REGEX",
+                   help="keep only confirmed games whose source thread title matches REGEX (case-insensitive, "
+                        "repeatable); stats, alt report and Excel use the kept games only, unconfirmed games are "
+                        "not filtered")
+    p.add_argument("--include-usage-threads", action="store_true",
+                   help="DEBUGGING ONLY: also read usage-stats threads (title matches /usage stat/i); by default "
+                        "they are never read")
     p.add_argument("--ignore-stored-alts", action="store_true",
                    help="do not read the stored alt rows of the player in this run (alts from current evidence only; "
                         "the rows are kept)")
@@ -365,6 +379,10 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.max_runs < 1:
         p.error("--max-runs must be at least 1")
+    try:
+        compile_patterns(args.thread_include)
+    except ValueError as exc:
+        p.error(str(exc))
     return args
 
 
@@ -375,6 +393,7 @@ async def _run(args: argparse.Namespace, settings: CliSettings, console: Console
     runner = CliRunner(base_fn, console, max_runs=max_runs, cache_only=args.cache_only, sleep=sleep,
                        block_pause=block_pause)
     runner.cache_only = args.cache_only
+    runner.include_usage_threads = args.include_usage_threads
     run_kwargs: Dict[str, Any] = {}
     if settings.skip_offformat:
         run_kwargs["skip_offformat"] = True
@@ -385,6 +404,10 @@ async def _run(args: argparse.Namespace, settings: CliSettings, console: Console
         run_kwargs["exclude_alts"] = excluded
     if args.ignore_stored_alts:
         run_kwargs["ignore_stored_alts"] = True
+    if args.include_usage_threads:
+        run_kwargs["include_usage_threads"] = True
+    if args.thread_include:
+        run_kwargs["thread_include"] = list(args.thread_include)
     child_env = settings.child_env()
     if child_env:
         run_kwargs["child_env"] = child_env
