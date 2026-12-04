@@ -4,6 +4,7 @@ Resolves player aliases (Scouted Alts), maps forum identities to Showdown names,
 and separates confirmed matches from unconfirmed matches with explanatory reasons.
 """
 
+import functools
 import re
 import logging
 from datetime import datetime, timezone
@@ -28,7 +29,12 @@ def to_id(text: Any) -> str:
     """
     if text is None:
         return ""
-    return re.sub(r"[^a-zA-Z0-9]", "", str(text)).lower()
+    return _to_id_str(str(text))
+
+
+@functools.lru_cache(maxsize=200_000)
+def _to_id_str(text: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9]", "", text).lower()
 
 
 # Regex for validating canonical Showdown / Smogtours replay IDs
@@ -207,6 +213,7 @@ def strip_tier_prefix(name: str) -> str:
     return re.sub(r"^[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+){0,2}\s*:\s*", "", name.strip()).strip()
 
 
+@functools.lru_cache(maxsize=200_000)
 def strip_clan_tag(name: str) -> str:
     """Strips bracketed clan/team tags like '[AF] Name', '(Clan) Name', or 'Name [TAG]', as well as tier prefixes."""
     if not name:
@@ -318,6 +325,10 @@ def local_replay_header(content: str, replay_id: str) -> Tuple[str, int, int]:
     return mine, len(seen_ids), len(headers)
 
 
+# Every pairing line below needs this in the text, so a post without it has no pairings (most posts).
+_PAIRING_MARK_RE = re.compile(r"\s(?:vs?\.?)\s", re.I)
+
+
 def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], str]]:
     """Extract candidate player pairings from forum post text line by line.
 
@@ -325,8 +336,14 @@ def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], st
     Handles 'target vs X', 'X vs target', spaces and symbols in names,
     Unicode whitespace around 'vs', and ignores 'Bye N' opponents.
     """
-    if not text:
+    if not text or not _PAIRING_MARK_RE.search(text):
         return []
+    # The same posts are read by many rules in one run: parse once, hand every caller its own lists.
+    return [(list(p1), list(p2), line) for p1, p2, line in _parse_pairings(text)]
+
+
+@functools.lru_cache(maxsize=100_000)
+def _parse_pairings(text: str) -> List[Tuple[List[str], List[str], str]]:
     text = text.replace(" ", " ").replace(" ", " ")
     results = []
 

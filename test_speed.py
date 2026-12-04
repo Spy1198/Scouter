@@ -77,5 +77,31 @@ class LogFreeReplayLookup(unittest.TestCase):
         self.assertEqual(self.db.get_replay_meta("gen8ou-2")["winner"], "D")
 
 
+class PairingParsing(unittest.TestCase):
+    TEXT = "Round 1\n[AF] Alpha (alt one) vs. Beta\nGamma V. Delta - Sunday\nBye 1 vs Epsilon\nA vs B | C vs D; E vs F"
+
+    def setUp(self):
+        import matcher
+        self.matcher = matcher
+        matcher._parse_pairings.cache_clear()
+
+    def test_same_pairings_every_time_and_callers_get_their_own_lists(self):
+        first = self.matcher.extract_pairings_from_text(self.TEXT)
+        self.assertEqual([(a[-1], b[0]) for a, b, _ in first],
+                         [("alt one", "Beta"), ("Gamma", "Delta"), ("A", "B"), ("C", "D"), ("E", "F")])
+        first[0][0].append("changed by a caller")
+        again = self.matcher.extract_pairings_from_text(self.TEXT)
+        self.assertNotIn("changed by a caller", again[0][0])
+        self.assertEqual(self.matcher._parse_pairings.cache_info().misses, 1)
+
+    def test_text_without_vs_is_not_parsed_at_all(self):
+        for text in ("", None, "no pairing here", "versus every v1 vsomething", "vs at the start"):
+            self.assertEqual(self.matcher.extract_pairings_from_text(text), [])
+        self.assertEqual(self.matcher._parse_pairings.cache_info().misses, 0)
+
+    def test_non_breaking_spaces_and_line_breaks_around_vs_still_count(self):
+        self.assertEqual(len(self.matcher.extract_pairings_from_text("One\u00a0vs\u202fTwo")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
