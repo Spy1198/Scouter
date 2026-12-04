@@ -19,6 +19,7 @@ import time
 import json
 import logging
 import hashlib
+import functools
 import re
 import urllib.parse
 import urllib.robotparser
@@ -244,12 +245,18 @@ def parse_since_timestamp(since_val: str | int | None) -> int:
     return 0
 
 
+@functools.lru_cache(maxsize=2)
+def _listing_soup(html: str) -> BeautifulSoup:
+    """One parse per listing page: threads, reply counts and the next-page link all read it. Callers must not modify it."""
+    return BeautifulSoup(html, "html.parser")
+
+
 def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) -> list[dict]:
     """
     Parses a XenForo subforum listing HTML page.
     Returns list of dicts with keys: thread_id, title, url, last_post_date, round_label.
     """
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _listing_soup(html)
     thread_items = soup.select(".structItem--thread")
     threads = []
 
@@ -334,7 +341,7 @@ def extract_reply_counts(html: str) -> dict[str, int]:
     Kept apart from extract_threads_from_subforum so that function's return value stays unchanged.
     """
     counts: dict[str, int] = {}
-    for item in BeautifulSoup(html, "html.parser").select(".structItem--thread"):
+    for item in _listing_soup(html).select(".structItem--thread"):
         thread_id = next((c.replace("js-threadListItem-", "") for c in item.get("class", [])
                           if c.startswith("js-threadListItem-")), None)
         if not thread_id:
@@ -486,7 +493,7 @@ def extract_subforum_pagination_next(
     """Finds the next listing page URL from XenForo subforum pagination HTML."""
     if not html:
         return None
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _listing_soup(html)
 
     # 1. Look for explicit next jump button
     next_link = soup.select_one("a.pageNav-jump--next, a[rel='next']")

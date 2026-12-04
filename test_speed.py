@@ -124,5 +124,26 @@ class OpponentAdmission(unittest.TestCase):
                 self.assertEqual(author in admitted, old_rule(author, some), author)
 
 
+class ListingPageParsedOnce(unittest.TestCase):
+    HTML = (
+        '<div class="structItem structItem--thread js-threadListItem-7">'
+        '<div class="structItem-title"><a href="/forums/threads/cup.7/">SS OU Cup</a></div>'
+        '<div class="structItem-cell structItem-cell--meta"><dl class="pairs"><dt>Replies</dt><dd>12</dd></dl></div>'
+        '<div class="structItem-cell structItem-cell--latest"><time class="structItem-latestDate" data-time="50">x</time>'
+        '</div></div><a class="pageNav-jump pageNav-jump--next" href="/forums/forums/ss.1/page-2">Next</a>')
+
+    def test_threads_replies_and_next_page_share_one_parse(self):
+        import crawler
+        crawler._listing_soup.cache_clear()
+        real = crawler.BeautifulSoup
+        with mock.patch("crawler.BeautifulSoup", side_effect=real) as parser:
+            first = crawler.extract_threads_from_subforum(self.HTML)
+            self.assertEqual([t["thread_id"] for t in first], ["7"])
+            self.assertEqual(crawler.extract_reply_counts(self.HTML), {"7": 12})
+            self.assertTrue(crawler.extract_subforum_pagination_next(self.HTML).endswith("/ss.1/page-2"))
+            self.assertEqual(crawler.extract_threads_from_subforum(self.HTML), first)
+        self.assertEqual(parser.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
