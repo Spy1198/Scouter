@@ -34,6 +34,7 @@ from matcher import (
     MatchClassifier,
     resolve_player_matches,
     strip_clan_tag,
+    to_unix_timestamp,
 )
 from suggestions import suggest_alts
 from thread_filter import build_replay_weeks, build_week_pairings, compile_patterns, filter_confirmed, label_weeks
@@ -248,6 +249,19 @@ def estimate_pipeline_requests(
         "crawl_approved": crawl_approved,
         "known_alts_count": len(known_alts),
     }
+
+
+def drop_older_than(matches: List[Dict[str, Any]], since_timestamp: int) -> List[Dict[str, Any]]:
+    """--since for results: forum posts (old cached ones included) link replays of any age, so games played before the
+    cutoff are left out here. The replay upload time decides, else the record's date; a game with neither is kept."""
+    if not since_timestamp:
+        return matches
+    out = []
+    for m in matches:
+        played = to_unix_timestamp(m.get("uploadtime")) or to_unix_timestamp(m.get("date"))
+        if played is None or played >= since_timestamp:
+            out.append(m)
+    return out
 
 
 def build_alt_report(alts_map: Dict[str, str], confirmed: List[Dict[str, Any]],
@@ -910,8 +924,8 @@ def run_pipeline(
                 if pairs:
                     pairings_by_thread.setdefault(str(tid), []).extend(pairs)
 
-    confirmed = final_classifier.get_confirmed_matches()
-    unconfirmed = final_classifier.get_unconfirmed_matches()
+    confirmed = drop_older_than(final_classifier.get_confirmed_matches(), since_timestamp)
+    unconfirmed = drop_older_than(final_classifier.get_unconfirmed_matches(), since_timestamp)
     for m in confirmed:
         t_title = m.get("thread_title")
         if not t_title and m.get("thread_id"):
