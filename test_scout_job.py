@@ -900,13 +900,24 @@ class TestContinuationFetchCap(JobTestCase):
         self.assertEqual(scout_job.continuation_fetch_cap(500), 100)  # small timeout: never below the long cap
         self.assertEqual(scout_job.continuation_fetch_cap(1000), 365)  # (1000-150-60-206)/1.6 = 365
 
+    def test_first_run_arithmetic_keeps_time_for_the_whole_request_budget(self):
+        # 1500 - 150 - 60 - 500 x 2.06 = 260 s; 260 / 1.6 = 162
+        self.assertEqual(scout_job.first_fetch_cap(1500), 162)
+        self.assertEqual(scout_job.first_fetch_cap(900), 100)  # never below the long cap
+        self.assertEqual(scout_job.first_fetch_cap(100_000), 600)
+
+    async def test_a_cached_players_first_run_keeps_its_own_cap(self):
+        await self.job([res()], first_tier_fn=lambda p: "cached")
+        self.assertNotIn("max_replay_fetches", self.runner.calls[0])
+
     async def test_many_missing_logs_raise_the_cap_and_lower_the_request_budget(self):
         first = res(TRUNC)
         first = dataclasses.replace(first, missing_logs=1997)
         await self.job([first, res()])
         second = self.runner.calls[1]
         self.assertEqual((second["max_replay_fetches"], second["max_requests"]), (600, 100))
-        self.assertNotIn("max_replay_fetches", self.runner.calls[0])
+        self.assertEqual(self.runner.calls[0]["max_replay_fetches"], 162)  # cold first run: see first_fetch_cap
+        self.assertNotIn("max_requests", self.runner.calls[0])
 
     async def test_capped_crawl_keeps_the_normal_long_caps(self):
         first = dataclasses.replace(res(CAPPED), missing_logs=1997)

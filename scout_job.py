@@ -50,6 +50,17 @@ FATAL_PROBLEMS = frozenset({"rate_limited", "pow_gate", "nonzero_exit", "no_xlsx
 CONTINUABLE_PROBLEMS = PUBLISHABLE_PROBLEMS
 
 
+def first_fetch_cap(timeout: float) -> int:
+    """Replay-log fetches a cold player's first long run can safely make: the continuation formula, but keeping
+    time for the whole LONG_CAPS request budget (the crawl is not cached yet).
+
+    timeout 1500: 1500 - 150 - 60 - 500 requests x 2.06 s = 260 s -> /1.6 = 162. Never below the long cap (100).
+    A player with a few more than 100 logs then needs no second run, which repeats the crawl and the analysis.
+    """
+    avail = timeout - RUN_OVERHEAD_SECONDS - FETCH_SAFETY_MARGIN - LONG_CAPS[0] * SECONDS_PER_REQUEST_P90
+    return int(max(LONG_CAPS[1], min(CONT_FETCH_MAX, math.floor(avail / SECONDS_PER_FETCH))))
+
+
 def scaled_max_runs(effective_seconds: float) -> int:
     """Run limit that grows with the time limit: clamp(ceil(limit / 480 s) + 2, 20, 60)."""
     return max(MAX_RUNS, min(MAX_RUNS_CEILING, math.ceil(effective_seconds / RUN_SECONDS_ESTIMATE) + 2))
@@ -378,6 +389,8 @@ async def run_job(
                 extra["progress"] = state.progress
                 if state.run_no > 1 or first_long:
                     extra["tier"] = LONG_TIER  # bigger caps (500 requests); continuations ignore the marker
+                if state.run_no == 1 and first_long:
+                    extra["max_replay_fetches"] = first_fetch_cap(timeout)
                 if state.run_no > 1 and prev_missing and prev_missing > LONG_CAPS[1] and not prev_capped:
                     # Replay logs are the bottleneck and the crawl is cached: trade requests for fetches.
                     extra["max_requests"] = CONT_REQUEST_BUDGET
