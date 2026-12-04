@@ -1,4 +1,4 @@
-"""Permanent rule: threads titled /usage stat/i are never read (no fetch, no cache read, no classification);
+"""Permanent rule: usage-stats threads (usage_threads.USAGE_PHRASES) are never read (no fetch, no cache read, no classification);
 --include-usage-threads is a debugging opt-in; nothing is deleted from the database. No network, temp DBs only."""
 
 import test_support  # noqa: F401  (installs the stdin guard)
@@ -18,7 +18,7 @@ from scout_runner import build_argv
 from test_crawler import make_subforum_page_html
 from test_pipeline import _make_mock_replay_log
 from test_scout_runner import make_request
-from usage_threads import is_usage_title
+from usage_threads import USAGE_THREAD_IDS_SQL, is_usage_title
 
 URL = "https://replay.pokemonshowdown.com/"
 USAGE_TITLE = "OUPL X - Replays and Usage Stats"
@@ -30,6 +30,22 @@ class TestTitle(unittest.TestCase):
             self.assertTrue(is_usage_title(t), t)
         for t in ("OUPL X - Week 1", "Usage", "Stats of usage", "", None):
             self.assertFalse(is_usage_title(t), t)
+
+    def test_replays_and_usage_titles_without_the_word_stats(self):
+        for t in ("SSPL IV - Replays and Useage", "OUFL II - Replays and Usage", "LGBTPL II - Replays & Usage",
+                  "MWP VII - Replays + Usage", "PUCL I - Replays and Usages", "Season 1 Useage Stats"):
+            self.assertTrue(is_usage_title(t), t)
+        for t in ("SSPL IV - Week 7", "Replays", "Smogon Tour 37 Standings & Usage"):
+            self.assertFalse(is_usage_title(t), t)
+
+    def test_sql_and_regex_agree(self):
+        titles = ["SSPL IV - Replays and Useage", "OUPL X - REPLAYS & USAGE", "x - Replays + Useage", USAGE_TITLE,
+                  "OUPL X - Week 1", "Standings & Usage"]
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.execute("CREATE TABLE threads (thread_id TEXT, title TEXT)")
+        con.executemany("INSERT INTO threads VALUES (?, ?)", [(x, x) for x in titles])
+        self.assertEqual({r[0] for r in con.execute(USAGE_THREAD_IDS_SQL)}, {x for x in titles if is_usage_title(x)})
 
 
 def seeded_db(tmp):

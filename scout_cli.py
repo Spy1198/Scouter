@@ -370,7 +370,7 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
                         "repeatable); stats, alt report and Excel use the kept games only, unconfirmed games are "
                         "not filtered")
     p.add_argument("--include-usage-threads", action="store_true",
-                   help="DEBUGGING ONLY: also read usage-stats threads (title matches /usage stat/i); by default "
+                   help="DEBUGGING ONLY: also read usage-stats threads (see usage_threads.py); by default "
                         "they are never read")
     p.add_argument("--ignore-stored-alts", action="store_true",
                    help="do not read the stored alt rows of the player in this run (alts from current evidence only; "

@@ -92,7 +92,7 @@ def parse_args():
         "--include-usage-threads",
         action="store_true",
         default=False,
-        help="DEBUGGING ONLY: also read threads whose title matches /usage stat/i. By default those threads are "
+        help="DEBUGGING ONLY: also read usage-stats threads (see usage_threads.py). By default those threads are "
              "never read (no fetch, no cache read, no classification).",
     )
     parser.add_argument(
