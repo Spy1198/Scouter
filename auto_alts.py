@@ -264,6 +264,13 @@ def _get_replay(db_or_rows: Any, replay_id: str, post: Optional[Dict[str, Any]] 
     return None
 
 
+def _may_link_replay(text: str) -> bool:
+    """False only when REPLAY_URL_REGEX cannot match (its hosts end ".com/" or ".us/"); far cheaper than the regex.
+    upper(), not lower(): it also covers the odd letters a case-insensitive regex accepts."""
+    upper = text.upper()
+    return ".COM/" in upper or ".US/" in upper
+
+
 def _extract_all_post_replay_ids(post: Dict[str, Any]) -> List[str]:
     """Extract distinct full replay IDs linked by a post."""
     rids: List[str] = []
@@ -294,7 +301,7 @@ def _extract_all_post_replay_ids(post: Dict[str, Any]) -> List[str]:
     # 2. Text fields
     for field in ("text_raw", "content", "message"):
         val = post.get(field)
-        if val and isinstance(val, str):
+        if val and isinstance(val, str) and _may_link_replay(val):
             for m in re.finditer(
                 REPLAY_URL_REGEX,
                 val,
@@ -410,7 +417,7 @@ def discover_auto_alts(
                     claims_win = claims_loss = False
 
             # (A) Perspective link search (?p1/?p2)
-            for m in compiled_perspective_regex.finditer(raw_text):
+            for m in compiled_perspective_regex.finditer(raw_text) if _may_link_replay(raw_text) else ():
                 full_rid = m.group(1)
                 side = m.group(2).lower()  # 'p1' or 'p2'
 

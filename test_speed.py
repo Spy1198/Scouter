@@ -145,5 +145,21 @@ class ListingPageParsedOnce(unittest.TestCase):
         self.assertEqual(parser.call_count, 1)
 
 
+class ReplayLinkPrefilter(unittest.TestCase):
+    def test_every_form_the_regex_accepts_is_still_found(self):
+        import re
+        from auto_alts import REPLAY_URL_REGEX, _extract_all_post_replay_ids, _may_link_replay
+        for text in ("see replay.pokemonshowdown.com/gen8ou-1", "HTTPS://Replay.PokemonShowdown.COM/gen8ou-2",
+                     "http://smogtours.psim.us/smogtours-gen8ou-3", "SMOGTOURS.PSIM.U\u017f/gen8ou-4"):
+            self.assertTrue(_may_link_replay(text), text)
+            self.assertEqual(_extract_all_post_replay_ids({"text_raw": text}),
+                             re.findall(REPLAY_URL_REGEX, text, re.IGNORECASE))
+
+    def test_text_without_a_link_skips_the_regex(self):
+        from auto_alts import _extract_all_post_replay_ids
+        with mock.patch("auto_alts.re.finditer", side_effect=AssertionError("regex run")):
+            self.assertEqual(_extract_all_post_replay_ids({"text_raw": "gg wp", "content": "won / lost"}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,6 +44,7 @@ REPLAY_ID_REGEX = re.compile(
 )
 
 
+@functools.lru_cache(maxsize=100_000)
 def extract_replay_id(url_or_id: str) -> str:
     """Extract canonical replay ID from Showdown/Smogtours URLs or raw IDs."""
     if not url_or_id:
