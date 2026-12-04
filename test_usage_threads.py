@@ -18,29 +18,45 @@ from scout_runner import build_argv
 from test_crawler import make_subforum_page_html
 from test_pipeline import _make_mock_replay_log
 from test_scout_runner import make_request
-from usage_threads import USAGE_THREAD_IDS_SQL, is_usage_title
+from usage_threads import (USAGE_ANYWHERE, USAGE_PHRASES, USAGE_STEMS, USAGE_THREAD_IDS_SQL,
+                           is_usage_title)
 
 URL = "https://replay.pokemonshowdown.com/"
 USAGE_TITLE = "OUPL X - Replays and Usage Stats"
 
 
+USAGE_TITLES = (
+    USAGE_TITLE, "usage stats", "SS OU USAGE STATISTICS", "Season 3 Usage Stat Thread", "Usage",
+    "SSPL IV - Replays and Useage", "OUFL II - Replays and Usage", "LGBTPL II - Replays & Usage",
+    "MWP VII - Replays + Usage", "PUCL I - Replays and Usages", "Season 1 Useage Stats",
+    "Smogon Tour 37 Standings & Usage", "FCPL VI - Replays & Statistiques d'Usages", "MPL XII - Replays / Stats",
+    "Vintage Doubles League I - Replays and Stats", "Tournament Statistics Archive",
+    "PL III - Estad\u00edsticas", "PL III - Estatisticas", "Liga - Replays y Uso", "PL - Nutzung", "PL - Statistiche",
+    "\u4e2d\u56fd\u8054\u8d5b - \u4f7f\u7528\u7387",
+)
+NORMAL_TITLES = (
+    "OUPL X - Week 1", "SS World Cup I - Pools", "SS World Cup I - Quarter Finals (Tiebreaker at #34)",
+    "SSPL IV - Week 7", "SCL VI - Replays", "SPL XVII - Player Signups [USE THE FORM]",
+    "Limit Break Series II: Round 8 - SV Do Not Use", "Cycle 2 [follow the rule stated in the OP]",
+    "RBY UU Cup - Finals [Won by Wujalu vo 32 Lebeda]", "Sausage Cup - Round 1", "", None,
+)
+
+
 class TestTitle(unittest.TestCase):
-    def test_matches_case_insensitive_substring(self):
-        for t in (USAGE_TITLE, "usage stats", "SS OU USAGE STATISTICS", "Season 3 Usage Stat Thread"):
+    def test_usage_titles_are_skipped(self):
+        for t in USAGE_TITLES:
             self.assertTrue(is_usage_title(t), t)
-        for t in ("OUPL X - Week 1", "Usage", "Stats of usage", "", None):
+
+    def test_normal_titles_are_read(self):
+        for t in NORMAL_TITLES:
             self.assertFalse(is_usage_title(t), t)
 
-    def test_replays_and_usage_titles_without_the_word_stats(self):
-        for t in ("SSPL IV - Replays and Useage", "OUFL II - Replays and Usage", "LGBTPL II - Replays & Usage",
-                  "MWP VII - Replays + Usage", "PUCL I - Replays and Usages", "Season 1 Useage Stats"):
-            self.assertTrue(is_usage_title(t), t)
-        for t in ("SSPL IV - Week 7", "Replays", "Smogon Tour 37 Standings & Usage"):
-            self.assertFalse(is_usage_title(t), t)
+    def test_every_phrase_passes_the_sql_prefilter(self):
+        for p in USAGE_PHRASES + USAGE_ANYWHERE:
+            self.assertTrue(any(stem in p for stem in USAGE_STEMS), p)
 
     def test_sql_and_regex_agree(self):
-        titles = ["SSPL IV - Replays and Useage", "OUPL X - REPLAYS & USAGE", "x - Replays + Useage", USAGE_TITLE,
-                  "OUPL X - Week 1", "Standings & Usage"]
+        titles = [t for t in USAGE_TITLES + NORMAL_TITLES if t is not None]
         con = sqlite3.connect(":memory:")
         self.addCleanup(con.close)
         con.execute("CREATE TABLE threads (thread_id TEXT, title TEXT)")
