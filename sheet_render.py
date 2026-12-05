@@ -25,7 +25,7 @@ from PIL import Image
 
 logger = logging.getLogger("scout.render")
 
-# Same names and order as excel_writer.SHEET_BUILDERS (a test guards against drift).
+# Same names and order as excel_writer.SHEET_BUILDERS, then the Team Finder (a test guards against drift).
 SHEET_NAMES: Tuple[str, ...] = (
     "Player Resume",
     "Replay Summary",
@@ -36,7 +36,14 @@ SHEET_NAMES: Tuple[str, ...] = (
     "Player Usage Stats",
     "Opponent Usage Stats",
     "Unconfirmed",
+    "Team Finder",
 )
+
+TEAM_FINDER = "Team Finder"
+TEAM_FINDER_NOTE = ("Items, abilities and moves were seen in replays. \"EVs (est.)\" are estimates, not exact; "
+                    "full pastes and ranges are in the Excel report.")
+_MON_WIDTH = 17          # characters
+_SPRITE_ROOM = 48.0      # points above the text for the sprite
 
 DPI = 150
 MAX_WIDTH = 1600
@@ -110,6 +117,73 @@ async def _run_tool(argv: List[str], timeout: float, spawn: Callable[..., Any], 
             _kill_group(proc)  # also covers cancellation
 
 
+def _blocks(text: Any) -> Dict[str, List[str]]:
+    """Species -> lines of its set in a paste / "revealed only" cell."""
+    out = {}
+    for block in str(text or "").split("\n\n"):
+        lines = [x for x in block.split("\n") if x and not x.startswith("//")]
+        if lines:
+            out[lines[0].split(" @ ")[0].strip()] = lines
+    return out
+
+
+def _mon_text(species: str, revealed: List[str], paste: List[str]) -> str:
+    item = revealed[0].split(" @ ", 1)[1] if revealed and " @ " in revealed[0] else "item ?"
+    lines = [species, item]
+    lines += [x[len("Ability: "):] for x in revealed if x.startswith("Ability: ")]
+    lines += [f"Tera {x[len('Tera Type: '):]}" for x in revealed if x.startswith("Tera Type: ")]
+    lines += [x for x in revealed if x.startswith("- ")]
+    evs = next((x[len("EVs: "):] for x in paste if x.startswith("EVs: ")), "")
+    if evs:
+        lines.append(f"EVs (est.): {evs}")
+    lines += [x for x in paste if x.endswith(" Nature")]
+    return "\n".join(lines)
+
+
+def layout_team_finder(ws) -> None:
+    """For images only: the long paste cells cannot be shown whole, so each Pokemon's set goes under its sprite."""
+    from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+    from openpyxl.drawing.xdr import XDRPositiveSize2D
+    from openpyxl.styles import Alignment, Font
+    from openpyxl.utils import get_column_letter
+
+    head = {str(c.value): c.column for c in ws[1] if c.value}
+    mons = [head[f"mon {i}"] for i in range(1, 7) if f"mon {i}" in head]
+    paste_col, revealed_col = head.get("paste (inferred)"), head.get("revealed only")
+    if not mons or not paste_col or not revealed_col:
+        return
+    for name, column in head.items():
+        if name in ("players", "paste (inferred)", "revealed only", "library match"):
+            ws.column_dimensions[get_column_letter(column)].hidden = True
+    for column in mons:
+        ws.column_dimensions[get_column_letter(column)].width = _MON_WIDTH
+    for name, width in (("alts", 13), ("games", 8), ("W-L", 7), ("variants", 22)):
+        if name in head:
+            ws.column_dimensions[get_column_letter(head[name])].width = width
+    for r in range(2, ws.max_row + 1):
+        revealed = _blocks(ws.cell(row=r, column=revealed_col).value)
+        paste = _blocks(ws.cell(row=r, column=paste_col).value)
+        longest = 1
+        for column in mons:
+            cell = ws.cell(row=r, column=column)
+            if not cell.value:
+                continue
+            species = str(cell.value)
+            cell.value = _mon_text(species, revealed.get(species, []), paste.get(species, []))
+            cell.font = Font(name="Calibri", size=8)
+            cell.alignment = Alignment(horizontal="center", vertical="bottom", wrap_text=True)
+            per_line = int(_MON_WIDTH * 1.15)
+            longest = max(longest, sum(max(1, -(-len(x) // per_line)) for x in cell.value.split("\n")))
+        ws.row_dimensions[r].height = min(409.0, _SPRITE_ROOM + longest * 11.0)
+    for image in ws._images:                                    # sprites to the top of their (now taller) cells
+        marker = getattr(image.anchor, "_from", None)
+        if marker is None:
+            continue
+        offset = int((_MON_WIDTH * 7 + 5 - 48) / 2) * 9525
+        image.anchor = OneCellAnchor(_from=AnchorMarker(col=marker.col, colOff=offset, row=marker.row, rowOff=2 * 9525),
+                                     ext=XDRPositiveSize2D(48 * 9525, 48 * 9525))
+
+
 def prepare_single_sheet(xlsx_path: str, sheet_name: str, out_path: str) -> int:
     """Write out_path = the workbook with only `sheet_name`, landscape and one page wide. Returns max_column.
 
@@ -128,6 +202,9 @@ def prepare_single_sheet(xlsx_path: str, sheet_name: str, out_path: str) -> int:
         if name != sheet_name:
             del wb[name]
     ws = wb[sheet_name]
+    if sheet_name == TEAM_FINDER:
+        layout_team_finder(ws)
+        ws.print_title_rows = "1:1"
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0  # as many pages tall as needed

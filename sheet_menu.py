@@ -3,11 +3,11 @@
 import logging
 import os
 import tempfile
-from typing import Any, FrozenSet, List, Optional, Sequence
+from typing import Any, FrozenSet, List, Optional, Sequence, Tuple
 
 import discord
 
-from sheet_render import SHEET_NAMES, RenderError, SheetRender, SheetRenderer
+from sheet_render import SHEET_NAMES, TEAM_FINDER, TEAM_FINDER_NOTE, RenderError, SheetRender, SheetRenderer
 
 logger = logging.getLogger("scout.menu")
 
@@ -85,23 +85,7 @@ class SheetSelectView(discord.ui.View):
             logger.warning("followup failed: %s", type(e).__name__)
 
     async def _post_pages(self, interaction: discord.Interaction, name: str, rendered: SheetRender) -> None:
-        paths: List[str] = []
-        skipped = 0
-        for p in rendered.pngs:
-            if os.path.getsize(p) > MAX_PNG_BYTES:
-                skipped += 1
-            else:
-                paths.append(p)
-
-        notes = []
-        if rendered.truncated:
-            notes.append(f"Showing the first {len(rendered.pngs)} pages; see the Excel report for the rest.")
-        if skipped:
-            notes.append(f"{skipped} page(s) were too large to upload.")
-        if rendered.wide:
-            notes.append(WIDE_NOTE)
-        header = f"**{name}**" + ("\n" + " ".join(notes) if notes else "")
-
+        header, paths = describe_pages(name, rendered)
         if not paths:
             await interaction.followup.send(header, allowed_mentions=self._no_mentions)
             return
@@ -114,6 +98,28 @@ class SheetSelectView(discord.ui.View):
             finally:
                 for f in files:
                     f.close()  # never leave handles open, whatever happened inside send()
+
+
+def describe_pages(name: str, rendered: SheetRender) -> Tuple[str, List[str]]:
+    """(message text, the pages small enough to upload) for one rendered sheet."""
+    paths: List[str] = []
+    skipped = 0
+    for p in rendered.pngs:
+        if os.path.getsize(p) > MAX_PNG_BYTES:
+            skipped += 1
+        else:
+            paths.append(p)
+
+    notes = []
+    if rendered.truncated:
+        notes.append(f"Showing the first {len(rendered.pngs)} pages; see the Excel report for the rest.")
+    if skipped:
+        notes.append(f"{skipped} page(s) were too large to upload.")
+    if rendered.wide:
+        notes.append(WIDE_NOTE)
+    if name == TEAM_FINDER:
+        notes.append(TEAM_FINDER_NOTE)
+    return f"**{name}**" + ("\n" + " ".join(notes) if notes else ""), paths
 
 
 def make_sheet_menu(xlsx_path: str, *, renderer: SheetRenderer, allowed_user_ids: FrozenSet[int],

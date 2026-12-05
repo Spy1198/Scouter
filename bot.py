@@ -1,5 +1,6 @@
 """Discord /scout bot.
 
+/teams runs the same job (or reuses a recent /scout result) and answers with the Team Finder sheet as images.
 The guild-scoped /scout command checks the allow-list, validates the input, defers, waits its turn
 (one scout at a time), runs scout.py through scout_runner, uploads the workbook to Drive (drive_upload),
 reports the outcome and posts a sheet select menu (sheet_menu / sheet_render) for PNG previews.
@@ -9,6 +10,7 @@ import asyncio
 import logging
 import os
 import sys
+import tempfile
 import time
 from datetime import date, timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
@@ -21,11 +23,12 @@ from bot_config import (BotConfig, ConfigError, check_subforums_file, has_scout_
 import db_backup
 from db import ScoutingDB
 from drive_upload import upload_to_drive
+from result_cache import ResultCache
 from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, auto_chunk_limit, format_progress,
                        format_wait, is_publishable, limit_label_for, run_job)
 from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, choose_tier, run_scout
-from sheet_menu import make_sheet_menu
-from sheet_render import SheetRenderer
+from sheet_menu import MAX_FILES_PER_MESSAGE, describe_pages, make_sheet_menu
+from sheet_render import TEAM_FINDER, RenderError, SheetRenderer
 from summary import summarize
 from validation import (DEFAULT_FORMAT, DEFAULT_TIME_LIMIT, TIME_LIMITS, ScoutRequest, ValidationError,
                         time_limit_seconds, validate_player, validate_request)
@@ -277,6 +280,22 @@ class InteractionResponder:
         else:
             await self._safely(i.followup.send(text, file=f, allowed_mentions=self._no_mentions))
 
+    async def post_images(self, text: str, paths: Sequence[str]) -> None:
+        """One message with up to ten attached pictures."""
+        files = [discord.File(p) for p in paths]
+        i = self._interaction
+        try:
+            if self._token_expired():
+                channel = i.channel or i.client.get_partial_messageable(i.channel_id, guild_id=i.guild_id)
+                await self._safely(channel.send(text[:CHANNEL_MESSAGE_LIMIT], files=files,
+                                                allowed_mentions=self._no_mentions))
+            else:
+                await self._safely(i.followup.send(text[:CHANNEL_MESSAGE_LIMIT], files=files,
+                                                   allowed_mentions=self._no_mentions))
+        finally:
+            for f in files:
+                f.close()
+
     async def progress_post(self, text: str) -> Any:
         """The live progress message always goes to the channel (the interaction token expires after ~15 min)."""
         return await self._channel_send(text, mention=False)
@@ -350,9 +369,11 @@ class ScoutService:
         progress_interval: float = 30,
         backup_fn: Optional[Callable[[str], Any]] = None,
         first_tier_fn: Callable[[str], str] = choose_tier,
+        result_cache: Optional[ResultCache] = None,
     ):
         self.config = config
         self.entries = list(entries)
+        self.results = result_cache or ResultCache(os.path.join(SCOUT_DIR, "output"))
         self.run_fn = run_fn
         self.summarize_fn = summarize_fn
         self.upload_fn = upload_fn
@@ -414,6 +435,7 @@ class ScoutService:
         format_filter: bool = False,
         time_limit: Optional[str] = None,
         role_ids: Sequence[int] = (),
+        teams_only: bool = False,
     ) -> None:
         # 1. allow-list or role, then validation (both answered ephemerally, before any defer)
         ok, message, request = handle_scout_request(
@@ -425,18 +447,39 @@ class ScoutService:
             await responder.reject(message)
             return
         owner = is_owner(user_id, self.config)
+        cached = self.results.get(request) if teams_only else None
         if not owner:
-            refusal = self._limit_rejection(user_id)
+            # a reused report starts no scout: only "one at a time" applies to it, not the cooldown or the queue
+            if cached:
+                refusal = ("You already have a scout running or queued. Wait for it to finish."
+                           if user_id in self.active_users else None)
+            else:
+                refusal = self._limit_rejection(user_id)
             if refusal:
                 await responder.reject(refusal)
                 return
             self.active_users.add(user_id)  # registered before the first await: no second job can slip in
         try:
-            await self._handle_accepted(user_id, owner, request, responder)
+            if cached:
+                await self._reply_cached(request, responder, cached)
+            else:
+                await self._handle_accepted(user_id, owner, request, responder, teams_only)
         finally:
             self.active_users.discard(user_id)
 
-    async def _handle_accepted(self, user_id: int, owner: bool, request: ScoutRequest, responder: Any) -> None:
+    async def _reply_cached(self, request: ScoutRequest, responder: Any, cached: Dict[str, Any]) -> None:
+        await responder.defer()
+        age = int(cached["age"] // 60)
+        ago = f"{age} min" if age < 120 else f"{age // 60} h"
+        await responder.status(f"{self._teams_heading(request)}\nFrom the report made {ago} ago (not re-run).")
+        await self._deliver_teams(cached["xlsx"], responder, cached["link"])
+
+    @staticmethod
+    def _teams_heading(request: ScoutRequest) -> str:
+        return f"Teams of `{request.player}` [{request.format}] since {request.since}"
+
+    async def _handle_accepted(self, user_id: int, owner: bool, request: ScoutRequest, responder: Any,
+                               teams_only: bool = False) -> None:
         # 2. take our place in line BEFORE the first await: the queue-full and one-job checks in handle() run just before
         #    this with no await in between, so concurrent requests cannot all slip past the cap while Discord is
         #    still acknowledging the first of them.
@@ -485,7 +528,7 @@ class ScoutService:
                     logger.exception("backup failed")
                     await responder.status(f"Scout for `{request.player}` was not started: the database backup failed.")
                     return
-            completed = await self._run_and_report(request, responder, user_id, limit)
+            completed = await self._run_and_report(request, responder, user_id, limit, teams_only)
             if completed and not owner and self.config.cooldown_seconds > 0:
                 self.cooldown_until[user_id] = self.clock() + self.config.cooldown_seconds
         finally:
@@ -496,7 +539,7 @@ class ScoutService:
         return auto_chunk_limit(time_limit_seconds(request.time_limit), request.player, self.first_tier_fn)
 
     async def _run_and_report(self, request: ScoutRequest, responder: Any, user_id: Optional[int] = None,
-                              limit: Optional[int] = None) -> bool:
+                              limit: Optional[int] = None, teams_only: bool = False) -> bool:
         """Runs the job and reports it. True only when it finished and a report was published (starts the cooldown)."""
         def hook(state: JobState) -> None:
             self.job_deadline = state.deadline
@@ -536,12 +579,12 @@ class ScoutService:
             self.job_deadline = None
             self.current_state = None
 
-        published = await self._report(request, responder, outcome)
+        published = await self._report(request, responder, outcome, teams_only)
         if outcome.multi and hasattr(responder, "notify"):
             await responder.notify(f"Scout for `{request.player}` is finished.")
         return bool(published) and outcome.stop_reason != "stopped"
 
-    async def _report(self, request: ScoutRequest, responder: Any, outcome: Any) -> bool:
+    async def _report(self, request: ScoutRequest, responder: Any, outcome: Any, teams_only: bool = False) -> bool:
         result = outcome.result
         if not is_publishable(result):
             logger.info("scout job %s not published: %s", result.job_id, result.problems)
@@ -553,6 +596,14 @@ class ScoutService:
                     text = (text + "\n" + "\n".join(outcome.notes()))[:CHANNEL_MESSAGE_LIMIT]
                 await responder.status(text)
             return False
+
+        reusable = result.clean and outcome.stop_reason == "done"
+        if teams_only:
+            await responder.status("\n".join([self._teams_heading(request)] + outcome.notes())[:CHANNEL_MESSAGE_LIMIT])
+            link = await self._deliver_teams(result.xlsx_path, responder)
+            if reusable:
+                self.results.put(request, result.xlsx_path, link)
+            return True
 
         try:
             text = self.summarize_fn(result, self.db_path)
@@ -570,34 +621,62 @@ class ScoutService:
             extra = "\n".join(notes)
             text = text[: CHANNEL_MESSAGE_LIMIT - len(extra) - 1] + "\n" + extra
         await responder.status(text)
-        await self._deliver_files(result, responder)
+        link = await self._deliver_files(result, responder)
+        if reusable:
+            self.results.put(request, result.xlsx_path, link)
         return True
 
-    async def _deliver_files(self, result: RunResult, responder: Any) -> None:
-        filename = os.path.basename(result.xlsx_path)
+    async def _deliver_teams(self, xlsx_path: str, responder: Any, link: Optional[str] = None) -> Optional[str]:
+        """The Excel link, then the Team Finder sheet as images. Returns the link."""
+        link = await self._send_excel(xlsx_path, responder, link)
         try:
-            link = await self.upload_fn(result.xlsx_path)  # None means "not uploaded": post the host-path fallback
+            with tempfile.TemporaryDirectory(prefix="scout_png_") as out_dir:
+                rendered = await self.renderer.render(xlsx_path, TEAM_FINDER, out_dir)
+                header, paths = describe_pages(TEAM_FINDER, rendered)
+                if not paths:
+                    await responder.post(header)
+                for start in range(0, len(paths), MAX_FILES_PER_MESSAGE):
+                    await responder.post_images(header if start == 0 else f"**{TEAM_FINDER}** (continued)",
+                                                paths[start:start + MAX_FILES_PER_MESSAGE])
+        except RenderError as e:
+            await responder.post(f"Could not show the teams as images: {e}")
         except Exception:
-            logger.warning("upload failed for job %s", result.job_id)
-            link = None
+            logger.exception("team images failed")
+            await responder.post("Could not show the teams as images (unexpected error).")
+        return link
+
+    async def _send_excel(self, xlsx_path: str, responder: Any, link: Optional[str] = None) -> Optional[str]:
+        """Posts the Drive link (uploading first unless one is known), or the fallback. Returns the link."""
+        filename = os.path.basename(xlsx_path)
+        if not link:
+            try:
+                link = await self.upload_fn(xlsx_path)  # None means "not uploaded": post the host-path fallback
+            except Exception:
+                logger.warning("upload failed")
+                link = None
         if link:
             await responder.post(f"Excel report: {link}")
         else:
             limit = self.config.attach_max_mb * 1024 * 1024
             try:
-                small = os.path.getsize(result.xlsx_path) <= limit
+                small = os.path.getsize(xlsx_path) <= limit
             except OSError:
                 small = False
             if small and hasattr(responder, "post_file"):
-                await responder.post_file("The Drive upload failed, so the Excel report is attached.", result.xlsx_path)
+                await responder.post_file("The Drive upload failed, so the Excel report is attached.", xlsx_path)
             else:
                 await responder.post(f"The Excel report was not uploaded; the file stays on the host at `output/{filename}`.")
+        return link
+
+    async def _deliver_files(self, result: RunResult, responder: Any) -> Optional[str]:
+        link = await self._send_excel(result.xlsx_path, responder)
         try:
             view = await self.render_fn(result.xlsx_path)
             if view:
                 await responder.post_view("Pick sheets to view as images:", view)
         except Exception:
             logger.warning("sheet menu failed for job %s", result.job_id)
+        return link
 
     async def _build_menu(self, xlsx_path: str) -> Any:
         return make_sheet_menu(xlsx_path, renderer=self.renderer,
@@ -636,6 +715,23 @@ class ScoutBot(discord.Client):
                 interaction.user.id, InteractionResponder(interaction),
                 player=player, format=format, tour=tour, since=since, format_filter=format_filter,
                 time_limit=time_limit, role_ids=member_role_ids(interaction),
+            )
+
+        @self.tree.command(name="teams", description="A player's distinct teams (Team Finder) as images", guild=guild)
+        @app_commands.describe(
+            player="Showdown or Smogon username",
+            format=f"Format tier (default {DEFAULT_FORMAT})",
+            since="Start date YYYY-MM-DD (default: last 12 months)",
+        )
+        async def teams_command(
+            interaction: discord.Interaction,
+            player: str,
+            format: str = DEFAULT_FORMAT,
+            since: Optional[str] = None,
+        ):
+            await self.service.handle(
+                interaction.user.id, InteractionResponder(interaction), player=player, format=format, since=since,
+                time_limit=DEFAULT_TIME_LIMIT, role_ids=member_role_ids(interaction), teams_only=True,
             )
 
         @self.tree.command(name="scout-alt-remove", description="Remove an auto-found alt from a player", guild=guild)

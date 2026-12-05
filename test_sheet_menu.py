@@ -76,7 +76,7 @@ class TestSheetSelectView(ViewTestCase):
         self.assertIsInstance(select, SheetSelect)
         self.assertEqual([o.label for o in select.options], list(SHEET_NAMES))
         self.assertEqual([o.value for o in select.options], list(SHEET_NAMES))
-        self.assertEqual((select.min_values, select.max_values), (1, 9))
+        self.assertEqual((select.min_values, select.max_values), (1, 10))
 
     async def test_interaction_check_allows_only_the_allow_list(self):
         view = self.make_view()

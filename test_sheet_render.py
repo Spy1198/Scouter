@@ -144,7 +144,8 @@ class FakeTools:
 class TestConstants(unittest.TestCase):
     def test_sheet_names_match_excel_writer(self):
         from excel_writer import SHEET_BUILDERS
-        self.assertEqual(list(SHEET_NAMES), [name for name, _ in SHEET_BUILDERS])
+        from team_finder import SHEET
+        self.assertEqual(list(SHEET_NAMES), [name for name, _ in SHEET_BUILDERS] + [SHEET])
 
     def test_defaults(self):
         self.assertEqual((sheet_render.DPI, sheet_render.MAX_WIDTH, sheet_render.MAX_PAGES), (150, 1600, 10))

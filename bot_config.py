@@ -27,7 +27,7 @@ DEFAULT_ATTACH_MAX_MB = 8
 MAX_REPLAY_WORKERS = 4
 ENV_ADAPTIVE_RATE = "SCOUT_ADAPTIVE_RATE"  # opt-in: 1/true/yes turns on the adaptive Smogon rate limiter in scout.py
 ENV_SMOGON_MAX_RPS = "SCOUT_SMOGON_MAX_RPS"  # hard cap (req/s) for that limiter; unset = current rate
-ENV_ROLE_ID = "SCOUT_ROLE_ID"  # optional: members with this Discord role may use /scout and /scout-status (limited)
+ENV_ROLE_ID = "SCOUT_ROLE_ID"  # optional: members with this Discord role may use /scout, /teams and /scout-status (limited)
 ENV_MAX_QUEUE = "SCOUT_MAX_QUEUE"  # optional: most jobs allowed to wait behind the running one (role members only)
 ENV_COOLDOWN_MINUTES = "SCOUT_USER_COOLDOWN_MINUTES"  # optional: minutes a role member waits after a finished job
 DEFAULT_MAX_QUEUE = 5
@@ -168,7 +168,7 @@ def has_scout_role(config: BotConfig, role_ids: Iterable[int] = ()) -> bool:
 
 
 def is_authorised(user_id: int, config: BotConfig, role_ids: Iterable[int] = ()) -> bool:
-    """May use /scout and /scout-status: an owner, or a member holding the configured role."""
+    """May use /scout, /teams and /scout-status: an owner, or a member holding the configured role."""
     return is_owner(user_id, config) or has_scout_role(config, role_ids)
 
 
