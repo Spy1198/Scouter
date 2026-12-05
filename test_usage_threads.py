@@ -18,7 +18,7 @@ from scout_runner import build_argv
 from test_crawler import make_subforum_page_html
 from test_pipeline import _make_mock_replay_log
 from test_scout_runner import make_request
-from usage_threads import (USAGE_ANYWHERE, USAGE_PHRASES, USAGE_STEMS, USAGE_THREAD_IDS_SQL,
+from usage_threads import (USAGE_ANYWHERE, USAGE_PHRASES, USAGE_STEMS, USAGE_THREAD_IDS_SQL, register, is_skipped_title,
                            is_usage_title)
 
 URL = "https://replay.pokemonshowdown.com/"
@@ -58,10 +58,11 @@ class TestTitle(unittest.TestCase):
     def test_sql_and_regex_agree(self):
         titles = [t for t in USAGE_TITLES + NORMAL_TITLES if t is not None]
         con = sqlite3.connect(":memory:")
+        register(con)
         self.addCleanup(con.close)
         con.execute("CREATE TABLE threads (thread_id TEXT, title TEXT)")
         con.executemany("INSERT INTO threads VALUES (?, ?)", [(x, x) for x in titles])
-        self.assertEqual({r[0] for r in con.execute(USAGE_THREAD_IDS_SQL)}, {x for x in titles if is_usage_title(x)})
+        self.assertEqual({r[0] for r in con.execute(USAGE_THREAD_IDS_SQL)}, {x for x in titles if is_skipped_title(x)})
 
 
 def seeded_db(tmp):

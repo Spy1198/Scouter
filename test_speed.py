@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from db import ScoutingDB
-from usage_threads import USAGE_THREAD_IDS_SQL
+from usage_threads import USAGE_THREAD_IDS_SQL, register
 
 
 def _temp_db(case):
@@ -34,6 +34,7 @@ class PerThreadUsageCheck(unittest.TestCase):
         self.assertEqual(self._ids("u"), [])
         self.assertEqual(self._ids("no-thread-row"), ["pno-thread-row"])
         with sqlite3.connect(self.db.db_path) as conn:
+            register(conn)
             self.assertEqual([r[0] for r in conn.execute(USAGE_THREAD_IDS_SQL)], ["u"])
         self.db.include_usage_threads = True
         self.assertEqual(self._ids("u"), ["pu"])

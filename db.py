@@ -1,7 +1,7 @@
 import os
 import re
 import sqlite3
-from usage_threads import USAGE_THREAD_IDS_SQL, USAGE_THREAD_ROW_SQL
+from usage_threads import USAGE_THREAD_IDS_SQL, USAGE_THREAD_ROW_SQL, register as register_skip_rule
 import json
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -23,6 +23,7 @@ class ScoutingDB:
         else:
             conn = sqlite3.connect(self.db_path, uri=str(self.db_path).startswith("file:"))
         conn.row_factory = sqlite3.Row
+        register_skip_rule(conn)
         try:
             yield conn
         except sqlite3.OperationalError as exc:

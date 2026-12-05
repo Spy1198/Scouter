@@ -10,7 +10,7 @@ import sqlite3
 from typing import Dict, Iterable, List, Optional
 
 from matcher import to_id, strip_clan_tag
-from usage_threads import USAGE_THREAD_IDS_SQL
+from usage_threads import USAGE_THREAD_IDS_SQL, register as register_skip_rule
 
 MAX_TITLE_NAMES = 3
 
@@ -81,6 +81,7 @@ def load_target_pages(db_path: str, target: str) -> List[str]:
     if not target_id:
         return []
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    register_skip_rule(conn)
     try:
         try:
             rows = conn.execute("SELECT DISTINCT thread_id, author FROM posts WHERE thread_id NOT IN ("

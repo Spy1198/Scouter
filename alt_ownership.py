@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Set
 
 from matcher import to_id
-from usage_threads import USAGE_THREAD_IDS_SQL
+from usage_threads import USAGE_THREAD_IDS_SQL, register as register_skip_rule
 
 # A line of the primary's own post that names the alt next to one of these words declares it as their account.
 _DECLARES = re.compile(r"username|\bps\b|showdown|\balt\b|account|\bign\b|\bname\s*:|playing as", re.IGNORECASE)
@@ -19,6 +19,7 @@ def _own_post_declares(conn: sqlite3.Connection, primary: str, alt_name: str) ->
     if not needle:
         return None
     try:
+        register_skip_rule(conn)
         rows = conn.execute(
             "SELECT post_id, text_raw FROM posts WHERE author = ? COLLATE NOCASE AND instr(lower(text_raw), ?) > 0 "
             "AND thread_id NOT IN (" + USAGE_THREAD_IDS_SQL + ")",

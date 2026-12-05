@@ -12,7 +12,7 @@ Follows Crawler Approval rules:
 - Fetch and respect robots.txt first
 """
 
-from usage_threads import is_usage_title
+from usage_threads import is_skipped_title
 import os
 import sys
 import time
@@ -651,10 +651,10 @@ def _retry_after_seconds(response) -> float | None:
 
 
 def usage_skipped(db, title, thread_id: str = "") -> bool:
-    """True for a usage-stats thread (by title, or by the title the database already has for its id)."""
+    """True for a usage-stats or replay-roundup thread (by title, or by the title the database has for its id)."""
     if getattr(db, "include_usage_threads", False):
         return False
-    if is_usage_title(title):
+    if is_skipped_title(title):
         return True
     return bool(thread_id) and str(thread_id) in db.usage_thread_ids()
 
@@ -962,7 +962,7 @@ class SmogonCrawler:
         self._last_thread_truncated_info = None
         self._last_thread_gated = False
         if self._is_skipped_usage(thread_title, thread_id):
-            logger.info(f"Skipping thread {thread_id or thread_url}: usage-stats thread")
+            logger.info(f"Skipping thread {thread_id or thread_url}: usage-stats or replay-roundup thread")
             return []
         effective_max_pages = (
             max_thread_pages
@@ -1257,11 +1257,11 @@ class SmogonCrawler:
                 url = th["url"]
                 last_post_date = th["last_post_date"]
 
-                # Permanent rule: usage-stats threads are never read (no fetch, no cache read, no classification)
+                # Permanent rule: usage-stats or replay-roundup threads are never read (no fetch, no cache read, no classification)
                 if self._is_skipped_usage(title):
                     stats["threads_skipped_usage"] += 1
                     stats["usage_thread_ids"].append(str(thread_id))
-                    logger.info(f"Skipping thread {thread_id} ('{title}'): usage-stats thread")
+                    logger.info(f"Skipping thread {thread_id} ('{title}'): usage-stats or replay-roundup thread")
                     continue
 
                 # Optional format filter by thread title
