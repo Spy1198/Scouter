@@ -34,6 +34,7 @@ from pipeline import (
 )
 from crawler import SmogonCrawler, parse_since_timestamp, discover_subforums
 from excel_writer import build_workbook
+import team_finder
 from subforum_filter import filter_candidates
 
 
@@ -750,7 +751,7 @@ def main():
     if args.excel and not args.dry_run:
         try:
             _t_excel = time.monotonic()
-            excel_path = build_workbook(results, out_dir="./output")
+            excel_path = build_workbook(team_finder.attach(results, args.db), out_dir="./output")
             logging.getLogger("scout").info("[TIMING] phase=excel seconds=%.1f", time.monotonic() - _t_excel)
             print(f"Excel workbook written to: {excel_path}")
         except Exception as e:

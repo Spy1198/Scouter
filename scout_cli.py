@@ -372,6 +372,9 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     p.add_argument("--include-usage-threads", action="store_true",
                    help="DEBUGGING ONLY: also read usage-stats threads (see usage_threads.py); by default "
                         "they are never read")
+    p.add_argument("--use-team-library", action="store_true",
+                   help="also write a PRIVATE copy of the report whose Team Finder sheet shows matches from your "
+                        "team library (teams_library/); the normal report never contains them")
     p.add_argument("--ignore-stored-alts", action="store_true",
                    help="do not read the stored alt rows of the player in this run (alts from current evidence only; "
                         "the rows are kept)")
@@ -435,12 +438,44 @@ def _ev_infer_step(console: "Console", outcome: JobOutcome, base_dir: str) -> No
     console.say(f"Showdown pastes: {paths['paste']}")
 
 
+def _team_library_step(console: "Console", outcome: JobOutcome, base_dir: str) -> None:
+    """--use-team-library: a second, private workbook with library matches. The normal report is left alone."""
+    results = outcome.result.results
+    if not isinstance(results, dict) or not results.get("confirmed"):
+        console.say("Team library: no games to match, skipped.")
+        return
+    try:
+        import library_match
+        import team_library
+        teams = team_library.load(os.path.join(base_dir, "teams_library"))
+        if not teams:
+            console.say("Team library: empty. Run ./scout-cli library-import first.")
+            return
+        import ev_report
+        import team_finder
+        from excel_writer import build_workbook
+        data = team_finder.build(results, ev_report.db_log_fetcher(os.path.join(base_dir, "scout.db")))
+        data = library_match.annotate(data, teams)
+        path = build_workbook(dict(results, team_finder=data),
+                              out_dir=os.path.join(base_dir, "output", "private_library"))
+    except Exception as e:                      # an extra: a failure must not hide the scout result
+        console.say(f"Team library step failed ({type(e).__name__}); the normal report above is unaffected.")
+        return
+    matched = sum(1 for row in data["rows"] if row["library_matches"])
+    console.say(f"Team library: {matched} of {len(data['rows'])} teams have a match ({len(teams)} library teams).")
+    console.say(f"PRIVATE report (do not share): {path}")
+
+
 def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any]] = None,
          sleep: Optional[Callable[[float], Any]] = None, warp_fn: Callable[[], Tuple[Optional[bool], str]] = warp_connected,
          env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str, str]] = None, out: Any = None,
          base_dir: str = SCOUT_DIR, block_pause: float = BLOCK_RETRY_PAUSE, pause: float = PAUSE_BETWEEN_RUNS,
          stop_file: str = STOP_FILE) -> int:
     out = out or sys.stdout
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] and argv[0] in ("library-import", "library-scan"):
+        import library_cli                      # private team library: reachable from this terminal command only
+        return library_cli.main(argv, say=lambda text: (out.write(text + "\n"), out.flush()))
     args = parse_args(argv)
     try:
         settings = load_settings(env_path, environ)
@@ -487,6 +522,8 @@ def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any
     complete = print_final(console, outcome, runner, settings, time.monotonic() - started)
     if args.ev_infer:
         _ev_infer_step(console, outcome, base_dir)
+    if args.use_team_library:
+        _team_library_step(console, outcome, base_dir)
     return EXIT_OK if complete else EXIT_INCOMPLETE
 
 

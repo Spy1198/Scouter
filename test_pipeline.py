@@ -906,6 +906,7 @@ class TestScoutCLI(unittest.TestCase):
                 "Player Usage Stats",
                 "Opponent Usage Stats",
                 "Unconfirmed",
+                "Team Finder",  # added after the nine; they keep their order and content
             ]
             self.assertEqual(wb.sheetnames, expected_sheets)
         finally:

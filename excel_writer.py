@@ -1297,6 +1297,10 @@ def build_workbook(results: dict, out_dir: str = "output") -> str:
         builder_func(ws, results)
         apply_borders(ws)
 
+    if results.get("team_finder"):  # one row per distinct team (team_finder.py)
+        from team_finder import add_sheet
+        add_sheet(wb, results["team_finder"])
+
     if results.get("ev_infer"):  # scout-cli --ev-infer: add the "EV Inference" and "Paste" sheets (off by default)
         from ev_sheet import add_ev_sheets
         add_ev_sheets(wb, results["ev_infer"])

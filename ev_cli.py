@@ -11,6 +11,7 @@ import sys
 from typing import Any, Callable, Dict, Optional
 
 import ev_report
+import team_finder
 
 
 def run_ev_infer(results: Dict[str, Any], db_path: str, out_dir: str, *,
@@ -22,7 +23,7 @@ def run_ev_infer(results: Dict[str, Any], db_path: str, out_dir: str, *,
         build_workbook = bw
     report = ev_report.collect(results, fetch_log or ev_report.db_log_fetcher(db_path))
     os.makedirs(out_dir, exist_ok=True)
-    workbook = build_workbook(dict(results, ev_infer=report), out_dir=out_dir)
+    workbook = build_workbook(team_finder.attach(dict(results, ev_infer=report), db_path), out_dir=out_dir)
     paste = os.path.join(out_dir, f"{report.player}_{report.format}_paste.txt")
     with open(paste, "w", encoding="utf-8") as fh:
         fh.write(ev_report.render_text(report))

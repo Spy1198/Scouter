@@ -51,6 +51,16 @@ Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SC
 - A blocked run shows as `rate_limited` or `pow_gate`. Wait a while and run the same command again. Never hammer it.
 - Never push the repository (`git push` is not used in this project).
 
+## Team Finder and the private team library
+
+Every Excel report has a **Team Finder** sheet: one row per distinct team (same six species), with games, W-L, sprites, what the replays revealed, and variants. "paste (inferred)" is filled only when at least 80% of the team's moves, items and Tera types were revealed.
+
+The library is your own teams, in `teams_library/` (never committed; the bot cannot read it):
+
+- `./scout-cli library-import`: reads `.txt`/`.md`/`.json` files there (Showdown pastes or "Backup all teams") and the links in `teams_library/links.txt` (`https://pokepast.es/<id> | format`; each is fetched once and cached) into `teams_library/library.db`.
+- `./scout-cli library-scan <folder>`: lists pastes found in a folder and copies them in only after you answer `y`. Originals are not changed.
+- `./scout-cli PLAYER FORMAT --use-team-library`: also writes a second report under `output/private_library/` with a "library match" column. One match fills the paste, marking what came from the library; several matches are listed and nothing is filled. Do not share that file.
+
 ## 3. The Discord bot
 
 Start it with `./scouter-start` (it refuses to start a second copy and keeps the machine awake). `./scouter-start --dry-run` only shows what it would run.

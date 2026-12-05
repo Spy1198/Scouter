@@ -25,3 +25,6 @@ backups/
 # Adaptive Smogon rate limiter: persisted cap
 smogon_rate_state.json
 smogon_rate_state.json.tmp*
+
+# Private team library: never commit, never share
+teams_library/
