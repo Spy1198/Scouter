@@ -37,8 +37,13 @@ _ATTR = re.compile(r"^(Ability|Level|Shiny|EVs|IVs|Tera Type|Happiness|Pokeball|
 _NATURE = re.compile(r"^(\w+)\s+Nature\b", re.I)
 _MOVE = re.compile(r"^[-~]\s*(.+)$")
 _LABEL = re.compile(r"^(?:#+\s*(.+)|team\s*#?\s*\d+\b.*|-{3,}|={3,}|\*{3,}|_{3,})$", re.I)
-_FORMAT_LINE = re.compile(r"^\s*format\s*:\s*\[?(gen\d[a-z0-9]*)\]?\s*$", re.I)
+_FORMAT_LINE = re.compile(r"^\s*format\s*:\s*(\[?\s*gen\s*\d\s*\]?[\sa-z0-9]*?)\]?\s*$", re.I)
 _PACKED = re.compile(r"^([a-z0-9-]*)\]([^|\n]*)\|(.*\|.*\|.*\|.*)$")
+
+
+def normalize_format(text: Any) -> str:
+    """'gen8ou', '[Gen 8] OU' and 'Gen8OU' are one format."""
+    return to_id(text) or UNKNOWN
 
 
 @dataclass
@@ -207,20 +212,22 @@ def parse_team_text(text: str, default_format: str = UNKNOWN,
     if packed:
         for line in packed:
             m = _PACKED.match(line.rstrip())
-            fmt, name = m.group(1).split("-box")[0], m.group(2).strip()
+            fmt = m.group(1).split("-box")[0]
+            fmt, name = normalize_format(fmt) if fmt else "", m.group(2).strip()
             sets = [s for s in (_unpack_mon(x, names) for x in m.group(3).split("]")) if s]
             if sets:
                 teams.append(Team(sets, fmt or default_format, name, "packed backup lines", fmt))
         lines = [ln for ln in lines if not is_packed_line(ln)]
 
-    file_format = next((m.group(1).lower() for m in map(_FORMAT_LINE.match, lines) if m), "") or default_format
+    file_format = next((normalize_format(m.group(1)) for m in map(_FORMAT_LINE.match, lines) if m), "") or default_format
     sections: List[Tuple[str, str, str, List[str]]] = [("", "", "", [])]   # (rule, header format, name, lines)
     has_headers = any(_HEADER.match(ln) for ln in lines)
     for line in lines:
         head = _HEADER.match(line)
         label = None if has_headers else _LABEL.match(line.strip())
         if head:
-            sections.append(("=== headers", (head.group(1) or "").strip().lower(), (head.group(2) or head.group(3) or "").strip(), []))
+            tagged = to_id(head.group(1))
+            sections.append(("=== headers", tagged, (head.group(2) or head.group(3) or "").strip(), []))
         elif label:
             name = (label.group(1) or line).strip().strip("-=*_ ")
             last = sections[-1]
@@ -280,17 +287,29 @@ def build_names(teams: List[Team]) -> Callable[[str, str], str]:
 
 # ---------------------------------------------------------------------------- reading the folder, fetching links
 
-def read_links(folder: str) -> List[Tuple[str, str]]:
-    """[(url, default format)] from links.txt; lines that are not 'https://pokepast.es/<id> | format' are skipped."""
+_LINK = re.compile(r"https://pokepast\.es/[0-9a-f]+/?")
+
+
+def _link_lines(folder: str) -> List[Tuple[int, str, str]]:
+    """(line number, url part, format part) for every line of links.txt that is not blank or a # comment."""
     path = os.path.join(folder, LINKS_NAME)
     out = []
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                url, _, fmt = line.partition("|")
-                if re.fullmatch(r"https://pokepast\.es/[0-9a-f]+/?", url.strip()):
-                    out.append((url.strip().rstrip("/"), to_id(fmt) or UNKNOWN))
+        with open(path, encoding="utf-8-sig") as fh:
+            for number, line in enumerate(fh, 1):
+                if line.strip() and not line.strip().startswith("#"):
+                    url, _, fmt = line.partition("|")
+                    out.append((number, url.strip(), fmt.strip()))
     return out
+
+
+def read_links(folder: str) -> List[Tuple[str, str]]:
+    """[(url, default format)] from links.txt; lines that are not 'https://pokepast.es/<id> | format' are skipped."""
+    return [(url.rstrip("/"), normalize_format(fmt)) for _, url, fmt in _link_lines(folder) if _LINK.fullmatch(url)]
+
+
+def bad_link_lines(folder: str) -> List[int]:
+    return [number for number, url, _ in _link_lines(folder) if not _LINK.fullmatch(url)]
 
 
 def fetch_link(url: str, folder: str, *, get: Optional[Callable] = None,
@@ -338,6 +357,9 @@ def file_text(path: str) -> str:
 
 
 def format_from_filename(name: str) -> str:
+    bracketed = re.search(r"\[gen\s*(\d)\]\s*([a-z0-9]+)", name.lower())
+    if bracketed:
+        return f"gen{bracketed.group(1)}{bracketed.group(2)}"
     m = re.search(r"gen\d[a-z0-9]*", name.lower())
     return m.group(0) if m else UNKNOWN
 
@@ -394,6 +416,8 @@ def run_import(folder: str = LIBRARY_DIR, say: Callable[[str], Any] = print, *, 
     for path in library_files(folder):
         label = os.path.relpath(path, folder)
         sources.append((label, format_from_filename(label), file_text(path), False))
+    for number in bad_link_lines(folder):
+        say(f"{LINKS_NAME} line {number}: SKIPPED (not 'https://pokepast.es/<id> | format')")
     for url, fmt in read_links(folder):
         try:
             text, fetched = fetch_link(url, folder, get=get, sleep=sleep)
@@ -448,4 +472,31 @@ def report_lines(result: Dict[str, Any], flags_shown: int = 4) -> List[str]:
     unknown = result["formats"].get(UNKNOWN, 0)
     if unknown:
         out.append(f"{unknown} team(s) have no format ('{UNKNOWN}'): add a 'format: genN...' line to their file")
+    return out
+
+
+def stats_lines(folder: str = LIBRARY_DIR) -> List[str]:
+    """What the library holds: distinct teams per format and per source (a file or a link). Reads only."""
+    teams = load(folder)
+    per_format = collections.Counter(t.format for t in teams)
+    stored: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    again: collections.Counter = collections.Counter()
+    for t in teams:
+        stored[t.source][t.format] += 1
+        for other in t.also_in:                       # "<source> #<position> of <total>"
+            again[other.rsplit(" #", 1)[0]] += 1
+    out = [f"{len(teams)} distinct teams"]
+    out += [f"  {fmt}: {n}" for fmt, n in sorted(per_format.items(), key=lambda kv: (-kv[1], kv[0]))]
+    linked = dict(read_links(folder))
+    for title, names in (("links", sorted(set(linked) | {s for s in set(stored) | set(again) if _LINK.fullmatch(s)})),
+                         ("files", sorted(s for s in set(stored) | set(again) if not _LINK.fullmatch(s)))):
+        if names:
+            out.append(f"per {title[:-1]}:")
+        for name in names:
+            found = ", ".join(f"{fmt} {n}" for fmt, n in sorted(stored.get(name, {}).items()))
+            repeats = f" (+{again[name]} already stored from elsewhere or repeated)" if again[name] else ""
+            if not found and not repeats:
+                found = "not imported yet: run library-import"
+            tag = f" [| {linked[name]}]" if name in linked else ""
+            out.append(f"  {name}{tag}: {found or 'no new teams'}{repeats}")
     return out

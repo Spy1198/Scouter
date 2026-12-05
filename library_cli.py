@@ -1,4 +1,4 @@
-"""scout-cli library-import / library-scan <folder>. scan never changes an original and copies only after 'yes'."""
+"""scout-cli library-import / library-stats / library-scan <folder>. scan never changes an original and copies only after 'yes'."""
 from __future__ import annotations
 
 import argparse
@@ -63,6 +63,7 @@ def main(argv: List[str], *, library_dir: str = team_library.LIBRARY_DIR, ask: O
     parser = argparse.ArgumentParser(prog="scout-cli")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("library-import", help="read teams_library/ (files and links.txt) into the private library")
+    sub.add_parser("library-stats", help="teams in the private library, per format and per source")
     scan = sub.add_parser("library-scan", help="find Showdown pastes in a folder; copies only after you say yes")
     scan.add_argument("folder")
     args = parser.parse_args(argv)
@@ -70,6 +71,11 @@ def main(argv: List[str], *, library_dir: str = team_library.LIBRARY_DIR, ask: O
     if args.command == "library-import":
         os.makedirs(library_dir, exist_ok=True)
         for line in team_library.report_lines(team_library.run_import(library_dir, say)):
+            say(line)
+        return 0
+
+    if args.command == "library-stats":
+        for line in team_library.stats_lines(library_dir):
             say(line)
         return 0
 

@@ -475,7 +475,7 @@ def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any
          stop_file: str = STOP_FILE) -> int:
     out = out or sys.stdout
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] and argv[0] in ("library-import", "library-scan"):
+    if argv[:1] and argv[0] in ("library-import", "library-scan", "library-stats"):
         import library_cli                      # private team library: reachable from this terminal command only
         return library_cli.main(argv, say=lambda text: (out.write(text + "\n"), out.flush()))
     args = parse_args(argv)

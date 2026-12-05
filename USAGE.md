@@ -66,6 +66,8 @@ Gens 6-9 only. Solving adds at most about 8 s to a report; solved teams are cach
 The library is your own teams, in `teams_library/` (never committed; the bot cannot read it):
 
 - `./scout-cli library-import`: reads `.txt`/`.md`/`.json` files there (Showdown pastes or "Backup all teams") and the links in `teams_library/links.txt` (`https://pokepast.es/<id> | format`; each is fetched once and cached) into `teams_library/library.db`.
+- `./scout-cli library-stats`: distinct teams per format and per source file or link.
+- Adding a format (say gen8ou): add lines like `https://pokepast.es/<id> | gen8ou` to `teams_library/links.txt`, then run `library-import`. Only new links are fetched. `gen8ou`, `[Gen 8] OU` and `Gen8OU` mean the same.
 - `./scout-cli library-scan <folder>`: lists pastes found in a folder and copies them in only after you answer `y`. Originals are not changed.
 - `./scout-cli PLAYER FORMAT --use-team-library`: also writes a second report under `output/private_library/` with a "library match" column. One match fills the paste, marking what came from the library; several matches are listed and nothing is filled. Do not share that file.
 

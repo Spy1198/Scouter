@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import library_cli
 import library_match
@@ -110,6 +111,43 @@ class Importing(unittest.TestCase):
         self.assertEqual([(t.format, t.source, t.position, t.total) for t in stored],
                          [("gen9ou", "mine_gen9ou.txt", 1, 1), ("gen9uu", "https://pokepast.es/abc123", 2, 2)])
         self.assertEqual(stored[0].also_in, ["https://pokepast.es/abc123 #1 of 2"])
+
+
+class NewFormats(unittest.TestCase):
+    """Adding a format the library does not have yet, through links.txt (no network: the fetch is faked)."""
+
+    def test_spellings_are_one_format(self):
+        for text in ("gen8ou", "[Gen 8] OU", "Gen8OU", " gen 8 ou "):
+            self.assertEqual(L.normalize_format(text), "gen8ou", text)
+        self.assertEqual(L.parse_team_text(f"=== [Gen 8 OU] a ===\n\n{team()}")[0].format, "gen8ou")
+        self.assertEqual(L.parse_team_text(f"format: [Gen 8] OU\n\n{team()}")[0].format, "gen8ou")
+        self.assertEqual(L.format_from_filename("[Gen 8] OU samples.txt"), "gen8ou")
+
+    def test_links_import_split_and_only_new_ones_are_fetched(self):
+        pastes = {"aaa1": f"=== [gen8ou] one ===\n\n{team()}\n\n=== [gen8ou] two ===\n\n{team(SIX[:5] + ['Slowbro'])}",
+                  "bbb2": team(SIX[:5] + ["Buzzwole"])}
+        fetched, said = [], []
+
+        def get(url, **kwargs):
+            fetched.append(url.split("/")[-2])
+            return mock.Mock(status_code=200, content=pastes[fetched[-1]].encode())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            links = os.path.join(tmp, "links.txt")
+            with open(links, "w") as fh:
+                fh.write("# mine\nhttps://pokepast.es/aaa1 | [Gen 8] OU\nhttp://example.com/x | gen8ou\n")
+            result = L.run_import(tmp, said.append, get=get, sleep=lambda s: None)
+            self.assertEqual((result["formats"], fetched), ({"gen8ou": 2}, ["aaa1"]))
+            self.assertTrue(any("line 3: SKIPPED" in line for line in said))
+            with open(links, "a") as fh:
+                fh.write("https://pokepast.es/bbb2 | Gen8OU\n")
+            self.assertTrue(any("bbb2 [| gen8ou]: not imported yet" in x for x in L.stats_lines(tmp)))
+            result = L.run_import(tmp, said.append, get=get, sleep=lambda s: None)
+            self.assertEqual((result["formats"], fetched), ({"gen8ou": 3}, ["aaa1", "bbb2"]))
+            out = []
+            self.assertEqual(library_cli.main(["library-stats"], library_dir=tmp, say=out.append), 0)
+            self.assertIn("  gen8ou: 3", out)
+            self.assertIn("  https://pokepast.es/aaa1 [| gen8ou]: gen8ou 2", out)
 
 
 class Scanning(unittest.TestCase):
