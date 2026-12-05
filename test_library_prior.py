@@ -47,23 +47,24 @@ def paste(teams, sol, fmt="gen8ou"):
 
 
 class Prior(unittest.TestCase):
-    teams = lib([mon("Melmetal", "Careful", BULKY), mon("Melmetal", "Careful", BULKY), mon("Melmetal", "Jolly", FAST),
-                 mon("Melmetal", "Adamant", FAST, item="Choice Band"), mon("Melmetal", "Bold", {})]
-                ) + lib([mon("Melmetal", "Impish", {"hp": 252, "def": 252})], "gen9ou")
+    teams = lib([mon("Melmetal", "Careful", BULKY)] * 10 + [mon("Melmetal", "Jolly", FAST)] * 5
+                + [mon("Melmetal", "Adamant", FAST, item="Choice Band"), mon("Melmetal", "Bold", {})]
+                ) + lib([mon("Melmetal", "Impish", {"hp": 252, "def": 252})] * 20, "gen9ou")
 
     def test_counts_compatible_sets_of_this_format_once_per_team(self):
         entries = P.index(self.teams, "gen8ou")[family("Melmetal")]
         counts = P.prior(member(), entries + entries[:1])                # a repeated entry is one team
-        self.assertEqual(sorted(counts.values()), [1, 2])                # no Choice Band, no set without EVs, no gen 9
+        self.assertEqual(sorted(counts.values()), [5, 10])               # no Choice Band, no set without EVs, no gen 9
 
     def test_most_common_spread_labelled_typical(self):
         text = paste(self.teams, solution())
         self.assertIn("EVs: 252 HP / 4 Atk / 252 SpD", text)
         self.assertIn("Careful Nature", text)
-        self.assertIn("252 HP: typical (not proven), 2 library team(s)", text)
+        self.assertIn("252 HP: typical (not proven), n=10", text)
         self.assertIn("Careful nature: typical (not proven)", text)
-        self.assertNotIn("alternative", text)                            # 1 of 2 teams is not close
-        close = paste(self.teams[1:3], solution())
+        self.assertIn("n=10 of 15 library team(s)", text)
+        self.assertNotIn("alternative", text)                            # 5 of 10 is not close
+        close = paste(self.teams[:5] + self.teams[10:15], solution())
         self.assertIn("alternative, typical (not proven):", close)
 
     def test_evidence_removes_spreads_and_labels_stats(self):
@@ -71,7 +72,7 @@ class Prior(unittest.TestCase):
         text = paste(self.teams, sol)
         self.assertIn("EVs: 252 Atk / 4 SpD / 252 Spe", text)
         self.assertIn("0 HP: constrained (feasible 0-120)", text)
-        self.assertIn("252 Atk: typical (not proven), 1 library team(s)", text)
+        self.assertIn("252 Atk: typical (not proven), n=5", text)
         self.assertIn("252 HP: proven (locked 240-252)", paste(self.teams, solution(hp=range(240, 256, 4))))
         self.assertEqual(sol["ranges"]["hp"]["hi"], 120)                 # the solver's ranges are not touched
 
@@ -80,16 +81,48 @@ class Prior(unittest.TestCase):
 
     def test_nothing_fits_falls_back_to_the_solver_never_a_template(self):
         text = paste(self.teams, solution(hp=[128], evs={"hp": 128}))
-        self.assertIn("no library spread fits the evidence (3 matching library team(s))", text)
+        self.assertIn("no library spread fits the evidence (15 matching library team(s))", text)
         self.assertIn("EVs: 128 HP", text)
         self.assertNotIn("252 Atk", text)
         blank = paste(self.teams, solution(hp=[128]))
         self.assertNotIn("\nEVs:", blank)
 
+    def test_a_spread_with_under_five_teams_is_not_shown(self):
+        few = lib([mon("Melmetal", "Careful", BULKY)] * 4 + [mon("Melmetal", "Jolly", FAST)] * 3)
+        text = paste(few, solution())
+        self.assertIn("under 5 teams for each one that fits (best n=4)", text)
+        self.assertNotIn("\nEVs:", text)
+        self.assertNotIn("252", text.split("// feasible")[0])
+        self.assertIn("EVs: 252 HP", paste(few + lib([mon("Melmetal", "Careful", BULKY)]), solution()))
+
+    def test_boxes_do_not_count(self):
+        box = L.Team([mon("Melmetal", "Careful", BULKY)] * 7, "gen8ou", "box")
+        self.assertEqual(P.index([box], "gen8ou"), {})
+
     def test_format_without_teams(self):
         text = paste(self.teams, solution(), fmt="gen7ou")
         self.assertIn("no library data for gen7ou", text)
         self.assertNotIn("\nEVs:", text)
+
+    def test_fallback_to_the_most_used_moves_is_only_a_library_guess(self):
+        shown = member(moves=())
+        shown["moves"] = collections.Counter({"Protect": 9, "Earthquake": 8, "Double Iron Bash": 7,
+                                              "Thunder Punch": 6, "Toxic": 1})
+        sol = solution(hp=range(240, 256, 4), nature="Careful")
+        row = {"format": "gen8ou", "gen": 8, "members": [shown], "solution": {family("Melmetal"): sol},
+               "paste": "solver paste", "library_matches": 0}
+        block = P.apply({"rows": [row]}, self.teams)["rows"][0]["paste"].split("\n\n")[-1]
+        self.assertIn("EVs: 252 HP / 4 Atk / 252 SpD", block)
+        self.assertIn("// spread: library guess, n=10 of 15 library team(s) with its 4 most-used moves (it showed 5)", block)
+        self.assertIn("252 HP: library guess, n=10", block)
+        self.assertIn("Careful nature: library guess, n=10", block)
+        self.assertNotIn("typical", block)
+        self.assertNotIn("proven", block)
+        entries = P.index(self.teams, "gen8ou")[family("Melmetal")]
+        self.assertFalse(P.matching(member(), entries)[1])               # every move found: not a guess
+        self.assertEqual(P.choose(P.matching(shown, entries)[0], solution(hp=[128]), 8), [])
+        other = P.index(self.teams, "gen9ou")[family("Melmetal")]
+        self.assertEqual(sum(P.matching(shown, other)[0].values()), 20)  # each format only sees its own teams
 
     def test_one_exact_match_and_unsolved_rows_are_left_alone(self):
         row = {"format": "gen8ou", "gen": 8, "members": [], "paste": "kept", "library_matches": 1, "solution": {}}

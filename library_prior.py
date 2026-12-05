@@ -3,8 +3,10 @@
 Imported by scout-cli (--use-team-library) only, never by the bot. For each Pokemon of a solved team, the prior is the
 EV spreads and natures that library teams of the same format give a set compatible with what was revealed, counted
 once per distinct team. Spreads the EV solver rules out are dropped; the solver's ranges are never changed.
+A spread is shown only when MIN_TEAMS or more library teams have it, with that number (n=).
 Every EV / nature line says how it is known: proven (locked by evidence), constrained (inside the feasible range)
-or typical (library prior, not proven).
+or typical (library prior, not proven). When no library set holds every move the Pokemon showed, sets holding its
+most-used moves are tried instead, and everything taken from them is labelled library guess.
 """
 from __future__ import annotations
 
@@ -21,16 +23,18 @@ from team_reveals import family
 
 CLOSE = 0.6          # another spread this share as popular as the first is shown as an alternative
 SHOWN = 3
-HEADER = "// EVs / natures marked typical come from your library, not from the replays: not proven"
+MIN_TEAMS = 5        # a spread with fewer library teams behind it is not shown
+TOP_MOVES = 4
+HEADER = "// EVs / natures marked typical or library guess come from your library, not from the replays"
 
 Spread = Tuple[str, Tuple[int, ...]]        # (nature or "" for neutral, EVs in STATS order)
 
 
 def index(teams: List[team_library.Team], fmt: str) -> Dict[str, List[Tuple[int, Dict[str, Any]]]]:
-    """family -> [(team number, set)] for every library team of this format."""
+    """family -> [(team number, set)] for every library team of this format. More than six sets is a box, not a team."""
     out: Dict[str, List[Tuple[int, Dict[str, Any]]]] = collections.defaultdict(list)
     for number, team in enumerate(teams):
-        if team.format == fmt:
+        if team.format == fmt and len(team.sets) <= 6:
             for s in team.sets:
                 out[family(s["species"])].append((number, s))
     return out
@@ -61,6 +65,15 @@ def prior(member: Dict[str, Any], entries: List[Tuple[int, Dict[str, Any]]]) -> 
     return collections.Counter(spread for _, spread in seen)
 
 
+def matching(member: Dict[str, Any], entries: List[Tuple[int, Dict[str, Any]]]) -> Tuple[collections.Counter, bool]:
+    """(spread counts, is it a guess). A guess: no set holds every move shown, so only the most-used ones are asked."""
+    counts = prior(member, entries)
+    if counts or len(member["moves"]) <= TOP_MOVES:
+        return counts, False
+    top = collections.Counter(dict(member["moves"].most_common(TOP_MOVES)))
+    return prior(dict(member, moves=top), entries), True
+
+
 def _mult(nature: str, stat: str) -> float:
     return E.nature_mult(nature, stat) if nature else 1.0
 
@@ -84,8 +97,8 @@ def fits(spread: Spread, solution: Dict[str, Any], gen: int) -> bool:
 
 
 def choose(counts: collections.Counter, solution: Dict[str, Any], gen: int) -> List[Tuple[Spread, int]]:
-    """The most popular spreads that fit the evidence: the first, plus any close behind it."""
-    fitting = sorted(((n, spread) for spread, n in counts.items() if fits(spread, solution, gen)),
+    """The most popular spreads that fit the evidence and have MIN_TEAMS: the first, plus any close behind it."""
+    fitting = sorted(((n, spread) for spread, n in counts.items() if n >= MIN_TEAMS and fits(spread, solution, gen)),
                      key=lambda item: (-item[0], item[1]))
     if not fitting:
         return []
@@ -108,36 +121,41 @@ def _stat_label(stat: str, solution: Dict[str, Any]) -> str:
 
 
 def block(member: Dict[str, Any], solution: Optional[Dict[str, Any]], counts: collections.Counter, gen: int,
-          fmt: str, has_format: bool) -> str:
+          fmt: str, has_format: bool, guess: bool = False) -> str:
     if solution is None:
         return ev_solve.set_text(member, None, gen)
     chosen = choose(counts, solution, gen) if has_format else []
     lines = ev_solve.head_lines(member, gen)
     notes: List[str] = []
     total = sum(counts.values())
+    kind = "library guess" if guess else "typical (not proven)"
+    among = f" with its {TOP_MOVES} most-used moves (it showed {len(member['moves'])})" if guess else ""
     if chosen:
         (nature, evs), n = chosen[0]
         lines.append(f"EVs: {_evs_text(evs)}")
         if nature:
             lines.append(f"{nature} Nature")
-        notes.append(f"// spread: typical (library prior, not proven), {n} of {total} matching library team(s)")
+        what = "library guess" if guess else "typical (library prior, not proven)"
+        notes.append(f"// spread: {what}, n={n} of {total} library team(s){among or ' that match'}")
         for stat, ev in zip(ev_solve.STATS, evs):
-            proved = _stat_label(stat, solution)
-            if ev or proved:
-                how = proved or f"typical (not proven), {n} library team(s)"
-                notes.append(f"//   {ev} {ev_solve.LABEL[stat]}: {how}")
-        name = nature or "neutral"
-        how = "proven (the only nature the evidence allows)" if solution.get("nature") else \
-            f"typical (not proven), {n} library team(s)"
-        notes.append(f"//   {name} nature: {how}")
+            proved = "" if guess else _stat_label(stat, solution)      # a guess is never called proven
+            if ev or _stat_label(stat, solution):
+                notes.append(f"//   {ev} {ev_solve.LABEL[stat]}: {proved or f'{kind}, n={n}'}")
+        how = "proven (the only nature the evidence allows)" if solution.get("nature") and not guess \
+            else f"{kind}, n={n}"
+        notes.append(f"//   {nature or 'neutral'} nature: {how}")
         for (other_nature, other_evs), other_n in chosen[1:]:
-            notes.append(f"// alternative, typical (not proven): {_evs_text(other_evs)}, "
-                         f"{other_nature or 'neutral'} nature, {other_n} library team(s)")
+            notes.append(f"// alternative, {kind}: {_evs_text(other_evs)}, "
+                         f"{other_nature or 'neutral'} nature, n={other_n}")
     else:
+        fitting = [n for spread, n in counts.items() if has_format and fits(spread, solution, gen)]
         if not has_format:
             notes.append(f"// no library data for {fmt}")
+        elif fitting:
+            notes.append(f"// no library spread shown: under {MIN_TEAMS} teams for each one that fits "
+                         f"(best n={max(fitting)}{among})")
         elif total:
-            notes.append(f"// no library spread fits the evidence ({total} matching library team(s))")
+            notes.append(f"// no library spread fits the evidence ({total} matching library team(s){among})")
         else:
             notes.append("// no library set with these moves / item / ability for this Pokemon")
         if solution["evs"]:                      # the solver's own answer, never a template
@@ -158,8 +176,8 @@ def team_paste(row: Dict[str, Any], by_family: Dict[str, List[Tuple[int, Dict[st
     if not by_family:
         blocks.append(f"// no library data for {row['format']}")
     for m in row["members"]:
-        blocks.append(block(m, solution.get(m["family"]), prior(m, by_family.get(m["family"], [])), gen,
-                            row["format"], bool(by_family)))
+        counts, guess = matching(m, by_family.get(m["family"], []))
+        blocks.append(block(m, solution.get(m["family"]), counts, gen, row["format"], bool(by_family), guess))
     return "\n\n".join(blocks)
 
 
