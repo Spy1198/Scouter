@@ -43,7 +43,7 @@ from alt_verify import BOT_ALT_SEARCH_PAGES, bounded_replay_search
 from alt_aliases import forum_alias_ids
 from alt_ownership import ownership_for
 from alt_forum_evidence import forum_linked_support
-from pairing_first import PairingGate, load_aliases
+from pairing_first import PairingGate, load_aliases, paired_thread_ids
 from alt_hints import probable_alt_hints
 from discover_alts import discover_alts as discover_bot_alts, load_thread_titles, reevaluate_candidates
 
@@ -448,6 +448,12 @@ def run_pipeline(
             crawler.target_format = format_tier
         if thread_include:  # threads matching --thread-include are read deeper (DEEP_THREAD_PAGES, last pages first-class)
             crawler.deep_patterns = compile_patterns(thread_include)
+
+        # Threads whose host pairs the player are read to their last page, not just the first five.
+        crawler.player_ids = {cid for cid in discovered_alts if cid}
+        if bot_alts:
+            crawler.player_ids |= set(forum_alias_ids(db, player, crawler.player_ids))
+        crawler.paired_thread_ids = paired_thread_ids(db.get_all_posts(), crawler.player_ids)
 
         if pairing_first:
             # Needs the forum aliases (pairings use the forum name); without them crawl exactly as without the flag.

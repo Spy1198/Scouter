@@ -48,6 +48,25 @@ def pairing_names_target(text: str, ids: Set[str]) -> bool:
     return False
 
 
+def host_pairs_target(posts: Iterable[Dict[str, Any]], ids: Set[str]) -> bool:
+    """True if the thread's host (author of the first of these posts) has a pairing line naming one of `ids`.
+    Posts are one thread's, in thread order. Other members' "A vs B" lines (predictions, chat) do not count."""
+    posts = list(posts)
+    if not ids or not posts:
+        return False
+    host = _ident(posts[0].get("author"))
+    return any(pairing_names_target(str(p.get("text_raw") or p.get("content") or ""), ids)
+               for p in posts if _ident(p.get("author")) == host)
+
+
+def paired_thread_ids(posts: Iterable[Dict[str, Any]], ids: Set[str]) -> Set[str]:
+    """Ids of the threads whose host pairs one of `ids`; `posts` are stored posts ordered by date."""
+    by_thread: Dict[str, List[Dict[str, Any]]] = {}
+    for p in posts:
+        by_thread.setdefault(str(p.get("thread_id")), []).append(p)
+    return {tid for tid, tposts in by_thread.items() if host_pairs_target(tposts, ids)}
+
+
 def load_aliases(db: Any, player: str, known_ids: Iterable[str]) -> Tuple[Dict[str, str], bool]:
     """(alias map, available). Not available when the lookup fails or the DB has no cached thread page of the
     player's to read a user title from (a cold start): the alias set is then unknown, not empty."""

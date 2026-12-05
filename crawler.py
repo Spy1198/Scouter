@@ -13,6 +13,7 @@ Follows Crawler Approval rules:
 """
 
 from usage_threads import is_skipped_title
+from pairing_first import host_pairs_target
 import os
 import sys
 import time
@@ -457,6 +458,8 @@ def extract_thread_pagination(html: str, base_url: str = SMOGON_BASE_URL) -> lis
 
 DEEP_THREAD_PAGES = 15  # page cap for threads matching --thread-include (and for an explicit --max-thread-pages N: N)
 DEEP_TAIL_PAGES = 5     # of those, the last pages are always fetched when a thread is longer than the cap
+# page cap for a thread whose host pairs the scouted player: their games can be on any page (16 in a World Cup round)
+PAIRED_THREAD_PAGES = 30
 
 
 def thread_total_pages(html: str) -> int:
@@ -704,6 +707,8 @@ class SmogonCrawler:
         self._in_crawl = False
         self.deep_patterns: list = []  # --thread-include regexes: matching threads get the deep page cap
         self.deep_page_cap = DEEP_THREAD_PAGES
+        self.player_ids: set = set()         # ids of the scouted player; empty: no thread is read deeper for them
+        self.paired_thread_ids: set = set()  # threads whose stored posts already show the player paired
         self._last_thread_incomplete = False
         self._last_thread_truncated = False
         self._last_thread_truncated_info = None
@@ -889,11 +894,13 @@ class SmogonCrawler:
 
         return None, False
 
-    def _deep_cap(self, title: str | None, effective_cap: int) -> int | None:
-        """Page cap for a thread read in deep mode (explicit --max-thread-pages N: N; --thread-include match:
-        DEEP_THREAD_PAGES); None for an ordinary thread (default cap, first pages only)."""
+    def _deep_cap(self, title: str | None, effective_cap: int, thread_id: str = "") -> int | None:
+        """Page cap for a thread read in deep mode (explicit --max-thread-pages N: N; the player is paired there:
+        PAIRED_THREAD_PAGES; --thread-include match: DEEP_THREAD_PAGES); None for an ordinary thread."""
         if effective_cap != 5:
             return effective_cap
+        if thread_id and str(thread_id) in self.paired_thread_ids:
+            return PAIRED_THREAD_PAGES
         if title and any(p.search(title) for p in self.deep_patterns):
             return self.deep_page_cap
         return None
@@ -994,7 +1001,8 @@ class SmogonCrawler:
                 has_cached_pages = True
 
         force_p1 = (not has_cached_pages) if self.refresh_listings else False
-        deep_cap = self._deep_cap(thread_title, effective_max_pages)
+        default_cap = effective_max_pages == 5  # no explicit --max-thread-pages
+        deep_cap = self._deep_cap(thread_title, effective_max_pages, thread_id)
         deep_stale = bool(deep_cap) and self._is_stale(thread_id, last_post_date)
         if deep_cap:
             effective_max_pages = deep_cap
@@ -1014,6 +1022,13 @@ class SmogonCrawler:
             # Parse posts on page 1
             page1_posts = extract_posts_from_thread(content, thread_id, thread_title)
             all_posts.extend(page1_posts)
+
+            # A thread first seen now: page 1 shows whether the host pairs the player
+            if (deep_cap or 0) < PAIRED_THREAD_PAGES and default_cap and self.player_ids \
+                    and host_pairs_target(page1_posts, self.player_ids):
+                self.paired_thread_ids.add(str(thread_id))
+                deep_cap = effective_max_pages = PAIRED_THREAD_PAGES
+                deep_stale = self._is_stale(thread_id, last_post_date)
 
             # Pairing-first (opt-in): pages 2+ only for threads where the scouted player is paired or posted.
             gate = getattr(self, "thread_page_gate", None)
@@ -1293,7 +1308,7 @@ class SmogonCrawler:
 
                 # Check if thread needs recheck (a deep thread also when it is stale or has uncached planned pages)
                 needs_recheck = self.db.thread_needs_recheck(thread_id, last_post_date)
-                deep_cap = self._deep_cap(title, effective_thread_pages)
+                deep_cap = self._deep_cap(title, effective_thread_pages, thread_id)
                 if not needs_recheck and deep_cap and self._deep_gap(thread_id, url, last_post_date, deep_cap):
                     needs_recheck = True
                     stats["threads_deep_refetch"] = stats.get("threads_deep_refetch", 0) + 1
