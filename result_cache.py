@@ -11,6 +11,8 @@ import os
 import time
 from typing import Any, Callable, Dict, Optional
 
+from matcher import to_id
+
 logger = logging.getLogger("scout.cache")
 
 MAX_AGE = 24 * 3600     # seconds a finished report may be reused
@@ -28,7 +30,10 @@ class ResultCache:
         """None for requests that are never cached (a restricted subforum list or title filter)."""
         if request.tour is not None or request.format_filter:
             return None
-        return json.dumps([request.player.lower(), request.format.lower(), str(request.since)])
+        key = [request.player.lower(), request.format.lower(), str(request.since)]
+        if request.alts:    # a report made without these manual alts (or with others) is a different report
+            key.append(sorted({to_id(name) for name in request.alts}))
+        return json.dumps(key)
 
     def _read(self) -> Dict[str, Any]:
         try:

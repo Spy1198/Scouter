@@ -132,6 +132,16 @@ class Teams(unittest.IsolatedAsyncioTestCase):
         await self.ask()
         self.assertEqual(len(self.runs), 5)
 
+    async def test_manual_alts_are_passed_on_and_a_report_without_them_is_not_reused(self):
+        await self.ask(teams=False)
+        got = await self.ask(alts="you ember")
+        self.assertEqual(len(self.runs), 2)
+        self.assertEqual(self.runs[-1][0].alts, ("you ember",))
+        self.assertIn("manual alts: `you ember`", got.of("status")[-1])
+        self.assertIn("not re-run", (await self.ask(alts="You Ember")).of("status")[0])
+        self.assertIn("Invalid input: Alt", (await self.ask(alts="a;b")).of("reject")[0])
+        self.assertEqual(len(self.runs), 2)
+
     async def test_same_permissions_and_limits_as_scout(self):
         got = await self.ask(user=5)
         self.assertEqual((got.of("reject"), self.runs), ([NOT_AUTHORISED], []))
@@ -166,7 +176,7 @@ class Teams(unittest.IsolatedAsyncioTestCase):
         inside = os.path.join(self.tmp.name, "sub")
         os.makedirs(inside)
         shutil.copy(self.xlsx, os.path.join(inside, "private.xlsx"))
-        request = type("R", (), {"tour": None, "format_filter": False, "player": "a", "format": "b", "since": "c"})
+        request = type("R", (), {"tour": None, "format_filter": False, "player": "a", "format": "b", "since": "c", "alts": ()})
         cache.put(request, os.path.join(inside, "private.xlsx"), None)
         self.assertIsNone(cache.get(request))
         with open(cache.path, "w") as fh:
@@ -175,12 +185,12 @@ class Teams(unittest.IsolatedAsyncioTestCase):
 
 
 class Commands(unittest.TestCase):
-    def test_five_commands_and_teams_has_player_format_since(self):
+    def test_five_commands_and_teams_options(self):
         client = ScoutBot(CONFIG, [])
         import discord
         commands = {c.name: c for c in client.tree.get_commands(guild=discord.Object(id=CONFIG.guild_id))}
         self.assertEqual(sorted(commands), ["scout", "scout-alt-remove", "scout-status", "scout-stop", "teams"])
-        self.assertEqual([p.name for p in commands["teams"].parameters], ["player", "format", "since"])
+        self.assertEqual([p.name for p in commands["teams"].parameters], ["player", "format", "since", "alts"])
 
     def test_teams_reaches_no_library_module(self):
         code = ("import sys, bot, result_cache, sheet_menu, sheet_render, scout; "

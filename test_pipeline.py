@@ -1689,9 +1689,9 @@ class TestUserAssertedAlts(unittest.TestCase):
         self.assertEqual(len(confirmed), 1)
         self.assertEqual(confirmed[0]["replay_id"], "gen9ou-1")
         self.assertEqual(confirmed[0]["player"], "UserAlt1")
-        # Rule 2: alt_source="user" and why_it_counts mentions "user-asserted alt UserAlt1"
+        # Rule 2: alt_source="user" and why_it_counts mentions "manual alt UserAlt1"
         self.assertEqual(confirmed[0].get("alt_source"), "user")
-        self.assertIn("user-asserted alt UserAlt1", confirmed[0].get("why_it_counts", ""))
+        self.assertIn("manual alt UserAlt1", confirmed[0].get("why_it_counts", ""))
 
         # gen9ou-2 must NOT be confirmed
         unconfirmed = res["unconfirmed"]
@@ -1753,7 +1753,7 @@ class TestUserAssertedAlts(unittest.TestCase):
         confirmed = res["confirmed"]
         self.assertEqual(len(confirmed), 1)
         self.assertIsNone(confirmed[0].get("alt_source"))
-        self.assertNotIn("user-asserted alt", confirmed[0].get("why_it_counts", ""))
+        self.assertNotIn("manual alt", confirmed[0].get("why_it_counts", ""))
 
     def test_rule_4_scouted_alts_source_marked_user(self):
         """Rule 4: With --alt, scouted_alts JSON marks source as 'user'."""

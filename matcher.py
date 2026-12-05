@@ -566,7 +566,7 @@ class MatchClassifier:
                 ua_id = to_id(ua_clean)
                 if ua_id and ua_id not in self.exclude_ids and is_plausible_alt_name(ua_clean):
                     self.user_alts[ua_id] = ua_clean
-                    self.alt_origin.setdefault(ua_id, {"rule": "user (--alt)"})
+                    self.alt_origin.setdefault(ua_id, {"rule": "manual alt"})
                     self.target_ids.add(ua_id)
                     if ua_id not in self.scouted_alts:
                         self.scouted_alts[ua_id] = ua_clean
@@ -990,7 +990,7 @@ class MatchClassifier:
 
         if matched_user_alt:
             alt_source = "user"
-            why_it_counts = f"user-asserted alt {matched_user_alt}"
+            why_it_counts = f"manual alt {matched_user_alt}"
         elif player_id == self.target_id:
             why_it_counts = f"Player '{player_name}' matches target player '{self.target_player}'"
         else:

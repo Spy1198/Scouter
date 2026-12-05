@@ -277,6 +277,8 @@ def build_argv(
         argv.append("--pairing-first")
     if ignore_stored_alts:
         argv.append("--ignore-stored-alts")
+    for name in request.alts:
+        argv.append(f"--alt={name}")
     for name in exclude_alts or []:
         argv.append(f"--exclude-alt={name}")
     if include_usage_threads:

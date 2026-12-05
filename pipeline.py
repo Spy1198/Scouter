@@ -551,7 +551,7 @@ def run_pipeline(
             if row.get("source") != "pairing":
                 continue
             rid_ = row["alt_id"]
-            trusted_ids = [c for c in discovered_alts if c != rid_ and c not in bot_alt_ids]
+            trusted_ids = [c for c in discovered_alts if c != rid_ and c not in bot_alt_ids | user_alt_ids]
             ok_, ev_ = forum_linked_support(
                 row["alt_name"], player, [c for c in discovered_alts if c != rid_], all_pairing_posts, db,
                 removed_now, trusted_ids=trusted_ids, thread_titles=titles_by_thread or None,
@@ -593,7 +593,7 @@ def run_pipeline(
         if not dry_run:
             # Only the real discoverer takes the extra arguments; injected test doubles are called as before.
             extra_discover = ({"stats": alt_stats, "forum_alias_ids": list(forum_alias_map),
-                               "untrusted_ids": sorted(bot_alt_ids)}
+                               "untrusted_ids": sorted(bot_alt_ids | user_alt_ids)}
                               if alt_discoverer is None else {})
             decisions = (alt_discoverer or discover_bot_alts)(
                 target=player,

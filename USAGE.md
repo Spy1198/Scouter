@@ -88,11 +88,13 @@ Commands (all answer privately to the person who used them, except the report it
 
 | command | who | what |
 |---|---|---|
-| `/scout player [format] [tour] [since] [format_filter] [time_limit]` | owners and the scout role | scouts a player and posts a summary, an Excel link and a sheet picker (including Team Finder) |
-| `/teams player [format] [since]` | owners and the scout role | the player's distinct teams (Team Finder) as images plus the Excel link; reuses a clean result for the same player, format and date from the last 24 h |
+| `/scout player [format] [tour] [since] [format_filter] [time_limit] [alts]` | owners and the scout role | scouts a player and posts a summary, an Excel link and a sheet picker (including Team Finder) |
+| `/teams player [format] [since] [alts]` | owners and the scout role | the player's distinct teams (Team Finder) as images plus the Excel link; reuses a clean result for the same player, format and date from the last 24 h |
 | `/scout-status` | owners and the scout role | shows the running job's progress |
 | `/scout-stop` | owners: any job. Role members: **their own job only** | stops after the current run and posts what is cached |
 | `/scout-alt-remove player alt` | **owners only** | removes a wrongly auto-found alt |
+
+**Manual alts:** `alts` takes comma-separated Showdown names you know are the player's (scout-cli: `--alt NAME`, repeatable). Their games count as confirmed, labelled `manual alt` in "Why it counts". This also works for a name the scouter otherwise refuses to merge because it was scouted as its own player. It applies to that run only (nothing is stored), and a report made without the same alts is not reused.
 
 **Who is an owner:** the Discord user IDs in `SCOUT_ALLOWED_USER_IDS` in `bot.env`. **Who is a role member:** anyone with the role whose ID is in `SCOUT_ROLE_ID` (the Scouter role) **(branch bot-roles)**.
 

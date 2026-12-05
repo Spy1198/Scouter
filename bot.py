@@ -60,6 +60,7 @@ def handle_scout_request(
     today: Optional[date] = None,
     time_limit: Optional[str] = None,
     role_ids: Sequence[int] = (),
+    alts: Optional[str] = None,
 ) -> Tuple[bool, str, Optional[ScoutRequest]]:
     """Allow-list (or the scout role) first, then validation. Returns (ok, ephemeral message, request or None)."""
     if not is_authorised(user_id, config, role_ids):
@@ -67,7 +68,7 @@ def handle_scout_request(
     try:
         request = validate_request(
             player, format=format, since=since, tour=tour,
-            format_filter=format_filter, entries=entries, today=today, time_limit=time_limit,
+            format_filter=format_filter, entries=entries, today=today, time_limit=time_limit, alts=alts,
         )
     except ValidationError as e:
         return False, f"Invalid input: {e}", None
@@ -436,11 +437,12 @@ class ScoutService:
         time_limit: Optional[str] = None,
         role_ids: Sequence[int] = (),
         teams_only: bool = False,
+        alts: Optional[str] = None,
     ) -> None:
         # 1. allow-list or role, then validation (both answered ephemerally, before any defer)
         ok, message, request = handle_scout_request(
             user_id, self.config, player=player, format=format, tour=tour, since=since,
-            format_filter=format_filter, entries=self.entries, time_limit=time_limit, role_ids=role_ids,
+            format_filter=format_filter, entries=self.entries, time_limit=time_limit, role_ids=role_ids, alts=alts,
         )
         logger.info("scout request user_id=%s accepted=%s", user_id, ok)
         if not ok:
@@ -476,7 +478,8 @@ class ScoutService:
 
     @staticmethod
     def _teams_heading(request: ScoutRequest) -> str:
-        return f"Teams of `{request.player}` [{request.format}] since {request.since}"
+        alts = f", manual alts: {', '.join(f'`{a}`' for a in request.alts)}" if request.alts else ""
+        return f"Teams of `{request.player}` [{request.format}] since {request.since}{alts}"
 
     async def _handle_accepted(self, user_id: int, owner: bool, request: ScoutRequest, responder: Any,
                                teams_only: bool = False) -> None:
@@ -700,6 +703,7 @@ class ScoutBot(discord.Client):
             since="Start date YYYY-MM-DD (default: last 12 months)",
             format_filter="Only threads whose title matches the format (default: off)",
             time_limit="How long the scout may keep going on its own (default 15 min)",
+            alts="Showdown names you know are this player's, comma-separated",
         )
         @app_commands.choices(time_limit=[app_commands.Choice(name=label, value=label) for label in TIME_LIMITS])
         async def scout_command(
@@ -710,11 +714,12 @@ class ScoutBot(discord.Client):
             since: Optional[str] = None,
             format_filter: bool = False,
             time_limit: str = DEFAULT_TIME_LIMIT,
+            alts: Optional[str] = None,
         ):
             await self.service.handle(
                 interaction.user.id, InteractionResponder(interaction),
                 player=player, format=format, tour=tour, since=since, format_filter=format_filter,
-                time_limit=time_limit, role_ids=member_role_ids(interaction),
+                time_limit=time_limit, role_ids=member_role_ids(interaction), alts=alts,
             )
 
         @self.tree.command(name="teams", description="A player's distinct teams (Team Finder) as images", guild=guild)
@@ -722,15 +727,18 @@ class ScoutBot(discord.Client):
             player="Showdown or Smogon username",
             format=f"Format tier (default {DEFAULT_FORMAT})",
             since="Start date YYYY-MM-DD (default: last 12 months)",
+            alts="Showdown names you know are this player's, comma-separated",
         )
         async def teams_command(
             interaction: discord.Interaction,
             player: str,
             format: str = DEFAULT_FORMAT,
             since: Optional[str] = None,
+            alts: Optional[str] = None,
         ):
             await self.service.handle(
                 interaction.user.id, InteractionResponder(interaction), player=player, format=format, since=since,
+                alts=alts,
                 time_limit=DEFAULT_TIME_LIMIT, role_ids=member_role_ids(interaction), teams_only=True,
             )
 

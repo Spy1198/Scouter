@@ -6,11 +6,14 @@ Every function raises ValidationError with a message that is safe to show to the
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from matcher import is_plausible_alt_name, to_id
 
 DEFAULT_FORMAT = "gen9ou"
 MAX_PLAYER_LEN = 30
 MAX_TOUR_TERMS = 60
+MAX_ALTS = 10
 
 # /scout time_limit: fixed choices (label -> seconds; None means "until done", bounded by the safety ceiling).
 DEFAULT_TIME_LIMIT = "15 min (default)"
@@ -42,6 +45,7 @@ class ScoutRequest:
     tour: Optional[List[str]]  # subforum IDs, or None meaning "all"
     format_filter: bool
     time_limit: str = DEFAULT_TIME_LIMIT  # one of TIME_LIMITS (canonical label)
+    alts: Tuple[str, ...] = ()  # manual alts: Showdown names the user says are this player's, for this run only
 
 
 def validate_player(raw: Optional[str]) -> str:
@@ -58,6 +62,27 @@ def validate_player(raw: Optional[str]) -> str:
             "Player name may only contain letters, digits, spaces, '.', '_' and '-'."
         )
     return player
+
+
+def validate_alts(raw: Optional[str], player: str = "") -> Tuple[str, ...]:
+    """Comma-separated Showdown names. Duplicates and the player's own name are dropped."""
+    seen = {to_id(player)}
+    out: List[str] = []
+    for part in (raw or "").split(","):
+        if not part.strip():
+            continue
+        try:
+            name = validate_player(part)
+        except ValidationError as e:
+            raise ValidationError(f"Alt: {e}")
+        if not is_plausible_alt_name(name):
+            raise ValidationError(f"Alt is not a usable Showdown name: {name}")
+        if to_id(name) not in seen:
+            seen.add(to_id(name))
+            out.append(name)
+    if len(out) > MAX_ALTS:
+        raise ValidationError(f"Too many alts (max {MAX_ALTS}).")
+    return tuple(out)
 
 
 def validate_format(raw: Optional[str]) -> str:
@@ -171,9 +196,12 @@ def validate_request(
     entries: Sequence[Dict[str, Any]] = (),
     today: Optional[date] = None,
     time_limit: Optional[str] = None,
+    alts: Optional[str] = None,
 ) -> ScoutRequest:
+    name = validate_player(player)
     return ScoutRequest(
-        player=validate_player(player),
+        player=name,
+        alts=validate_alts(alts, name),
         format=validate_format(format),
         since=validate_since(since, today),
         tour=validate_tour(tour, entries),
