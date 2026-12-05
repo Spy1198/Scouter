@@ -999,6 +999,8 @@ def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, m
     common: List[int] = []
     if snap["tailwind"].get(side):
         common.append(_frac(2))
+    if view.get("paradox_spe"):             # Protosynthesis / Quark Drive on Speed, from sun, terrain or Booster Energy
+        common.append(_frac(1.5))
     ab_opts: List[List[int]] = []
     for ab in sorted(set(abilities)):
         par_mod = [_frac(0.25 if gen == 6 else 0.5)] if status == "par" else []

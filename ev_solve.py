@@ -29,7 +29,7 @@ import ev_infer as E
 import ev_log
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 1
+VERSION = 2
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -570,15 +570,6 @@ def _augment(view: dict, known: Optional[dict]) -> dict:
     return view
 
 
-def _hidden_boost(gen: int, view: dict) -> bool:
-    """Protosynthesis / Quark Drive can raise Speed by 1.5x without the turn snapshot saying so."""
-    try:
-        abilities = [view["ability"]] if view.get("ability") else E.species_abilities(gen, view["species"])
-    except E.Unsupported:
-        return False
-    return any(a in ("Protosynthesis", "Quark Drive") for a in abilities)
-
-
 def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Callable[[str], Optional[str]],
                deadline: Optional[float] = None) -> Dict[str, Any]:
     """{family: {"species", "ranges", "nature", "evs", "counts"}} from every game of one team."""
@@ -625,7 +616,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
             other = "p2" if side == "p1" else "p1"
             snap[side] = _augment(snap[side], team.get(fam))
             snap[other] = _augment(snap[other], opponents.get((rid, family(snap[other]["species"]))))
-            if fam in team and not any(_hidden_boost(gen, snap[s]) for s in (side, other)):
+            if fam in team:
                 speed[fam].append((dict(event, snap=snap), side))
 
     out = {}

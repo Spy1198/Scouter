@@ -77,6 +77,7 @@ class _Mon:
         self.glaive = False              # used Glaive Rush: takes double damage until it moves again
         self.forced_grounded = False     # Ingrain / Smack Down
         self.lifted = False              # Magnet Rise / Telekinesis
+        self.paradox_spe = False         # Protosynthesis / Quark Drive is raising Speed (the log names the stat)
         self.last_move: Optional[str] = None
         self.repeat = 0                            # consecutive uses of last_move
 
@@ -138,7 +139,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         return {"species": m.species, "level": m.level, "item": m.item, "item_gone": m.item_gone,
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
                 "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
-                "forced_grounded": m.forced_grounded, "lifted": m.lifted,
+                "forced_grounded": m.forced_grounded, "lifted": m.lifted, "paradox_spe": m.paradox_spe,
                 "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}
 
     def close_ctx():
@@ -385,6 +386,11 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 ctx["sticky"] = True
         elif cmd == "-end" and ctx is not None and len(parts) > 3 and "Substitute" in parts[3]:
             ctx["substitute"] = True
+        elif cmd == "-end" and len(parts) > 3 and parts[3] in ("Protosynthesis", "Quark Drive"):
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.paradox_spe = False
         elif cmd == "-end" and len(parts) > 3 and ("Magnet Rise" in parts[3] or "Telekinesis" in parts[3]):
             s_ = _slot(parts[2])
             m_ = get_mon(*s_) if s_ else None
@@ -513,6 +519,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if what.lower() in ("dynamax",):
                     m.dynamaxed = True
                     turn_dirty = True
+                elif what in ("protosynthesisspe", "quarkdrivespe"):
+                    m.paradox_spe = True
                 elif what == "typechange" and len(parts) > 4:
                     m.types = [t.strip() for t in parts[4].split("/")]
                     if ctx is not None and ctx["att"] is m:      # Protean / Libero: the new type counts for this very hit

@@ -90,6 +90,25 @@ class TestOrderBounds(unittest.TestCase):
         rain = self.bounds(event("p2", view("Garchomp", **LEFT), opp, weather="rain"))[1]
         self.assertGreater(rain, dry)
 
+    def test_a_paradox_speed_boost_in_the_log_is_counted(self):
+        lead = ["|gen|9", "|player|p1|A|1", "|player|p2|B|2",
+                "|switch|p1a: Zamazenta|Zamazenta|100/100", "|switch|p2a: Great Tusk|Great Tusk|100/100",
+                "|-enditem|p2a: Great Tusk|Booster Energy", "|-heal|p1a: Zamazenta|100/100|[from] item: Leftovers"]
+        turn = ["|turn|1", "|move|p2a: Great Tusk|Earthquake|p1a: Zamazenta", "|move|p1a: Zamazenta|Crunch|p2a: Great Tusk",
+                "|turn|2"]
+        boost = ["|-activate|p2a: Great Tusk|ability: Protosynthesis|[fromitem]", "|-start|p2a: Great Tusk|protosynthesisspe"]
+        fast = raw("Zamazenta", 252, 1.1, gen=9)                     # outspeeds any unboosted Great Tusk
+        bounds = {}
+        for name, extra in (("plain", []), ("boosted", boost),
+                            ("ended", boost + ["|-end|p2a: Great Tusk|Protosynthesis|[silent]"]),
+                            ("other stat", ["|-start|p2a: Great Tusk|protosynthesisatk"])):
+            (ev,) = ev_log.parse_game("\n".join(lead + extra + turn)).speed_events
+            bounds[name] = E.analyse_order(ev, "p1")[0]
+        self.assertNotIn(fast, bounds["plain"])
+        self.assertIn(fast, bounds["boosted"])
+        self.assertEqual(bounds["ended"], bounds["plain"])
+        self.assertEqual(bounds["other stat"], bounds["plain"])
+
     def test_priority_decides_so_there_is_no_speed_information(self):
         ev = event("p1", view("Garchomp"), view("Shuckle", **LEFT), m1="Aqua Jet", m2="Earthquake")
         self.assertIsNone(E.analyse_order(ev, "p1"))
