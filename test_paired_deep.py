@@ -1,6 +1,8 @@
 """A thread whose host pairs the scouted player is read to its last page; other threads keep the 5-page cap."""
 import test_support  # noqa: F401  (stdin guard)
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -66,6 +68,17 @@ class PairedThreads(unittest.TestCase):
             self.assertTrue(crawler._deep_gap("42", BASE, 10, cap))
         self.assertIsNone(crawler._deep_cap("Cup - Round One", 5, "43"))
         self.assertEqual(crawler._deep_cap("Cup - Round One", 3, "42"), 3)  # explicit --max-thread-pages wins
+
+
+class NoImportCycle(unittest.TestCase):
+    def test_matcher_keeps_the_real_round_labels_whatever_is_imported_first(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        for first in ("matcher", "crawler", "pipeline", "pairing_first", "db"):
+            code = (f"import {first}, matcher, crawler; "
+                    "assert matcher.extract_round_label is crawler.extract_round_label")
+            done = subprocess.run([sys.executable, "-c", code], cwd=here, capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(done.returncode, 0, f"{first}: {done.stderr[-400:]}")
 
 
 if __name__ == "__main__":

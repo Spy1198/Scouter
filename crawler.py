@@ -13,7 +13,6 @@ Follows Crawler Approval rules:
 """
 
 from usage_threads import is_skipped_title
-from pairing_first import host_pairs_target
 import os
 import sys
 import time
@@ -1024,6 +1023,8 @@ class SmogonCrawler:
             all_posts.extend(page1_posts)
 
             # A thread first seen now: page 1 shows whether the host pairs the player
+            from pairing_first import host_pairs_target  # here: pairing_first imports matcher, which imports this module
+
             if (deep_cap or 0) < PAIRED_THREAD_PAGES and default_cap and self.player_ids \
                     and host_pairs_target(page1_posts, self.player_ids):
                 self.paired_thread_ids.add(str(thread_id))
