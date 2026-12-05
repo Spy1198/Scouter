@@ -9,30 +9,17 @@ from typing import Callable, List, Optional, Tuple
 
 import team_library
 
-MAX_SCAN_BYTES = 8 * 1024 * 1024
-
-
 def find_pastes(folder: str, library_dir: str) -> List[Tuple[str, int]]:
-    """[(path, teams found)] for .txt/.md/.json files under `folder` that hold Showdown sets. Reads only."""
-    library = os.path.realpath(library_dir)
+    """[(path, teams found)] for every text file under `folder` that holds Showdown sets. Reads only."""
     found = []
-    for root, dirs, files in os.walk(folder, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if os.path.realpath(os.path.join(root, d)) != library)
-        for name in sorted(files):
-            path = os.path.join(root, name)
-            if (not name.lower().endswith((".txt", ".md", ".json")) or os.path.islink(path)
-                    or os.path.realpath(root) == library):
-                continue
-            try:
-                if os.path.getsize(path) > MAX_SCAN_BYTES:
-                    continue
-                text = team_library.file_text(path)
-            except OSError:
-                continue
-            teams = team_library.parse_team_text(text)
-            # a Showdown paste: at least one set with moves and an ability / EVs, or a packed backup line
-            if any(s["moves"] and (s["ability"] or s["evs"]) for t in teams for s in t.sets):
-                found.append((path, len(teams)))
+    for path in team_library.external_files(folder, library_dir)[0]:
+        try:
+            teams = team_library.parse_team_text(team_library.file_text(path))
+        except OSError:
+            continue
+        # a Showdown paste: at least one set with moves and an ability / EVs, or a packed backup line
+        if any(s["moves"] and (s["ability"] or s["evs"]) for t in teams for s in t.sets):
+            found.append((path, len(teams)))
     return found
 
 
@@ -66,6 +53,8 @@ def main(argv: List[str], *, library_dir: str = team_library.LIBRARY_DIR, ask: O
     sub.add_parser("library-stats", help="teams in the private library, per format and per source")
     scan = sub.add_parser("library-scan", help="find Showdown pastes in a folder; copies only after you say yes")
     scan.add_argument("folder")
+    scan.add_argument("--in-place", action="store_true",
+                      help="copy nothing: remember the folder, and library-import reads it where it is")
     args = parser.parse_args(argv)
 
     if args.command == "library-import":
@@ -89,6 +78,10 @@ def main(argv: List[str], *, library_dir: str = team_library.LIBRARY_DIR, ask: O
         return 0
     for path, teams in found:
         say(f"  {os.path.relpath(path, folder)}  ({teams} team(s))")
+    if args.in_place:
+        added = team_library.add_folder(folder, library_dir)
+        say(("remembered" if added else "already listed") + " (nothing copied or changed). Run: ./scout-cli library-import")
+        return 0
     try:
         answer = (ask or input)(f"Copy these {len(found)} file(s) into {library_dir}? [y/N]: ")
     except (EOFError, KeyboardInterrupt, OSError):

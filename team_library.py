@@ -22,6 +22,8 @@ LIBRARY_DIR = os.path.join(BASE_DIR, "teams_library")
 DB_NAME = "library.db"
 CACHE_NAME = "cache"
 LINKS_NAME = "links.txt"
+FOLDERS_NAME = "folders.txt"              # folders elsewhere that library-import reads where they are
+MAX_FILE_BYTES = 50 * 1024 * 1024
 FETCH_PAUSE = 2.0
 USER_AGENT = "team-importer/1.0"   # deliberately anonymous: nothing about the user goes to pokepast.es
 UNKNOWN = "unknown"
@@ -365,13 +367,60 @@ def format_from_filename(name: str) -> str:
 
 
 def library_files(folder: str) -> List[str]:
-    out = []
-    for root, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d != CACHE_NAME)
+    """The files in teams_library/ itself: every text file but the two lists and the cache of fetched links."""
+    cache = os.path.join(folder, CACHE_NAME)
+    return [p for p in external_files(folder, cache)[0]
+            if not (os.path.dirname(p) == folder and os.path.basename(p) in (LINKS_NAME, FOLDERS_NAME))]
+
+
+# ---------------------------------------------------------------------------- folders read in place
+
+def external_files(folder: str, skip_dir: str = "") -> Tuple[List[str], List[Tuple[str, str]]]:
+    """Every readable text file under `folder`, whatever its extension, and [(path, why)] for what is left out
+    (hidden files and folders are not listed at all; links are not followed). Reads only."""
+    skip = os.path.realpath(skip_dir) if skip_dir else None
+    files_out: List[str] = []
+    skipped: List[Tuple[str, str]] = []
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and os.path.realpath(os.path.join(root, d)) != skip)
+        if os.path.realpath(root) == skip:
+            continue
         for name in sorted(files):
-            if name.lower().endswith((".txt", ".md", ".json")) and not (root == folder and name == LINKS_NAME):
-                out.append(os.path.join(root, name))
-    return out
+            path = os.path.join(root, name)
+            if name.startswith(".") or os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                if os.path.getsize(path) > MAX_FILE_BYTES:
+                    skipped.append((path, "over 50 MB"))
+                    continue
+                with open(path, "rb") as fh:
+                    if b"\0" in fh.read(65536):
+                        skipped.append((path, "binary"))
+                        continue
+            except OSError:
+                skipped.append((path, "unreadable"))
+                continue
+            files_out.append(path)
+    return files_out, skipped
+
+
+def read_folders(library_dir: str) -> List[str]:
+    path = os.path.join(library_dir, FOLDERS_NAME)
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+
+
+def add_folder(folder: str, library_dir: str) -> bool:
+    """Remembers a folder for library-import. Nothing in it is copied or changed. False: already listed."""
+    folder = os.path.abspath(folder)
+    if folder in read_folders(library_dir):
+        return False
+    os.makedirs(library_dir, exist_ok=True)
+    with open(os.path.join(library_dir, FOLDERS_NAME), "a", encoding="utf-8") as fh:
+        fh.write(folder + "\n")
+    return True
 
 
 # ---------------------------------------------------------------------------- database
@@ -427,6 +476,20 @@ def run_import(folder: str = LIBRARY_DIR, say: Callable[[str], Any] = print, *, 
         say(f"{url}: {'fetched' if fetched else 'cached'}")
         sources.append((url, fmt, text, True))
 
+    sizes: Dict[str, int] = {}
+    for outside in read_folders(folder):              # after the library's own sources, so "duplicate" means stored
+        if not os.path.isdir(outside):
+            say(f"{outside}: FOLDER MISSING, its teams are not in the library")
+            continue
+        found, skipped = external_files(outside, folder)
+        for path, why in skipped:
+            say(f"{os.path.relpath(path, outside)}: skipped ({why})")
+        for path in found:
+            relative = os.path.relpath(path, outside)
+            label = os.path.join(os.path.basename(outside), relative)
+            sizes[label] = os.path.getsize(path)
+            sources.append((label, format_from_filename(relative), file_text(path), False))
+
     readable = [t for _, fmt, text, _ in sources for t in parse_team_text(text, fmt) if t.rule != "packed backup lines"]
     names = build_names(readable)
     unique: Dict[Tuple, Team] = {}
@@ -442,11 +505,12 @@ def run_import(folder: str = LIBRARY_DIR, say: Callable[[str], Any] = print, *, 
                 kept.also_in.append(f"{label} #{position} of {len(teams)}")
         headers = collections.Counter(t.header_format for t in teams if t.header_format)
         report.append({
+            "size": sizes.get(label),
             "source": label, "link": is_link, "default": default, "teams": len(teams), "duplicates": duplicates,
             "rules": dict(collections.Counter(t.rule for t in teams)), "headers": dict(headers),
             "formats": dict(collections.Counter(t.format for t in teams)),
             "disagree": {k: v for k, v in headers.items() if default != UNKNOWN and k != default},
-            "flagged": [(t.position, t.name, t.flags()) for t in teams if t.flags()],
+            "flagged": [(t.position, t.flags()) for t in teams if t.flags()],
         })
     kept_teams = list(unique.values())
     path = save(kept_teams, folder)
@@ -458,13 +522,18 @@ def report_lines(result: Dict[str, Any], flags_shown: int = 4) -> List[str]:
     out = []
     for r in result["report"]:
         rules = ", ".join(f"{k} ({v})" for k, v in r["rules"].items()) or "no teams found"
-        out.append(f"{r['source']} [{r['default']}]: {r['teams']} teams, split by {rules}; "
-                   f"{r['duplicates']} duplicate(s); {len(r['flagged'])} unsure")
+        size = "" if r.get("size") is None else f" ({r['size']:,} bytes)"
+        formats = ", ".join(f"{k} {v}" for k, v in sorted(r["formats"].items(), key=lambda kv: (-kv[1], kv[0])))
+        out.append(f"{r['source']}{size} [{r['default']}]: {r['teams']} teams, split by {rules}; "
+                   f"{r['teams'] - r['duplicates']} new, {r['duplicates']} duplicate(s); {len(r['flagged'])} unsure")
+        if formats:
+            out.append(f"   formats: {formats}")
         if r["disagree"]:
             out.append("   header disagrees with '| format': "
                        + ", ".join(f"{k} x{v}" for k, v in sorted(r["disagree"].items())))
-        for position, name, flags in r["flagged"][:flags_shown]:
-            out.append(f"   unsure: team #{position} of {r['teams']} {name!r}: {'; '.join(flags)}")
+        for position, flags in r["flagged"][:flags_shown]:          # never team names: this goes to the terminal
+            why = "; ".join("a repeated species" if f.startswith("repeated species") else f for f in flags)
+            out.append(f"   unsure: team #{position} of {r['teams']}: {why}")
         if len(r["flagged"]) > flags_shown:
             out.append(f"   ... and {len(r['flagged']) - flags_shown} more unsure")
     out.append(f"{result['teams']} distinct teams stored in {result['db']}")

@@ -150,12 +150,50 @@ class NewFormats(unittest.TestCase):
             self.assertIn("  https://pokepast.es/aaa1 [| gen8ou]: gen8ou 2", out)
 
 
+class FoldersInPlace(unittest.TestCase):
+    """Files with no extension, packed backups included, read where they are."""
+
+    def test_extensionless_packed_files_are_found_imported_and_left_alone(self):
+        packed = "gen8ou]Secret Name|" + "]".join(
+            f"{s}||leftovers|pressure|protect,toxic|Calm|252,,4,,252,|||||" for s in SIX)
+        box = "gen8ou-box]Box|" + "]".join(f"{s}||leftovers|pressure|protect|||||||" for s in SIX + ["Slowbro"])
+        with tempfile.TemporaryDirectory() as tmp:
+            library, outside = os.path.join(tmp, "lib"), os.path.join(tmp, "Teams")
+            os.makedirs(os.path.join(outside, "sub"))
+            os.makedirs(library)
+            files = {"SS": f"{packed}\n{packed}\n{box}\n", "sub/export": team(), ".hidden": packed, "junk": "\0\1"}
+            for name, text in files.items():
+                with open(os.path.join(outside, name), "w") as fh:
+                    fh.write(text)
+            said = []
+            self.assertEqual(library_cli.main(["library-scan", outside, "--in-place"], library_dir=library,
+                                              say=said.append, ask=lambda q: self.fail("must not ask")), 0)
+            self.assertIn("  SS  (3 team(s))", said)
+            self.assertIn("  sub/export  (1 team(s))", said)
+            self.assertEqual(sorted(os.listdir(library)), ["folders.txt"])       # nothing copied
+            result = L.run_import(library, said.append)
+            report = {r["source"]: r for r in result["report"]}
+            self.assertEqual(sorted(report), ["Teams/SS", "Teams/sub/export"])
+            self.assertEqual((report["Teams/SS"]["teams"], report["Teams/SS"]["duplicates"]), (3, 1))
+            self.assertEqual(report["Teams/sub/export"]["formats"], {"unknown": 1})      # no clue: not guessed
+            self.assertEqual(result["formats"], {"gen8ou": 2, "unknown": 1})
+            self.assertTrue(any("junk: skipped (binary)" in line for line in said))
+            self.assertNotIn("Secret Name", "\n".join(said + L.report_lines(result)))
+            for name, text in files.items():
+                with open(os.path.join(outside, name)) as fh:
+                    self.assertEqual(fh.read(), text)
+
+    def test_a_box_never_counts_as_a_matching_team(self):
+        box = L.Team([{"species": s, "moves": []} for s in SIX + ["Slowbro"]], "gen8ou")
+        self.assertEqual(library_match.find({"format": "gen8ou", "members": [member(SIX[0])]}, [box]), [])
+
+
 class Scanning(unittest.TestCase):
     def test_lists_then_copies_only_after_yes_and_never_touches_originals(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, library = os.path.join(tmp, "downloads"), os.path.join(tmp, "lib")
             os.makedirs(os.path.join(source, "sub"))
-            for name, text in (("sub/teams.txt", team()), ("notes.txt", "- milk\n- eggs"), ("x.py", team())):
+            for name, text in (("sub/teams.txt", team()), ("notes.txt", "- milk\n- eggs"), ("picture.bin", "\0" + team())):
                 with open(os.path.join(source, name), "w") as fh:
                     fh.write(text)
             said = []

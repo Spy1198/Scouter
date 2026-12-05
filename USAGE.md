@@ -69,6 +69,7 @@ The library is your own teams, in `teams_library/` (never committed; the bot can
 - `./scout-cli library-stats`: distinct teams per format and per source file or link.
 - Adding a format (say gen8ou): add lines like `https://pokepast.es/<id> | gen8ou` to `teams_library/links.txt`, then run `library-import`. Only new links are fetched. `gen8ou`, `[Gen 8] OU` and `Gen8OU` mean the same.
 - `./scout-cli library-scan <folder>`: lists pastes found in a folder and copies them in only after you answer `y`. Originals are not changed.
+- `./scout-cli library-scan <folder> --in-place`: copies nothing. The folder is remembered in `teams_library/folders.txt`, and every `library-import` reads it where it is: any text file, with or without an extension (packed backups, pastes, exports), skipping hidden files, binaries and files over 50 MB.
 - `./scout-cli PLAYER FORMAT --use-team-library`: also writes a second report under `output/private_library/` with a "library match" column. One match fills the paste, marking what came from the library; several matches are listed and nothing is filled. Do not share that file.
 
 With `--use-team-library`, teams that do not match exactly one library team get typical spreads in that private report's "paste (inferred)" column: what library teams of the same format give a set that fits everything revealed, with spreads the replays rule out removed. Each EV / nature line says `proven`, `constrained` or `typical (not proven)` with the number of library teams behind it. No library teams for the format: `no library data for <format>`.

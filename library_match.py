@@ -72,7 +72,7 @@ def find(row: Dict[str, Any], teams: List[team_library.Team]) -> List[Any]:
         return []
     out = []
     for team in teams:
-        if team.format != row["format"]:
+        if team.format != row["format"] or len(team.sets) > 6:     # more than six is a box, not a team
             continue
         paired = pair_sets(members, team.sets)
         if paired is not None:
