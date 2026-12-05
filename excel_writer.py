@@ -374,9 +374,10 @@ def build_player_resume(ws, results: dict) -> None:
 
 
 def _candidate_blocks(ws, candidates, row: int) -> None:
-    """Below the resume row: names promoted or probable from pairing evidence and team overlap (alt_teammatch)."""
+    """Below the resume row: names promoted or left out by the forum pairing rule (alt_teammatch). Team overlap is
+    shown for information."""
     blocks = (
-        ("Promoted alts: inferred (pairing + team match)", [c for c in candidates if c.get("promoted")]),
+        ("Promoted alts: inferred (forum pairing)", [c for c in candidates if c.get("promoted")]),
         ("Probable alts (not counted)", [c for c in candidates if not c.get("promoted") and not c.get("counted")]),
         ("Probable alts counted on request: probable alt (unconfirmed)",
          [c for c in candidates if not c.get("promoted") and c.get("counted")]),

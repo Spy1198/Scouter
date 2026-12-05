@@ -1,9 +1,9 @@
-"""Second signal for alts: forum pairing evidence together with team overlap.
+"""Alts from forum match pairings.
 
-A candidate is a Showdown name that, in at least one thread, played the person the forum pairs with the target. It is
-PROMOTED when no thread contradicts that (alt_override.judge_thread), nobody else owns the name, and the teams it used
-in those pairing games match the target's confirmed teams: 4 of 6 species with at least 2 different teams of the
-target, or 5 of 6 with one. Everyone else is only listed as a probable alt.
+A candidate is a Showdown name that, in at least one thread, has a replay against X where that thread's pairing says
+"target vs X". It is PROMOTED unless the pairing data itself says otherwise: the name is paired as an entrant of its
+own in any thread, it plays the target, or another player already owns it (or the user excluded / removed it). Those
+names are only listed. Team overlap with the target's other games is reported for information and decides nothing.
 
 Cached data only, nothing is stored (checked again on every run), usage-stats and roundup threads are never read.
 """
@@ -18,9 +18,8 @@ from auto_alts import is_valid_alt_name
 from matcher import extract_pairings_from_text, normalize_format, strip_clan_tag, to_id
 from team_reveals import extract_reveals, family
 
-LABEL = "inferred (pairing + team match)"
+LABEL = "inferred (forum pairing)"
 PROBABLE_LABEL = "probable alt (unconfirmed)"
-NEED_FOUR, NEED_FIVE = 2, 1     # target teams that must share >= 4 species, or >= 5
 
 
 def _team(entries: Iterable[Any]) -> frozenset:
@@ -28,13 +27,9 @@ def _team(entries: Iterable[Any]) -> frozenset:
 
 
 def overlap(candidate_teams: Iterable[frozenset], target_teams: Iterable[frozenset]) -> Dict[str, int]:
-    """best: the most species any pair shares; teams4 / teams5: target teams sharing >= 4 / >= 5 with one of them."""
+    """For information only. best: the most species any pair shares; teams4: target teams sharing >= 4."""
     shared = [max((len(t & c) for c in candidate_teams), default=0) for t in set(target_teams) if t]
-    return {"best": max(shared, default=0), "teams4": sum(n >= 4 for n in shared), "teams5": sum(n >= 5 for n in shared)}
-
-
-def matches_enough(found: Dict[str, int]) -> bool:
-    return found["teams4"] >= NEED_FOUR or found["teams5"] >= NEED_FIVE
+    return {"best": max(shared, default=0), "teams4": sum(n >= 4 for n in shared)}
 
 
 def _log_teams(db: Any, rid: str, cid: str) -> Optional[frozenset]:
@@ -150,7 +145,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             never = "another player's alt"
         if not never and (versus_target or "plays against the target" in conflicts):
             never = "plays against the target"
-        why = never or (conflicts[0] if conflicts else "") or ("" if matches_enough(score) else "team overlap too low")
+        why = never or (conflicts[0] if conflicts else "")
         rows.append({"id": cid, "name": name, "games": len(games), "threads": threads,
                      "evidence": len(set(evidence)), "promoted": not why, "why": why, "never": bool(never), **score})
     return sorted(rows, key=lambda r: (not r["promoted"], -r["best"], -r["games"], r["name"].lower()))

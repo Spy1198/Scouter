@@ -1774,6 +1774,10 @@ class TestUserAssertedAlts(unittest.TestCase):
 
 class TestPipelineAutoAlts(unittest.TestCase):
     def setUp(self):
+        # These tests are about auto_alts alone: the forum pairing rule (test_alt_teammatch) would count the same name.
+        pairing_rule = patch("pipeline.find_candidates", return_value=[])
+        pairing_rule.start()
+        self.addCleanup(pairing_rule.stop)
         if os.path.exists(TEST_DB_PATH):
             os.remove(TEST_DB_PATH)
         self.db = ScoutingDB(TEST_DB_PATH)

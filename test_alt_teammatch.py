@@ -1,4 +1,4 @@
-"""Second alt signal: forum pairing evidence plus team overlap (alt_teammatch). Made-up players and teams."""
+"""Alts from forum match pairings (alt_teammatch). Made-up players and teams."""
 import test_support  # noqa: F401  (stdin guard)
 import os
 import tempfile
@@ -67,38 +67,40 @@ class Case(unittest.TestCase):
         wb = openpyxl.load_workbook(build_workbook(res, out_dir=self.tmp.name))
         return [str(c.value) for line in wb["Player Resume"].iter_rows() for c in line if c.value is not None]
 
-    def test_pairing_and_same_teams_promote_without_storing(self):
-        self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM[:5] + OTHER[:1])
-        self.replay("Spare Name", "Zed", OTHER)                  # its other games count too, once promoted
+    def test_one_replay_against_the_paired_opponent_promotes_without_storing(self):
+        self.thread("1", "Embery vs Bob", "Spare Name", "Bob", OTHER)    # a completely different team
+        self.replay("Spare Name", "Zed", OTHER)                          # its other games count too
         res = self.run_it()
         row = self.row(res)
-        self.assertEqual((row["promoted"], row["games"], row["threads"], row["best"], row["counted"]),
-                         (True, 2, 1, 5, "inferred (pairing + team match)"))
+        self.assertEqual((row["promoted"], row["games"], row["threads"], row["evidence"], row["best"], row["counted"]),
+                         (True, 2, 1, 1, 2, "inferred (forum pairing)"))
         why = [m["why_it_counts"] for m in res["confirmed"] if m["player"] == "Spare Name"]
         self.assertEqual(len(why), 2)
-        self.assertTrue(all(w.startswith("inferred (pairing + team match): ") for w in why))
+        self.assertTrue(all(w.startswith("inferred (forum pairing): ") for w in why))
         self.assertNotIn("Spare Name", self.db.get_player_alts("Embery"))
         cells = self.sheet(res)
-        self.assertIn("Promoted alts: inferred (pairing + team match)", cells)
-        self.assertTrue(any("Spare Name [inferred (pairing + team match)]" in c for c in cells))
+        self.assertIn("Promoted alts: inferred (forum pairing)", cells)
+        self.assertIn("2/6", cells)                                      # overlap: information only
+        self.assertTrue(any("Spare Name [inferred (forum pairing)]" in c for c in cells))
         manual = self.run_it(user_alts=["Spare Name"])
         self.assertIsNone(self.row(manual))
         self.assertTrue(all(m["why_it_counts"].startswith("manual alt") for m in manual["confirmed"]
                             if m["player"] == "Spare Name"))
         self.assertNotIn("Spare Name", self.played(self.run_it(exclude_alts=["Spare Name"], include_probable=True)))
 
-    def test_two_target_teams_at_four_are_enough_one_is_not(self):
-        self.assertTrue(T.matches_enough(T.overlap([frozenset("abcdxy")], [frozenset("abcdef"), frozenset("abcdgh")])))
-        self.assertFalse(T.matches_enough(T.overlap([frozenset("abcdxy")], [frozenset("abcdef")] * 3)))
-        self.assertTrue(T.matches_enough(T.overlap([frozenset("abcdex")], [frozenset("abcdef")])))
-
-    def test_a_conflict_blocks_even_with_the_same_team(self):
+    def test_the_opponent_being_paired_elsewhere_is_no_conflict(self):
         self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
         self.thread("2", "Embery vs Carl\nDora vs Eve", "Spare Name", "Eve", TEAM)
-        res = self.run_it()
-        row = self.row(res)
-        self.assertEqual((row["promoted"], row["why"]), (False, "its opponent is paired only with other people"))
+        self.assertTrue(self.row(self.run_it())["promoted"])
+
+    def test_another_players_alt_is_never_counted(self):
+        self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
+        self.db.save_player_alt("Third", "Spare Name")
+        res = self.run_it(include_probable=True)
+        self.assertEqual((self.row(res)["promoted"], self.row(res)["never"], self.row(res)["counted"]), (False, True, ""))
+        self.assertIn("another player", self.row(res)["why"])
         self.assertNotIn("Spare Name", self.played(res))
+        self.assertIn("Probable alts (not counted)", self.sheet(res))
 
     def test_a_real_entrant_of_another_thread_is_not_promoted(self):
         self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
@@ -107,6 +109,11 @@ class Case(unittest.TestCase):
         res = self.run_it()
         self.assertEqual((self.row(res)["promoted"], self.row(res)["why"]), (False, "paired as its own entrant"))
         self.assertNotIn("Spare Name", self.played(res))
+        self.assertIn("Probable alts (not counted)", self.sheet(res))
+        asked = self.run_it(include_probable=True)
+        why = [m["why_it_counts"] for m in asked["confirmed"] if m["player"] == "Spare Name"]
+        self.assertTrue(why and why[0].startswith("probable alt (unconfirmed): "))
+        self.assertNotIn("Spare Name", self.db.get_player_alts("Embery"))
 
     def test_a_name_that_plays_the_target_is_never_counted(self):
         self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
@@ -114,18 +121,6 @@ class Case(unittest.TestCase):
         res = self.run_it(include_probable=True)
         self.assertEqual((self.row(res)["never"], self.row(res)["why"], self.row(res)["counted"]),
                          (True, "plays against the target", ""))
-
-    def test_low_overlap_is_listed_and_counted_only_on_request(self):
-        self.thread("1", "Embery vs Bob", "Spare Name", "Bob", OTHER)
-        res = self.run_it()
-        self.assertEqual((self.row(res)["promoted"], self.row(res)["why"], self.row(res)["best"]),
-                         (False, "team overlap too low", 2))
-        self.assertNotIn("Spare Name", self.played(res))
-        self.assertIn("Probable alts (not counted)", self.sheet(res))
-        asked = self.run_it(include_probable=True)
-        why = [m["why_it_counts"] for m in asked["confirmed"] if m["player"] == "Spare Name"]
-        self.assertTrue(why and why[0].startswith("probable alt (unconfirmed): "))
-        self.assertNotIn("Spare Name", self.db.get_player_alts("Embery"))
 
     def test_same_teams_without_pairing_evidence_are_not_a_candidate(self):
         self.thread("1", "Carl vs Bob", "Spare Name", "Bob", TEAM)

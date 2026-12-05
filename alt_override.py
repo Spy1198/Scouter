@@ -6,9 +6,9 @@ target's alt. All of these must hold:
 
 1. the other record is a bare self-row: no alts, no bot_alts rows, no forum alias, no forum posts under that name
    (nothing else is stored per player, so there is nothing else to check);
-2. in at least MIN_THREADS threads a replay linked there has the name against a player the thread pairs with the
-   target (or the target's forum alias), and no thread contradicts it: the name is never paired as an entrant itself,
-   never plays the target, and never plays someone the thread pairs only with other people;
+2. the forum pairing rule: in at least one thread a replay linked there has the name against a player the thread
+   pairs with the target (or the target's forum alias), the name is not paired as an entrant itself in any thread,
+   and it never plays the target;
 3. no other player already has the name as an alt.
 
 Nothing is stored: the evidence is checked again on every run. Usage-stats and roundup threads are never read. A
@@ -23,7 +23,7 @@ import usage_threads
 from alt_aliases import forum_alias_ids
 from matcher import extract_pairings_from_text, extract_replay_id, strip_clan_tag, to_id
 
-MIN_THREADS = 2
+MIN_THREADS = 1
 LABEL = "inferred (guard override)"
 GUARD_REASON = "another scouted player"      # the only protection this may override
 
@@ -103,8 +103,6 @@ def judge_thread(cid: str, target_ids: Set[str], games: List[Set[str]], pairings
             conflict = "plays against the target"
         elif any((a & target_ids and b & opponent) or (b & target_ids and a & opponent) for a, b in sides):
             supports += 1
-        elif any(a & opponent or b & opponent for a, b in sides):
-            conflict = conflict or "its opponent is paired only with other people"
     return supports, conflict
 
 

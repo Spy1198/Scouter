@@ -68,13 +68,14 @@ class Case(unittest.TestCase):
         self.db.upsert_bot_alt(ALT, "Old Forum Name", "oldforumname", "title", "candidate", {})
         self.blocked()
 
-    def test_one_thread_is_not_enough(self):
+    def test_one_thread_and_one_replay_are_enough(self):
         self.db.save_post(post_id="2a", thread_id="2", author="Host", date="2026-04-01", content="Dan vs Eve",
                           replay_links=[], round_label="Round 1", text_raw="Dan vs Eve")
-        self.blocked()
+        res = self.run_it()
+        self.assertEqual(res["guard_overrides"], [{"name": ALT, "threads": 1}])
 
-    def test_a_contradicting_thread_blocks(self):
-        self.thread("3", "OST Round 3", "Me Ember vs Dan\nEve vs Frank", ALT, "Eve")   # Eve was playing Frank
+    def test_playing_the_target_blocks(self):
+        self.thread("3", "OST Round 3", "Me Ember vs Dan", ALT, "Embery")
         self.blocked()
 
     def test_the_name_paired_as_its_own_entrant_blocks(self):
@@ -91,7 +92,8 @@ class Case(unittest.TestCase):
         self.blocked()
 
     def test_roundup_threads_are_not_evidence(self):
-        self.db.save_thread("2", "OST VI - Replays", "/forums/threads/t.2/", 1776000000)
+        for tid in ("1", "2"):
+            self.db.save_thread(tid, "OST VI - Replays", f"/forums/threads/t.{tid}/", 1776000000)
         self.blocked()
 
     def test_manual_alt_wins_and_excluded_stays_out(self):

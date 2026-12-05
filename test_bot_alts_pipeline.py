@@ -256,6 +256,9 @@ class TestProbableAltHintPipeline(BotAltsCase):
         self.db.save_replay("smogtours-gen9ou-984081", "gen9ou", 1776000300, ["uuriw k jod", "junowoc"],
                             "junowoc", _make_mock_replay_log("uuriw k jod", "junowoc", winner="junowoc"))
         self.db.upsert_bot_alt(PLAYER, "Zed Alias", "zedalias", "title", "pending")
+        # paired under its own name elsewhere, so the forum pairing rule does not count it and the hint remains
+        self.db.save_post(post_id="e-1", thread_id="3000", author="Host", date="2026-10-01", content="uuriw k jod vs x",
+                          replay_links=[], round_label="Week 1", text_raw="uuriw k jod vs Xavier")
         off = run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
                            log_fetcher=lambda *a, **k: {}, auto_confirm=True)
         on = run_pipeline(player=PLAYER, format_tier="gen9ou", db=self.db, search_fetcher=self.search,
