@@ -55,6 +55,14 @@ Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SC
 
 Every Excel report has a **Team Finder** sheet: one row per distinct team (same six species), with games, W-L, sprites, what the replays revealed, and variants. "paste (inferred)" is filled only when at least 80% of the team's moves, items and Tera types were revealed.
 
+The EVs in that paste are worked out from all of the team's games: HP lost to hits (replays show HP in percent, so as ranges), damage dealt, who moved first, and recovery / chip damage. Under each set:
+
+- `// feasible:` the EV range per stat that fits everything seen. "locked" means narrow, "constrained" means limited but wide. The `EVs:` line is the most likely choice inside those ranges, not a fact.
+- `// no evidence (left blank):` stats nothing limits. No template spread is filled in.
+- A nature is printed only when the evidence allows no other.
+
+Gens 6-9 only. Solving adds at most about 8 s to a report; solved teams are cached in `solver_cache/` (safe to delete), so a team skipped for time is picked up by a later run. To score the solver on simulator battles with known spreads: `.venv/bin/python tools/ev_solve_eval.py`.
+
 The library is your own teams, in `teams_library/` (never committed; the bot cannot read it):
 
 - `./scout-cli library-import`: reads `.txt`/`.md`/`.json` files there (Showdown pastes or "Backup all teams") and the links in `teams_library/links.txt` (`https://pokepast.es/<id> | format`; each is fetched once and cached) into `teams_library/library.db`.

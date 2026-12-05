@@ -8,6 +8,7 @@ Anything this module cannot calculate exactly raises Unsupported; callers must t
 """
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import math
@@ -89,6 +90,7 @@ def move_info(gen: int, move: str) -> dict:
             "flags": set(f for f in row[4].split(",") if f)}
 
 
+@functools.lru_cache(maxsize=None)
 def nature_effect(nature: str) -> Tuple[Optional[str], Optional[str]]:
     row = _raw()["natures"].get(nature)
     if row is None:
@@ -314,7 +316,8 @@ class _Prep:
     fin_orders: List[List[int]]        # final-modifier chains (several only when the order is ambiguous)
 
 
-def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all_orders: bool) -> _Prep:
+def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all_orders: bool,
+             allow_flags: frozenset = frozenset()) -> _Prep:
     if gen not in SUPPORTED_GENS:
         raise Unsupported(f"gen{gen} not supported yet")
     if f.weather not in (None, "sun", "rain", "sand", "hail", "snow"):
@@ -329,7 +332,7 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     mv = move_info(gen, move)
     if mv["cat"] == "N" or mv["bp"] <= 0:
         raise Unsupported(f"{move} is not a plain damaging move")
-    bad = mv["flags"] & _UNSUPPORTED_FLAGS
+    bad = (mv["flags"] & _UNSUPPORTED_FLAGS) - allow_flags      # ev_solve reads multi-hit moves one hit at a time
     if move in _SPECIAL_BUT_PLAIN:
         bad = bad - {"special"}
     if bad:

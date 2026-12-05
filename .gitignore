@@ -26,5 +26,8 @@ backups/
 smogon_rate_state.json
 smogon_rate_state.json.tmp*
 
+# Solved EV spreads, one file per team (ev_solve)
+solver_cache/
+
 # Private team library: never commit, never share
 teams_library/

@@ -1,0 +1,762 @@
+"""Reverse EV solver for the Team Finder paste: one constraint problem per Pokemon per team, over all its games.
+
+Evidence, from cached replay logs only (no network, no database writes, nothing from the team library):
+  * hits taken (KOs and every hit of a multi-hit move included): limit HP and Def / SpD,
+  * hits dealt: limit Atk / SpA (weakly, since the target's own spread is unknown),
+  * turn order: limits Speed (ev_infer.infer_speed),
+  * HP changes of a known share of max HP (Leftovers, recovery moves, Stealth Rock...): limit max HP.
+Replays show HP as a rounded-up percentage, so every reading is a range of HP values. Damage uses ev_infer's
+engine, which is tested against the real Showdown simulator and cross-checked against @smogon/calc.
+
+Two answers per stat: the FEASIBLE range (every EV value that fits all evidence under the stated assumptions) and
+the most likely value inside it (a ranking under usual competitive spreads). A stat nothing limits is left blank.
+Assumed: IVs 31, EVs in steps of 4, at most 508; opponents' own spreads are unknown within usual limits.
+"""
+from __future__ import annotations
+
+import collections
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import time
+from bisect import bisect_left
+from functools import lru_cache
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import ev_infer as E
+import ev_log
+from team_reveals import extract_reveals, family, to_id
+
+VERSION = 1
+HEADER = "// INFERRED - best guess, not exact"
+STATS = E.STATS
+LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
+EVS = E.EV_VALUES
+MULTS = E.NATURE_MULTS
+MAX_TOTAL = 508
+LOCKED_WIDTH = 36
+FLOOR = 1e-3
+# Likelihoods (ranking only, never the feasible ranges) are computed on a coarser grid and shared with neighbours.
+_HP_GRID = 4          # every 4th HP EV step
+_OFF_GRID = 4         # every 4th attack value
+_IRON_FIST = frozenset("""thunderpunch icepunch firepunch drainpunch machpunch bulletpunch focuspunch meteormash
+shadowpunch skyuppercut hammerarm dynamicpunch megapunch cometpunch dizzypunch poweruppunch plasmafists
+doubleironbash wickedblow surgingstrikes icehammer headlongrush jetpunch ragefist""".split())
+_CHOICE_OFFENCE = ("Choice Band", "Choice Specs", "Life Orb")
+_BULKY_ITEMS = ("Leftovers", "Rocky Helmet", "Black Sludge")
+_UTILITY = frozenset(("stealthrock", "defog", "spikes", "toxic", "recover", "roost", "softboiled", "slackoff", "wish",
+                      "protect", "willowisp", "rapidspin", "leechseed", "toxicspikes", "synthesis", "moonlight"))
+_HALF_HEALS = frozenset(("recover", "softboiled", "slackoff", "roost", "milkdrink", "healorder"))
+
+
+# ----------------------------------------------------------------------------- what a shown HP value means
+def hp_window(shown: int, max_hp: int, exact: bool) -> Tuple[int, int]:
+    """The HP values behind a reading. Replays show ceil(100 * hp / max), and 99 while hp is not full."""
+    if exact:
+        return shown, shown
+    if shown >= 100:
+        return max_hp, max_hp
+    if shown <= 0:
+        return 0, 0
+    if shown == 99:
+        return 98 * max_hp // 100 + 1, max_hp - 1
+    return (shown - 1) * max_hp // 100 + 1, shown * max_hp // 100
+
+
+def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> Optional[int]:
+    """HP points a logged heal / chip damage is worth for this max HP; None when the log does not fix it."""
+    what = to_id(kind.split(":", 1)[-1])
+    if kind.startswith("move:"):
+        return (max_hp + 1) // 2 if what in _HALF_HEALS else None
+    if what in ("leftovers", "grassyterrain", "sandstorm"):
+        return max(1, max_hp // 16)
+    if what == "blacksludge":
+        return max(1, max_hp // (16 if "Poison" in types else 8))
+    if what == "lifeorb":
+        return max(1, max_hp // 10)
+    if what == "rockyhelmet":
+        return max(1, max_hp // 6)
+    if what in ("roughskin", "ironbarbs", "psn"):
+        return max(1, max_hp // 8)
+    if what == "brn":
+        return max(1, max_hp // (16 if gen >= 7 else 8))
+    if what == "stealthrock":
+        try:
+            steps, _ = E.type_steps(gen, "Rock", types)
+        except E.Unsupported:
+            return None
+        return max(1, int(max_hp * 2.0 ** steps / 8))
+    return None
+
+
+def passive_fits(event: dict, max_hp: int, types: Tuple[str, ...]) -> Optional[bool]:
+    amount = passive_amount(event["kind"], max_hp, event["gen"], types)
+    if amount is None:
+        return None
+    exact = event.get("exact", False)
+    if exact and event["maxhp"] != max_hp:
+        return False
+    a, b = hp_window(event["hp_before"], max_hp, exact)
+    c, d = hp_window(event["hp_after"], max_hp, exact)
+    sign = 1 if event["heal"] else -1
+    lo, hi = (min(max_hp, max(0, x + sign * amount)) for x in (a, b))
+    return max(lo, c) <= min(hi, d)
+
+
+# ----------------------------------------------------------------------------- one hit
+def _rolls(prep, base: int) -> List[int]:
+    """ev_infer._roll_values after the base damage, all 16 rolls (first modifier order)."""
+    if prep.steps is None:
+        return [0] * 16
+    if prep.weather_mod is not None:
+        base = E._modify(base, prep.weather_mod)
+    if prep.crit:
+        base = int(base * 1.5)
+    chain = E._chain(prep.fin_orders[0]) if prep.fin_orders[0] else None
+    out = []
+    for roll in range(16):
+        d = base * (100 - roll) // 100
+        if prep.has_stab:
+            d = E._modify(d, prep.stab_mod)
+        if prep.steps > 0:
+            d *= 2 ** prep.steps
+        else:
+            for _ in range(-prep.steps):
+                d //= 2
+        if prep.burn:
+            d = E._modify(d, E._frac(0.5))
+        out.append(max(1, E._modify(d, chain) if chain else d))
+    return out
+
+
+def _base(prep, a_raw: int, d_raw: int) -> int:
+    attack = E._modify(E.apply_boost(a_raw, prep.a_boost), prep.a_mod)
+    defense = E.apply_boost(d_raw, prep.d_boost)
+    if prep.sand_spd or prep.snow_def:
+        defense = E._modify(defense, E._frac(1.5))
+    defense = E._modify(defense, prep.d_mod)
+    return (((2 * prep.level // 5 + 2) * prep.bp * attack) // defense) // 50 + 2
+
+
+def prepare(gen: int, atk: "E.Mon", dfn: "E.Mon", move: str, field_: "E.Field_", crit: bool, iron_fist: bool = False):
+    prep = E._prepare(gen, atk, dfn, move, field_, crit, all_orders=False, allow_flags=frozenset(("multi",)))
+    if iron_fist:
+        prep = dataclasses.replace(prep, bp=E._modify(prep.bp, 4915))
+    return prep
+
+
+def damage_values(prep, a_raw: int, d_raw: int) -> List[int]:
+    return _rolls(prep, _base(prep, a_raw, d_raw))
+
+
+@dataclasses.dataclass
+class Hit:
+    """A hit reduced to its attacker/defender options; the unknown stat is filled in by the caller."""
+    stat: str                              # the scouted Pokemon's unknown stat: def, spd, atk or spa
+    preps: List[Tuple[Any, float]]         # (prepared situation, weight)
+    obs: dict
+
+
+def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
+    """Every (item, ability) combination the log leaves open, prepared. Raises E.Unsupported."""
+    gen, name = obs["gen"], obs["move"]
+    move = E.move_info(gen, name)
+    if move["cat"] == "N":
+        raise E.Unsupported(f"{name} is not a damaging move")
+    physical = move["cat"] == "P"
+    att, dfn = dict(obs["att"]), dict(obs["dfn"])
+    att["repeat"] = 0                      # Metronome is assumed not held unless the log shows it
+    iron = False
+    abilities = [att["ability"]] if att.get("ability") else E.species_abilities(gen, att["species"])
+    if "Iron Fist" in abilities:
+        if to_id(name) in _IRON_FIST:
+            if abilities != ["Iron Fist"]:
+                raise E.Unsupported("attacker may or may not have Iron Fist")
+            iron = True
+        att["ability"] = "Illuminate"      # harmless stand-in; Iron Fist is applied as a power modifier
+    if name == "Knock Off":
+        if obs.get("sticky_hold"):
+            raise E.Unsupported("Knock Off against Sticky Hold")
+        dfn["item"], dfn["item_gone"] = obs.get("knock_off_item"), not obs.get("knock_off_item")
+    work = dict(obs, att=att, dfn=dfn)
+    a_opts, d_opts = E._variants(gen, work, move, physical)
+    field_ = E._field_of(work)
+    full = obs["hp_before"] >= obs["maxhp"]
+    preps = []
+    for a_item, a_abil, wa in a_opts:
+        a = E._mon_of(att, gen, a_item, a_abil)
+        for d_item, d_abil, wd in d_opts:
+            d = E._mon_of(dfn, gen, d_item, d_abil, full)
+            prep = prepare(gen, a, d, name, field_, bool(obs["crit"]), iron)
+            if prep.steps is None:
+                raise E.Unsupported("the calculator thinks the target is immune")
+            preps.append((prep, wa * wd))
+    return preps, physical
+
+
+def make_hit(obs: dict, taken: bool) -> Hit:
+    preps, physical = _setup(obs)
+    stat = ("def" if physical else "spd") if taken else ("atk" if physical else "spa")
+    return Hit(stat, preps, obs)
+
+
+@lru_cache(maxsize=None)
+def _stat_value(gen: int, species: str, stat: str, ev: int, mult: float, level: int) -> int:
+    base = E.species_info(gen, species)[0][STATS.index(stat)]
+    return E.calc_hp(base, ev, 31, level) if stat == "hp" else E.calc_stat(base, ev, 31, level, mult)
+
+
+def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Optional[str]):
+    """(lowest, highest, [(value, weight)]) for an opponent's offence stat. The limits always cover every legal value
+    (an assumed minimum investment gave wrong ranges in testing); signs of attacking only change the weights."""
+    gen, side = obs["gen"], obs["att"]
+    species, level = side["species"], side.get("level", 100)
+    base = E.species_info(gen, species)[0]
+    own, other = base[STATS.index(stat)], base[STATS.index("spa" if stat == "atk" else "atk")]
+    bulky = opp_item in _BULKY_ITEMS or any(to_id(m) in _UTILITY for m in opp_moves)
+    offensive = opp_item in _CHOICE_OFFENCE or (not bulky and own >= 100 and own >= other
+                                                and own >= max(base[2], base[4]))
+    value = lambda ev, mult: _stat_value(gen, species, stat, ev, mult, level)
+    if offensive:
+        points = [(value(252, 1.1), .45), (value(252, 1.0), .45), (value(128, 1.0), .1)]
+    else:
+        points = [(value(0, 1.0), .5), (value(0, 0.9), .1), (value(128, 1.0), .1), (value(252, 1.0), .2),
+                  (value(252, 1.1), .1)]
+    return value(0, 0.9), value(252, 1.1), points
+
+
+class Taken:
+    """A hit on the scouted Pokemon: for each of its Def/SpD values, the damage the attacker could do."""
+
+    def __init__(self, hit: Hit, d_values: List[int], attacker: Tuple[int, int, list]):
+        lo_a, hi_a, points = attacker
+        self.obs = hit.obs
+        self.d_min, self.d_max, self.hist = [], [], []
+        cache: Dict[Tuple[int, int], List[int]] = {}
+
+        def rolls(i: int, prep, base: int) -> List[int]:
+            key = (i, base)
+            if key not in cache:
+                cache[key] = _rolls(prep, base)
+            return cache[key]
+
+        for d_raw in d_values:
+            hist: Dict[int, float] = collections.defaultdict(float)
+            low, high = 10 ** 9, 0
+            for i, (prep, weight) in enumerate(hit.preps):
+                low = min(low, rolls(i, prep, _base(prep, lo_a, d_raw))[15])
+                high = max(high, rolls(i, prep, _base(prep, hi_a, d_raw))[0])
+                for a_raw, w in points:
+                    for dmg in rolls(i, prep, _base(prep, a_raw, d_raw)):
+                        hist[dmg] += weight * w / 16
+            self.d_min.append(low)
+            self.d_max.append(high)
+            self.hist.append(hist)
+        self._neg_min = [-x for x in self.d_min]       # ascending, for bisect
+        self._neg_max = [-x for x in self.d_max]
+
+    def span(self, max_hp: int) -> Tuple[int, int, int, int, bool]:
+        obs = self.obs
+        exact = obs.get("exact", False)
+        a, b = hp_window(obs["hp_before"], max_hp, exact)
+        c, e = hp_window(obs["hp_after"], max_hp, exact)
+        return a, b, c, e, obs["hp_after"] <= 0
+
+    def fit(self, max_hp: int) -> Tuple[int, int]:
+        """The index range [first, last) of d_values (ascending) that can explain the hit at this max HP."""
+        if self.obs.get("exact") and self.obs["maxhp"] != max_hp:
+            return 0, 0
+        a, b, c, e, ko = self.span(max_hp)
+        need_lo, need_hi = (a, 10 ** 9) if ko else (max(1, a - e), b - c)
+        if need_hi < need_lo:
+            return 0, 0
+        first = bisect_left(self._neg_min, -need_hi)          # first d whose lowest damage is <= need_hi
+        last = bisect_left(self._neg_max, -need_lo + 1)       # after the last d whose highest damage is >= need_lo
+        return first, max(first, last)
+
+    def likelihood(self, max_hp: int, index: int) -> float:
+        a, b, c, e, ko = self.span(max_hp)
+        total = 0.0
+        for dmg, weight in self.hist[index].items():
+            count = (min(b, dmg) - a + 1) if ko else (min(b, e + dmg) - max(a, c + dmg) + 1)
+            if count > 0:
+                total += weight * count / (b - a + 1)
+        return total
+
+
+def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[float]]:
+    """For each of the scouted Pokemon's Atk/SpA values: can it explain the damage done, and how well?
+    The target's max HP and Def are unknown: any value for "can", usual spreads for "how well"."""
+    obs = hit.obs
+    gen, side = obs["gen"], obs["dfn"]
+    species, level = side["species"], side.get("level", 100)
+    d_stat = "def" if hit.stat == "atk" else "spd"
+    value = lambda stat, ev, mult: _stat_value(gen, species, stat, ev, mult, level)
+    d_lo, d_hi = value(d_stat, 0, 0.9), value(d_stat, 252, 1.1)
+    d_points = [(value(d_stat, 0, 1.0), .45), (value(d_stat, 252, 1.0), .3), (value(d_stat, 252, 1.1), .25)]
+    hp_all = [value("hp", ev, 1.0) for ev in (0, 252)]
+    exact = obs.get("exact", False)
+    ko = obs["hp_after"] <= 0
+
+    def window(max_hp):
+        return hp_window(obs["hp_before"], max_hp, exact) + hp_window(obs["hp_after"], max_hp, exact)
+
+    maxes = [obs["maxhp"]] if exact else range(hp_all[0], hp_all[1] + 1)
+    spans = [window(h) for h in maxes]
+    need_lo = min((a if ko else max(1, a - e)) for a, b, c, e in spans)
+    need_hi = 10 ** 9 if ko else max(b - c for a, b, c, e in spans)
+    points = [window(obs["maxhp"])] if exact else [window(h) for h in hp_all]
+    cache: Dict[Tuple[int, int], List[int]] = {}
+
+    def rolls(i: int, prep, base: int) -> List[int]:
+        if (i, base) not in cache:
+            cache[(i, base)] = _rolls(prep, base)
+        return cache[(i, base)]
+
+    ok = []
+    for a_raw in a_values:
+        low = min(rolls(i, p, _base(p, a_raw, d_hi))[15] for i, (p, _) in enumerate(hit.preps))
+        high = max(rolls(i, p, _base(p, a_raw, d_lo))[0] for i, (p, _) in enumerate(hit.preps))
+        ok.append(low <= need_hi and high >= need_lo)
+
+    def likelihood(a_raw: int) -> float:
+        hist: Dict[int, float] = collections.defaultdict(float)
+        for i, (prep, weight) in enumerate(hit.preps):
+            for d_raw, wd in d_points:
+                for dmg in rolls(i, prep, _base(prep, a_raw, d_raw)):
+                    hist[dmg] += weight * wd / 16
+        total = 0.0
+        for a, b, c, e in points:
+            for dmg, weight in hist.items():
+                count = (min(b, dmg) - a + 1) if ko else (min(b, e + dmg) - max(a, c + dmg) + 1)
+                if count > 0:
+                    total += weight * count / (b - a + 1) / len(points)
+        return total
+
+    sampled = {i: likelihood(a_values[i]) for i in range(0, len(a_values), _OFF_GRID)}
+    return ok, [sampled[i - i % _OFF_GRID] for i in range(len(a_values))]
+
+
+# ----------------------------------------------------------------------------- one Pokemon
+class Solver:
+    def __init__(self, gen: int, species: str, level: int = 100, used: Optional[set] = None):
+        self.gen, self.species, self.level = gen, species, level
+        self.used = used or set()                       # {"atk", "spa"}: offence stats its moves use
+        self.hp_of = [_stat_value(gen, species, "hp", ev, 1.0, level) for ev in EVS]
+        self.hp_ok = [True] * len(EVS)
+        self.values = {s: sorted({_stat_value(gen, species, s, ev, m, level) for ev in EVS for m in MULTS})
+                       for s in ("atk", "def", "spa", "spd", "spe")}
+        full = lambda s: (1 << len(self.values[s])) - 1
+        self.masks = {s: [full(s)] * len(EVS) for s in ("def", "spd")}     # per HP EV index
+        self.hp_like = {s: [[0.0] * len(self.values[s]) for _ in EVS] for s in ("def", "spd")}
+        self.masks_off = {s: full(s) for s in ("atk", "spa", "spe")}
+        self.like_off = {s: [0.0] * len(self.values[s]) for s in ("atk", "spa", "spe")}
+        self.seen = collections.Counter()               # evidence used, per stat
+        self.counts = collections.Counter()             # taken / dealt / speed / passive / conflict / skipped
+
+    # ---- evidence
+    def add_passive(self, event: dict, types: Tuple[str, ...]) -> None:
+        fits = [passive_fits(event, h, types) if ok else False for h, ok in zip(self.hp_of, self.hp_ok)]
+        if all(f is None for f, ok in zip(fits, self.hp_ok) if ok):
+            return
+        new = [ok and f is not False for f, ok in zip(fits, self.hp_ok)]
+        if not self._alive(new, self.masks["def"], self.masks["spd"]):
+            self.counts["conflict"] += 1
+            return
+        self.hp_ok = new
+        self.seen["hp"] += 1
+        self.counts["passive"] += 1
+
+    @staticmethod
+    def _alive(hp_ok, def_masks, spd_masks) -> bool:
+        return any(ok and d and s for ok, d, s in zip(hp_ok, def_masks, spd_masks))
+
+    def add_taken(self, taken: Taken, stat: str) -> None:
+        fits, masks = [], []
+        for h, max_hp in enumerate(self.hp_of):
+            first, last = taken.fit(max_hp) if self.hp_ok[h] else (0, 0)
+            fits.append((first, last))
+            masks.append(self.masks[stat][h] & (((1 << (last - first)) - 1) << first))
+        other = "spd" if stat == "def" else "def"
+        new_hp = [ok and bool(m) for ok, m in zip(self.hp_ok, masks)]
+        pair = (masks, self.masks[other]) if stat == "def" else (self.masks[other], masks)
+        if not self._alive(new_hp, *pair):
+            self.counts["conflict"] += 1
+            return
+        self.hp_ok, self.masks[stat] = new_hp, masks
+        memo: Dict[Tuple[int, int], float] = {}
+        for h, max_hp in enumerate(self.hp_of):
+            if not self.hp_ok[h]:
+                continue
+            mask = masks[h]
+            near = self.hp_of[h - h % _HP_GRID]
+            for i in range(*fits[h]):
+                if mask >> i & 1:
+                    key = (near, i)
+                    if key not in memo:
+                        memo[key] = math.log(max(taken.likelihood(near, i), FLOOR))
+                    self.hp_like[stat][h][i] += memo[key]
+        self.seen[stat] += 1
+        self.counts["taken"] += 1
+
+    def add_offence(self, stat: str, ok: List[bool], like: List[float], kind: str = "dealt") -> None:
+        mask = self.masks_off[stat] & sum(1 << i for i, v in enumerate(ok) if v)
+        if not mask:
+            self.counts["conflict"] += 1
+            return
+        self.masks_off[stat] = mask
+        for i, p in enumerate(like):
+            self.like_off[stat][i] += math.log(max(p, FLOOR))
+        self.seen[stat] += 1
+        self.counts[kind] += 1
+
+    def set_speed(self, result: "E.SpeedResult") -> None:
+        if not result.possible:
+            return
+        values = self.values["spe"]
+        mask = sum(1 << i for i, v in enumerate(values) if v in result.possible)
+        if not mask:
+            return
+        self.masks_off["spe"] = mask
+        self.like_off["spe"] = [result.loglike.get(v, 0.0) for v in values]
+        self.seen["spe"] += result.informative
+        self.counts["speed"] += result.informative
+
+    # ---- answers
+    def _index(self, stat: str, ev: int, mult: float) -> int:
+        return bisect_left(self.values[stat], _stat_value(self.gen, self.species, stat, ev, mult, self.level))
+
+    def fits(self, stat: str, ev: int, mult: float) -> bool:
+        i = self._index(stat, ev, mult)
+        if stat in self.masks:
+            return any(ok and m >> i & 1 for ok, m in zip(self.hp_ok, self.masks[stat]))
+        return bool(self.masks_off[stat] >> i & 1)
+
+    def ranges(self) -> Dict[str, Dict[str, Any]]:
+        out = {}
+        for stat in STATS:
+            if stat == "hp":
+                pairs = [(ev, 1.0) for ev, ok in zip(EVS, self.hp_ok) if ok]
+            else:
+                pairs = [(ev, m) for ev in EVS for m in MULTS if self.fits(stat, ev, m)]
+            evs = [ev for ev, _ in pairs]
+            info = {"lo": min(evs, default=0), "hi": max(evs, default=252), "label": "no evidence"}
+            if pairs and self.seen[stat]:
+                full = (info["lo"], info["hi"]) == (0, 252)
+                if not full:
+                    info["label"] = "locked" if info["hi"] - info["lo"] <= LOCKED_WIDTH else "constrained"
+                elif stat == "hp":
+                    # every value from 0 to 252 is still there: narrowed only if most of those between are ruled out
+                    if len(pairs) <= len(EVS) // 2:
+                        info["label"], info["gaps"] = "constrained", True
+                else:
+                    # full EV range: only the final stat can still be limited (some natures no longer fit)
+                    got = [_stat_value(self.gen, self.species, stat, ev, m, self.level) for ev, m in pairs]
+                    if (min(got), max(got)) != (self.values[stat][0], self.values[stat][-1]):
+                        info["label"], info["stat"] = "constrained", (min(got), max(got))
+            out[stat] = info
+        return out
+
+    def _prior(self, stat: str, ev: int) -> float:
+        usual = {252: 0.0, 0: -0.2, 4: -1.0, 248: -1.2, 8: -1.5, 128: -2.5}.get(ev, -3.5)
+        if stat == "hp":
+            return {252: 0.0, 248: -0.4, 0: -0.5}.get(ev, usual)
+        if stat in ("atk", "spa"):
+            if stat not in self.used:
+                return 0.0 if ev == 0 else -6.0
+            return {252: 0.0, 0: -2.0}.get(ev, usual)
+        return usual
+
+    def _nature_prior(self, plus: Optional[str], minus: Optional[str]) -> float:
+        if plus is None:
+            return -3.0
+        score = 0.0
+        if minus in ("atk", "spa"):
+            score += -4.0 if minus in self.used else 0.0
+        else:
+            score += -2.5                                 # lowering Def / SpD / Spe is the less common choice
+        if plus in ("atk", "spa") and plus not in self.used:
+            score += -5.0
+        return score
+
+    def pick(self) -> Optional[Tuple[Optional[str], Dict[str, int]]]:
+        """The most likely (nature, EVs) inside the feasible ranges, total at most 508. The nature is None unless it is
+        the only one the evidence still allows: ranking natures by likelihood was right too rarely to print."""
+        ranges = self.ranges()
+        cands: Dict[str, List[int]] = {}
+        for stat in STATS:
+            lo, hi = ranges[stat]["lo"], ranges[stat]["hi"]
+            wanted = {0, 4, 252, 248, 128, lo, hi, (lo + hi) // 8 * 4}
+            if self.seen[stat] and stat != "hp":
+                like = self._flat_like(stat)
+                wanted |= set(sorted(EVS, key=lambda ev: -like(ev))[:2])
+            cands[stat] = sorted(ev for ev in wanted if lo <= ev <= hi)
+        hp_index = [h for h in (EVS.index(ev) for ev in cands["hp"]) if self.hp_ok[h]]
+        hp_index = hp_index or [h for h, ok in enumerate(self.hp_ok) if ok][:1]
+        natures = {}
+        for name in E._raw()["natures"]:
+            plus, minus = E.nature_effect(name)
+            natures.setdefault((None, None) if plus == minus else (plus, minus), name)
+        best = None
+        by_nature: Dict[str, float] = {}
+        budget = MAX_TOTAL // 4
+        for (plus, minus), name in natures.items():
+            mult = {s: 1.1 if s == plus else 0.9 if s == minus else 1.0 for s in STATS}
+            offence = {}
+            for stat in ("atk", "spa", "spe"):
+                offence[stat] = [(ev // 4, self._prior(stat, ev) + self.like_off[stat][i], ev) for ev in cands[stat]
+                                 for i in (self._index(stat, ev, mult[stat]),) if self.masks_off[stat] >> i & 1]
+            if not all(offence.values()):
+                continue
+            base = self._knapsack([offence[s] for s in ("atk", "spa", "spe")], budget)
+            for h in hp_index:
+                bulk = []
+                for stat in ("def", "spd"):
+                    options = lambda evs: [(ev // 4, self._prior(stat, ev) + self.hp_like[stat][h][i], ev) for ev in evs
+                                           for i in (self._index(stat, ev, mult[stat]),) if self.masks[stat][h] >> i & 1]
+                    fitting = options(cands[stat])
+                    if not fitting:             # none of the usual values fits at this HP: take the edges of what does
+                        every = options(EVS)
+                        fitting = every[:2] + every[-2:]
+                    bulk.append(fitting)
+                if not all(bulk):
+                    continue
+                table = self._knapsack(bulk, budget, base)
+                hp_cost = EVS[h] // 4
+                head = self._nature_prior(plus, minus) + self._prior("hp", EVS[h])
+                for used, (score, chosen) in table.items():
+                    if used + hp_cost > budget:
+                        continue
+                    total = score + head - 0.08 * (budget - used - hp_cost)    # unspent EVs are unusual
+                    by_nature[name] = max(total, by_nature.get(name, -math.inf))
+                    if best is None or total > best[0]:
+                        evs = dict(zip(("atk", "spa", "spe", "def", "spd"), chosen))
+                        best = (total, name, dict(evs, hp=EVS[h]))
+        if best is None:
+            return None
+        return (best[1] if len(by_nature) == 1 else None), best[2]
+
+    def _flat_like(self, stat: str):
+        if stat in self.masks:
+            alive = [h for h, ok in enumerate(self.hp_ok) if ok]
+            return lambda ev: max(self.hp_like[stat][h][self._index(stat, ev, 1.0)] for h in alive)
+        return lambda ev: self.like_off[stat][self._index(stat, ev, 1.0)]
+
+    @staticmethod
+    def _knapsack(groups, budget, start=None):
+        table = start or {0: (0.0, ())}
+        for options in groups:
+            nxt: Dict[int, Tuple[float, tuple]] = {}
+            for used, (score, chosen) in table.items():
+                for cost, value, ev in options:
+                    total = used + cost
+                    if total <= budget and (total not in nxt or score + value > nxt[total][0]):
+                        nxt[total] = (score + value, chosen + (ev,))
+            table = nxt
+        return table
+
+
+# ----------------------------------------------------------------------------- one team over all its games
+def _augment(view: dict, known: Optional[dict]) -> dict:
+    """Fill an unknown item / ability with what the whole game (or team) revealed."""
+    view = dict(view)
+    if known:
+        if not view.get("item") and not view.get("item_gone") and known.get("item"):
+            view["item"] = known["item"]
+        if not view.get("ability") and known.get("ability"):
+            view["ability"] = known["ability"]
+    return view
+
+
+def _hidden_boost(gen: int, view: dict) -> bool:
+    """Protosynthesis / Quark Drive can raise Speed by 1.5x without the turn snapshot saying so."""
+    try:
+        abilities = [view["ability"]] if view.get("ability") else E.species_abilities(gen, view["species"])
+    except E.Unsupported:
+        return False
+    return any(a in ("Protosynthesis", "Quark Drive") for a in abilities)
+
+
+def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Callable[[str], Optional[str]],
+               deadline: Optional[float] = None) -> Dict[str, Any]:
+    """{family: {"species", "ranges", "nature", "evs", "counts"}} from every game of one team."""
+    team: Dict[str, dict] = {}
+    for m in members:
+        one = lambda counter: next(iter(counter)) if len(counter) == 1 else None
+        team[m["family"]] = {"species": m["species"], "item": one(m["items"]), "ability": one(m["abilities"]),
+                             "moves": list(m["moves"])}
+    taken: Dict[str, List[dict]] = collections.defaultdict(list)
+    dealt: Dict[str, List[dict]] = collections.defaultdict(list)
+    passive: Dict[str, List[dict]] = collections.defaultdict(list)
+    speed: Dict[str, List[tuple]] = collections.defaultdict(list)
+    opponents: Dict[Tuple[str, str], dict] = {}
+    for match in matches:
+        log = fetch_log(match.get("replay_id")) if match.get("replay_id") else None
+        reveals = extract_reveals(log) if log else None
+        if not reveals:
+            continue
+        side = next((s for s, n in reveals["players"].items() if to_id(n) == to_id(match.get("player"))), None)
+        if side is None:
+            continue
+        rid = match["replay_id"]
+        for mon in reveals["p2" if side == "p1" else "p1"]:
+            opponents[(rid, family(mon["species"]))] = mon
+        game = ev_log.parse_game(log, game_id=rid)
+        for hit in game.hits:
+            mine, theirs = ("def_side", "att") if hit["def_side"] == side else ("att_side", "dfn")
+            if hit[mine] != side:
+                continue
+            own_key = "dfn" if mine == "def_side" else "att"
+            fam = family(hit[own_key]["species"])
+            if fam not in team:
+                continue
+            obs = dict(hit)
+            obs[own_key] = _augment(hit[own_key], team[fam])
+            obs[theirs] = _augment(hit[theirs], opponents.get((rid, family(hit[theirs]["species"]))))
+            (taken if mine == "def_side" else dealt)[fam].append(obs)
+        for event in game.passive:
+            if event["side"] == side and family(event["species"]) in team:
+                passive[family(event["species"])].append(event)
+        for event in game.speed_events:
+            snap = dict(event["snap"])
+            fam = family(snap[side]["species"])
+            other = "p2" if side == "p1" else "p1"
+            snap[side] = _augment(snap[side], team.get(fam))
+            snap[other] = _augment(snap[other], opponents.get((rid, family(snap[other]["species"]))))
+            if fam in team and not any(_hidden_boost(gen, snap[s]) for s in (side, other)):
+                speed[fam].append((dict(event, snap=snap), side))
+
+    out = {}
+    for fam, info in team.items():
+        species = info["species"]
+        try:
+            used = set()
+            for move in info["moves"]:
+                try:
+                    cat = E.move_info(gen, move)["cat"]
+                except E.Unsupported:
+                    continue
+                if cat != "N" and to_id(move) not in ("knockoff", "uturn", "rapidspin", "seismictoss", "bodypress"):
+                    used.add("atk" if cat == "P" else "spa")
+            solver = Solver(gen, ev_log.base_species(species), used=used)
+        except E.Unsupported:
+            continue
+        try:
+            types = E.species_info(gen, solver.species)[1]
+        except E.Unsupported:
+            continue
+        for event in passive[fam]:
+            solver.add_passive(event, tuple(event.get("types") or types))
+        for obs, is_taken in [(o, True) for o in taken[fam]] + [(o, False) for o in dealt[fam]]:
+            if deadline is not None and time.monotonic() > deadline:
+                solver.counts["out of time"] += 1
+                continue
+            try:
+                hit = make_hit(obs, is_taken)
+                if is_taken:
+                    other = opponents.get((obs["game"], family(obs["att"]["species"]))) or {}
+                    stat = "atk" if hit.stat == "def" else "spa"
+                    points = attacker_points(obs, stat, other.get("moves") or [], obs["att"].get("item"))
+                    solver.add_taken(Taken(hit, solver.values[hit.stat], points), hit.stat)
+                else:
+                    solver.add_offence(hit.stat, *dealt_constraint(hit, solver.values[hit.stat]))
+            except E.Unsupported:
+                solver.counts["skipped"] += 1
+        if speed[fam]:
+            solver.set_speed(E.infer_speed(speed[fam]))
+        ranges = solver.ranges()
+        picked = solver.pick() if any(r["label"] != "no evidence" for r in ranges.values()) else None
+        known = [s for s in STATS if ranges[s]["label"] != "no evidence"]
+        out[fam] = {"species": species, "ranges": ranges, "counts": dict(solver.counts),
+                    "nature": picked[0] if picked else None,
+                    "evs": {s: picked[1][s] for s in known} if picked else {}}
+    return out
+
+
+# ----------------------------------------------------------------------------- text
+def range_text(solution: dict) -> str:
+    shown, blank = [], []
+    for stat in STATS:
+        r = solution["ranges"][stat]
+        if r["label"] == "no evidence":
+            blank.append(LABEL[stat])
+            continue
+        span = f"{r['lo']}" if r["lo"] == r["hi"] else f"{r['lo']}-{r['hi']}"
+        if "stat" in r:
+            span += f" (stat {r['stat'][0]}-{r['stat'][1]})"
+        if r.get("gaps"):
+            span += " (some values only)"
+        shown.append(f"{LABEL[stat]} {span} {r['label']}")
+    lines = []
+    if solution["evs"] and not solution["nature"]:
+        lines.append("// nature: not settled by the evidence")
+    if shown:
+        lines.append("// feasible: " + ", ".join(shown))
+    if blank:
+        lines.append("// no evidence (left blank): " + ", ".join(blank))
+    c = solution["counts"]
+    lines.append(f"// from {c.get('taken', 0)} hits taken, {c.get('dealt', 0)} dealt, {c.get('speed', 0)} speed turns,"
+                 f" {c.get('passive', 0)} HP changes" + (f"; {c['conflict']} did not fit" if c.get("conflict") else "")
+                 + ("; time limit reached" if c.get("out of time") else ""))
+    return "\n".join(lines)
+
+
+def set_text(member: dict, solution: Optional[dict], gen: Optional[int] = None) -> str:
+    first = lambda counter: counter.most_common(1)[0][0] if counter else None
+    item, ability, tera = (first(member[k]) for k in ("items", "abilities", "teras"))
+    lines = [f"{member['species']} @ {item}" if item else member["species"]]
+    if ability:
+        lines.append(f"Ability: {ability}")
+    elif gen:
+        try:
+            only = E.species_abilities(gen, member["species"])
+        except E.Unsupported:
+            only = []
+        if len(only) == 1:
+            lines.append(f"Ability: {only[0]}  // only one possible")
+    if tera:
+        lines.append(f"Tera Type: {tera}")
+    if solution and solution["evs"]:
+        lines.append("EVs: " + " / ".join(f"{solution['evs'][s]} {LABEL[s]}" for s in STATS if s in solution["evs"]))
+        if solution["nature"]:
+            lines.append(f"{solution['nature']} Nature")
+    lines += [f"- {move}" for move, _ in member["moves"].most_common(4)]
+    lines.append(range_text(solution) if solution else "// EVs: left blank")
+    return "\n".join(lines)
+
+
+def _cache_key(gen: int, members: List[dict], matches: List[dict]) -> str:
+    what = [VERSION, gen, sorted((str(m.get("replay_id")), to_id(m.get("player"))) for m in matches),
+            sorted((m["family"], sorted(m["moves"]), sorted(m["items"]), sorted(m["abilities"])) for m in members)]
+    return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:24]
+
+
+def team_solution(gen: int, members: List[dict], matches: List[dict], fetch_log: Callable[[str], Optional[str]],
+                  cache_dir: Optional[str] = None, deadline: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """solve_team with a per-team cache file. None: generation not supported, or no time left."""
+    if gen not in E.SUPPORTED_GENS:
+        return None
+    path = os.path.join(cache_dir, _cache_key(gen, members, matches) + ".json") if cache_dir else None
+    if path and os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            pass
+    if deadline is not None and time.monotonic() > deadline:
+        return None
+    solution = solve_team(gen, members, matches, fetch_log, deadline)
+    if path and not any(s["counts"].get("out of time") for s in solution.values()):
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(solution, fh)
+        except OSError:
+            pass
+    return solution
+
+
+def team_paste(members: List[dict], solution: Dict[str, Any], gen: Optional[int] = None) -> str:
+    return "\n\n".join([HEADER] + [set_text(m, solution.get(m["family"]), gen) for m in members])

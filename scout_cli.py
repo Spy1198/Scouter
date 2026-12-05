@@ -454,7 +454,8 @@ def _team_library_step(console: "Console", outcome: JobOutcome, base_dir: str) -
         import ev_report
         import team_finder
         from excel_writer import build_workbook
-        data = team_finder.build(results, ev_report.db_log_fetcher(os.path.join(base_dir, "scout.db")))
+        db_path = os.path.join(base_dir, "scout.db")
+        data = team_finder.build(results, ev_report.db_log_fetcher(db_path), team_finder.cache_dir_for(db_path))
         data = library_match.annotate(data, teams)
         path = build_workbook(dict(results, team_finder=data),
                               out_dir=os.path.join(base_dir, "output", "private_library"))

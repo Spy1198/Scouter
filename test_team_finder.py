@@ -112,7 +112,17 @@ class Build(unittest.TestCase):
         self.assertIn("INFERRED", full["paste"])
         self.assertIn("Move3", full["paste"])
         self.assertNotIn("EVs", full["revealed"])
+        self.assertNotIn("standard", full["paste"])           # nothing to go on: blank, never a template spread
+        self.assertNotIn("\nEVs:", full["paste"])
         self.assertTrue(any("item Leftovers (1x) / Rocky Helmet (1x)" in n for n in full["variants"]))
+
+    def test_out_of_time_keeps_the_sets_and_gives_no_evs(self):
+        team = SIX[:5] + ["Blaziken"]
+        with mock.patch.object(team_finder, "SOLVE_SECONDS", -1.0):
+            row = self.build([match("a", "WIN")], {"a": full_game(team)})["rows"][0]
+        self.assertIn("time limit", row["paste"])
+        self.assertIn("Move3", row["paste"])
+        self.assertNotIn("\nEVs:", row["paste"])
 
     def test_unsupported_generation_has_no_inferred_paste(self):
         row = self.build([match("a", "WIN", fmt="gen3ou")], {"a": full_game(SIX[:5] + ["Blaziken"])}, "gen3ou")["rows"][0]

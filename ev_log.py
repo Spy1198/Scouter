@@ -90,6 +90,10 @@ class GameParse:
         self.singles = True
         self.observations: List[dict] = []
         self.speed_events: List[dict] = []     # who moved first in a turn, with both Pokemon as the turn began
+        # for ev_solve only: every single hit (KOs and each hit of a multi-hit move included) and HP changes of a
+        # known share of max HP (Leftovers, recovery moves, Stealth Rock...)
+        self.hits: List[dict] = []
+        self.passive: List[dict] = []
         self.skips: Counter = Counter()
         self.game_skip_reason: Optional[str] = None
 
@@ -114,6 +118,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     stolen_eaters: set = set()               # mons that just ate a berry they stole (Bug Bite / Pluck): not their own item
     turn = 0
     ctx: Optional[dict] = None
+    last_mover: Optional[Tuple[object, str]] = None    # (Pokemon, move) of the latest move line
     illusion_seen = False
 
     by_nick: Dict[Tuple[str, str], _Mon] = {}    # (side, nickname) -> the Pokemon last switched in under that name
@@ -145,6 +150,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         plain = c["plain"]
         if not plain:
             return
+        keep_hits(c)
         if len(plain) > 1 or c["hitcount"]:
             g.skips["multi-hit move"] += 1
             return
@@ -205,6 +211,26 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         }
         obs["game"] = game_id
         g.observations.append(obs)
+
+    def keep_hits(c):
+        att, dfn, fld = c["att"], c["dfn"], c["field"]
+        if att is None or dfn is None or att is dfn or g.gen not in (6, 7, 8, 9):
+            return
+        if (c["substitute"] or c["endure"] or c["weaken_berry"] or c["disguise"] or c["glaive"] or c["wonder"]
+                or c["zoroark"] or fld["weather_unknown"] or fld["magic_room"] or not att.boosts_known
+                or not dfn.boosts_known or att.transformed or dfn.transformed or att.dynamaxed or dfn.dynamaxed
+                or att.tera or dfn.tera):
+            return
+        for h in c["each"]:
+            if h["hp0"] is None or h["maxhp"] is None or h["hp1"] == 1:
+                continue
+            g.hits.append({
+                "gen": g.gen, "game": game_id, "turn": turn, "att_side": att.side, "def_side": dfn.side,
+                "att": c["att_view"], "dfn": c["dfn_view"], "move": c["move"], "crit": h["crit"],
+                "weather": fld["weather"], "terrain": fld["terrain"], "gravity": fld["gravity"],
+                "screens_def": fld["screens_def"], "hp_before": h["hp0"], "hp_after": h["hp1"], "maxhp": h["maxhp"],
+                "exact": g.exact_hp, "att_recoil_life_orb": c["life_orb_recoil"], "knock_off_item": c["knocked"],
+                "sticky_hold": c["sticky"]})
 
     for raw in lines:
         if not raw.startswith("|"):
@@ -309,6 +335,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             att = get_mon(*s) if s else None
             dfn = get_mon(*d) if d else None
             move = parts[3]
+            last_mover = (att, move)
             if turn_snap is not None and len(turn_actions) < 2 and s:
                 if "from" in tags and tags["from"] != "lockedmove":
                     turn_dirty = True        # a called / copied move: its priority is not the one on the move line
@@ -332,7 +359,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             if att is None or dfn is None or att is dfn or "miss" in tags:
                 ctx = None
                 continue
-            ctx = {"att": att, "dfn": dfn, "move": move, "plain": [], "crit": False, "hitcount": False,
+            ctx = {"att": att, "dfn": dfn, "move": move, "plain": [], "each": [], "crit_next": False, "crit": False, "hitcount": False,
                    "substitute": False, "endure": False, "weaken_berry": False, "disguise": False,
                    "life_orb_recoil": False, "hp_before": dfn.hp, "att_view": view(att), "dfn_view": view(dfn),
                    "glaive": dfn.glaive, "knocked": None, "sticky": False, "att_hp0": att.hp, "att_maxhp0": att.maxhp,
@@ -343,7 +370,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                    "wonder": "Wonder Room" in pseudo,
                    "zoroark": any(t.startswith(("Zoroark", "Zorua")) for t in g.teams["p1"] + g.teams["p2"])}
         elif cmd == "-crit" and ctx is not None:
-            ctx["crit"] = True
+            ctx["crit"] = ctx["crit_next"] = True
         elif cmd == "-hitcount" and ctx is not None:
             ctx["hitcount"] = True
         elif cmd == "-activate" and ctx is not None and len(parts) > 3:
@@ -386,8 +413,20 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                             h.item, h.item_gone = name, False
                     else:
                         h.ability = name
+            if m is not None and m.hp is not None and hp is not None and m.maxhp and not m.dynamaxed:
+                kind = from_tag
+                if kind is None and cmd == "-heal" and last_mover is not None and last_mover[0] is m:
+                    kind = "move: " + last_mover[1]
+                if kind:
+                    g.passive.append({"gen": g.gen, "side": m.side, "species": m.species, "kind": kind,
+                                      "heal": cmd == "-heal", "hp_before": m.hp, "hp_after": hp, "maxhp": m.maxhp,
+                                      "exact": g.exact_hp, "types": list(m.types) if m.types else None,
+                                      "status": m.status})
             if cmd == "-damage" and ctx is not None:
                 if from_tag is None and m is not None and m is ctx["dfn"]:
+                    ctx["each"].append({"hp0": m.hp, "hp1": hp if hp is not None else 0, "crit": ctx["crit_next"],
+                                        "maxhp": maxhp or m.maxhp})
+                    ctx["crit_next"] = False
                     ctx["plain"].append((m, hp if hp is not None else 0, maxhp or (m.maxhp if m else None)))
                 elif from_tag == "item: Life Orb" and m is ctx["att"]:
                     ctx["life_orb_recoil"] = True
@@ -539,7 +578,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     close_ctx()
     if illusion_seen and (g.observations or g.speed_events):
         g.skips["illusion (Zoroark/Zorua revealed)"] += len(g.observations)
-        g.observations, g.speed_events = [], []
+        g.observations, g.speed_events, g.hits, g.passive = [], [], [], []
     return g
 
 

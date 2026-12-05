@@ -1,0 +1,113 @@
+"""ev_solve: the damage engine against @smogon/calc, reading percent HP, the solver on sim battles with known spreads."""
+import test_support  # noqa: F401  (stdin guard)
+import gzip
+import json
+import os
+import tempfile
+import unittest
+
+import ev_infer as E
+import ev_solve
+import ev_truth
+import team_finder
+from team_reveals import extract_reveals, family
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class AgainstSmogonCalc(unittest.TestCase):
+    """50 values from the official @smogon/calc 0.12.0 (gens 8 and 9)."""
+
+    def test_every_case_matches(self):
+        with open(os.path.join(HERE, "fixtures", "smogon_calc_cases.json")) as fh:
+            cases = json.load(fh)
+        self.assertGreaterEqual(len(cases), 20)
+        for case in cases:
+            gen = case["gen"]
+            sides = []
+            for who, boosts in (("a", case["boosts"]), ("d", case["dboosts"])):
+                spec = case["aset" if who == "a" else "dset"]
+                ability = spec.get("ability")
+                iron = ability == "Iron Fist"
+                if ability in ("Infiltrator", "Flash Fire", "Iron Fist"):   # no effect on this case's damage
+                    ability = "Illuminate"
+                sides.append((E.Mon(species=case["att" if who == "a" else "dfn"], level=100, evs=spec.get("evs") or {},
+                                    ivs={}, nature=spec.get("nature") or "Hardy", item=spec.get("item"),
+                                    ability=ability, boosts=boosts or {}, full_hp=True), iron))
+            (att, iron), (dfn, _) = sides
+            field_ = E.Field_(weather=(case["weather"] or "").lower() or None,
+                              terrain=(case["terrain"] or "").lower() or None, reflect=case["screen"] == "def",
+                              light_screen=case["screen"] == "spd", knock_boost=case["move"] == "Knock Off"
+                              and bool(case["dset"].get("item")))
+            with self.subTest(att=case["att"], move=case["move"], dfn=case["dfn"]):
+                prep = ev_solve.prepare(gen, att, dfn, case["move"], field_, case["crit"],
+                                        iron and ev_solve.to_id(case["move"]) in ev_solve._IRON_FIST)
+                got = ev_solve.damage_values(prep, att.stat(gen, prep.a_stat), dfn.stat(gen, prep.d_stat))
+                self.assertEqual(sorted(got), case["damage"])
+
+
+class PercentHp(unittest.TestCase):
+    def test_window_holds_exactly_the_values_that_print_that_percent(self):
+        for max_hp in (252, 341, 404, 714):
+            shown = {h: (100 if h == max_hp else min(99, -(-100 * h // max_hp))) for h in range(1, max_hp + 1)}
+            for percent in set(shown.values()):
+                lo, hi = ev_solve.hp_window(percent, max_hp, False)
+                self.assertEqual([h for h, s in shown.items() if s == percent], list(range(lo, hi + 1)))
+
+    def test_no_evidence_leaves_the_stat_blank_and_invents_no_spread(self):
+        text = "\n".join(["|gen|8", "|player|p1|Alice|1", "|player|p2|Bob|2", "|poke|p1|Melmetal|",
+                          "|switch|p1a: Melmetal|Melmetal|100/100", "|switch|p2a: Blissey|Blissey|100/100"])
+        members = team_finder.aggregate([extract_reveals(text)["p1"]])
+        solution = ev_solve.solve_team(8, members, [{"replay_id": "a", "player": "Alice"}], {"a": text}.get)
+        paste = ev_solve.team_paste(members, solution)
+        self.assertIn("no evidence (left blank): HP, Atk, Def, SpA, SpD, Spe", paste)
+        self.assertNotIn("EVs:", paste)
+        self.assertNotIn("Nature", paste)
+
+
+def sim_team(player):
+    logs = {str(i): ev_truth.to_percent_log(b["log"]) for i, b in enumerate(player["battles"])}
+    matches, teams = [], []
+    for rid in logs:
+        reveals = extract_reveals(logs[rid])
+        wanted = {family(m["species"]) for m in player["team"]}
+        side = max(("p1", "p2"), key=lambda s: len({family(m["species"]) for m in reveals[s]} & wanted))
+        matches.append({"replay_id": rid, "player": reveals["players"][side]})
+        teams.append(reveals[side])
+    return team_finder.aggregate(teams), matches, logs
+
+
+class SimBattles(unittest.TestCase):
+    """Real simulator battles with random spreads: the true EV must be inside nearly every range shown."""
+
+    def test_ranges_hold_the_truth_and_spreads_are_legal_and_cached(self):
+        with gzip.open(os.path.join(HERE, "fixtures", "ev_truth_battles.json.gz")) as fh:
+            players = json.load(fh)["players"][:8]
+        shown = inside = 0
+        for player in players:
+            gen = player["gen"]
+            members, matches, logs = sim_team(player)
+            with tempfile.TemporaryDirectory() as cache:
+                solution = ev_solve.team_solution(gen, members, matches, logs.get, cache)
+                self.assertEqual(len(os.listdir(cache)), 1)
+                self.assertEqual(ev_solve.team_solution(gen, members, matches, lambda rid: None, cache),
+                                 json.loads(json.dumps(solution)))
+            for member in player["team"]:
+                found = solution.get(family(member["species"]))
+                if not found:
+                    continue
+                self.assertLessEqual(sum(found["evs"].values()), 508)
+                self.assertTrue(all(0 <= ev <= 252 and ev % 4 == 0 for ev in found["evs"].values()))
+                for stat, ev in member["evs"].items():
+                    r = found["ranges"][stat]
+                    if r["label"] == "no evidence":
+                        self.assertNotIn(stat, found["evs"])
+                        continue
+                    shown += 1
+                    inside += r["lo"] <= min(252, ev) // 4 * 4 <= r["hi"]
+        self.assertGreater(shown, 20)
+        self.assertGreaterEqual(inside / shown, 0.95)
+
+
+if __name__ == "__main__":
+    unittest.main()

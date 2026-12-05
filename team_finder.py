@@ -1,7 +1,8 @@
 """The "Team Finder" sheet: one row per distinct team of the scouted player (and their alts).
 
 Games are grouped by the six species (any order or lead). "Revealed only" is exactly what the cached replay logs
-showed; "paste" adds inferred EVs / nature and appears only when enough of the team was revealed. This module is
+showed; "paste" adds EVs solved from the team's games (ev_solve) and appears only when enough of the team was
+revealed. This module is
 used by every report, the Discord bot's included, so it knows nothing about the private team library: library
 matches are added by library_match.py, which only scout-cli imports.
 """
@@ -9,7 +10,9 @@ from __future__ import annotations
 
 import collections
 import logging
+import os
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -21,6 +24,7 @@ logger = logging.getLogger("scout.team_finder")
 
 SHEET = "Team Finder"
 PASTE_MIN_REVEALED = 0.8
+SOLVE_SECONDS = 8.0       # EV solving may add at most about this much to a report
 SLOTS = 6
 _CELL_LIMIT = 32000
 
@@ -105,31 +109,22 @@ def revealed_set(m: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def inferred_paste(row: Dict[str, Any], matches: List[Dict[str, Any]],
-                   fetch_log: Callable[[str], Optional[str]]) -> str:
-    """The full paste with inferred EVs / nature (ev_report), or "" for a generation the calculator lacks."""
-    import ev_report
-    results = {"format": row["format"], "target_player": row["players"], "confirmed": matches}
-    report = ev_report.collect(results, fetch_log)
-    if report.unsupported_gen:
+def inferred_paste(row: Dict[str, Any], matches: List[Dict[str, Any]], fetch_log: Callable[[str], Optional[str]],
+                   cache_dir: Optional[str] = None, deadline: Optional[float] = None) -> str:
+    """The full paste with EVs solved from the team's games (ev_solve), or "" for a generation the calculator lacks."""
+    import ev_infer
+    import ev_solve
+    if row["gen"] not in ev_infer.SUPPORTED_GENS:
         return ""
-    by = {s.species: s for s in report.species}
-    blocks = [f"// {ev_report.INFERRED_HEADER}"]
-    for m in row["members"]:
-        shown = {"item": m["items"].most_common(1)[0][0] if m["items"] else None,
-                 "ability": m["abilities"].most_common(1)[0][0] if m["abilities"] else None,
-                 "tera_type": m["teras"].most_common(1)[0][0] if m["teras"] else None,
-                 "moves": [v for v, _ in m["moves"].most_common(4)]}
-        key = ev_report.ev_log.base_species
-        sr = next((s for name, s in by.items() if family(name) == m["family"] or name == key(m["species"])), None)
-        if sr is None:                          # never brought: nothing to infer from
-            blocks.append(revealed_set(m) + "\n// never sent out: nothing to infer")
-            continue
-        blocks.append(ev_report.set_paste(sr, game=shown).replace(f"// {ev_report.INFERRED_HEADER}\n", ""))
-    return "\n\n".join(blocks)
+    solution = ev_solve.team_solution(row["gen"], row["members"], matches, fetch_log, cache_dir, deadline)
+    if solution is None:                        # out of time before this team: the sets, with no EVs at all
+        return "\n\n".join([ev_solve.HEADER, "// EVs not worked out (time limit); a later run will add them"]
+                             + [ev_solve.set_text(m, None, row["gen"]) for m in row["members"]])
+    return ev_solve.team_paste(row["members"], solution, row["gen"])
 
 
-def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]]) -> Dict[str, Any]:
+def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]],
+          cache_dir: Optional[str] = None) -> Dict[str, Any]:
     """Rows sorted by games (most used first). Every confirmed game counts, forfeits included."""
     player = results.get("target_player") or "?"
     groups: Dict[Any, List[Dict[str, Any]]] = collections.OrderedDict()
@@ -139,7 +134,7 @@ def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]]) ->
         key = (fmt, frozenset(family(m["species"]) for m in team))
         groups.setdefault(key, []).append({"match": match, "team": team})
 
-    rows = []
+    rows, to_solve = [], []
     for (fmt, species), games in groups.items():
         matches = [g["match"] for g in games]
         members = aggregate([g["team"] for g in games])
@@ -158,27 +153,35 @@ def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]]) ->
         if len(members) != SLOTS:
             row["paste_note"] = f"only {len(members)} species seen" if members else "no team seen in the log"
         elif row["fraction"] >= PASTE_MIN_REVEALED:
-            try:
-                row["paste"] = inferred_paste(row, matches, fetch_log)
-                if not row["paste"]:
-                    row["paste_note"] = f"EV inference does not support gen {row['gen']}"
-            except Exception as exc:   # inference is an extra: it must never cost the sheet
-                logger.warning("EV inference failed for a team: %s", type(exc).__name__)
-                row["paste_note"] = "EV inference failed"
+            to_solve.append((row, matches))
         else:
             row["paste_note"] = (f"{row['fraction']:.0%} of moves/items{'/Tera' if row['gen'] == 9 else ''} revealed"
                                  f" (needs {PASTE_MIN_REVEALED:.0%})")
         rows.append(row)
     rows.sort(key=lambda r: r["last"], reverse=True)
     rows.sort(key=lambda r: r["games"], reverse=True)      # stable: most recent first among equals
+    deadline = time.monotonic() + SOLVE_SECONDS            # one budget for the report; most used teams go first
+    for row, matches in sorted(to_solve, key=lambda item: -item[0]["games"]):
+        try:
+            row["paste"] = inferred_paste(row, matches, fetch_log, cache_dir, deadline)
+            if not row["paste"]:
+                row["paste_note"] = f"EV inference does not support gen {row['gen']}"
+        except Exception as exc:   # inference is an extra: it must never cost the sheet
+            logger.warning("EV inference failed for a team: %s", type(exc).__name__)
+            row["paste_note"] = "EV inference failed"
     return {"player": player, "rows": rows, "library": False}
+
+
+def cache_dir_for(db_path: str) -> str:
+    """Solved teams are kept next to the database, one small file each."""
+    return os.path.join(os.path.dirname(os.path.abspath(db_path)), "solver_cache")
 
 
 def attach(results: Dict[str, Any], db_path: str) -> Dict[str, Any]:
     """results plus "team_finder", read from the cached logs (read-only). On any failure: results unchanged."""
     try:
         import ev_report
-        return dict(results, team_finder=build(results, ev_report.db_log_fetcher(db_path)))
+        return dict(results, team_finder=build(results, ev_report.db_log_fetcher(db_path), cache_dir_for(db_path)))
     except Exception as exc:
         logger.warning("Team Finder skipped: %s: %s", type(exc).__name__, exc)
         return results
