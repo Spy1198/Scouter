@@ -9,6 +9,7 @@ import os
 import re
 
 from alt_names import is_plausible_alt_name
+from alt_override import LABEL as OVERRIDE_LABEL, guard_overrides
 import sys
 import json
 import logging
@@ -487,6 +488,18 @@ def run_pipeline(
         if cached_player_posts:
             forum_posts = cached_player_posts
 
+    # Forum pairings may override "another scouted player" for a name that was only ever scouted by itself
+    # (alt_override). Checked after the crawl, so this run's posts count; nothing is stored.
+    overrides = {} if dry_run or not db else guard_overrides(db, player, protected_map, exclude_ids | user_alt_ids)
+    for cid, info in overrides.items():
+        protected_map.pop(cid, None)
+        protected_ids.discard(cid)
+        blocked_alts.pop(cid, None)
+        bot_alt_ids.discard(cid)
+        discovered_alts[cid] = info["name"]
+        logger.info(f"'{info['name']}' merged: {OVERRIDE_LABEL}, {info['threads']} pairing threads")
+    bot_alt_rows = [r for r in bot_alt_rows if r["alt_id"] not in overrides]
+
     # Also add opponent-authored posts with replay links from matching thread pairings
     existing_post_ids = {p.get("post_id") for p in forum_posts if p.get("post_id")}
     known_target_ids = {cid for cid in discovered_alts.keys() if cid}
@@ -551,7 +564,7 @@ def run_pipeline(
             if row.get("source") != "pairing":
                 continue
             rid_ = row["alt_id"]
-            trusted_ids = [c for c in discovered_alts if c != rid_ and c not in bot_alt_ids | user_alt_ids]
+            trusted_ids = [c for c in discovered_alts if c != rid_ and c not in bot_alt_ids | user_alt_ids | set(overrides)]
             ok_, ev_ = forum_linked_support(
                 row["alt_name"], player, [c for c in discovered_alts if c != rid_], all_pairing_posts, db,
                 removed_now, trusted_ids=trusted_ids, thread_titles=titles_by_thread or None,
@@ -585,6 +598,7 @@ def run_pipeline(
 
     # Bot alts (opt-in): stored in bot_alts, applied in memory only, never written to player_alts.
     alt_origins: Dict[str, Dict[str, Any]] = {}  # how each alt was first attached in this run's alt rounds
+    alt_origins.update({cid: {"rule": OVERRIDE_LABEL} for cid in overrides})
     bot_search_cache: Dict[str, List[Dict[str, Any]]] = {}
     bot_search_truncated: Dict[str, bool] = {}
     alt_stats: Dict[str, Any] = {}  # shared budget of discovery pass one and the post-fetch pass two
@@ -593,7 +607,7 @@ def run_pipeline(
         if not dry_run:
             # Only the real discoverer takes the extra arguments; injected test doubles are called as before.
             extra_discover = ({"stats": alt_stats, "forum_alias_ids": list(forum_alias_map),
-                               "untrusted_ids": sorted(bot_alt_ids | user_alt_ids)}
+                               "untrusted_ids": sorted(bot_alt_ids | user_alt_ids | set(overrides))}
                               if alt_discoverer is None else {})
             decisions = (alt_discoverer or discover_bot_alts)(
                 target=player,
@@ -689,7 +703,7 @@ def run_pipeline(
 
         # Run intermediate classification pass to discover new alts
         classifier_known = [name for cid, name in discovered_alts.items()
-                            if cid not in auto_alt_ids and cid not in bot_alt_ids]
+                            if cid not in auto_alt_ids and cid not in bot_alt_ids and cid not in overrides]
         classifier = MatchClassifier(
             target_player=player,
             db=db,
@@ -701,7 +715,7 @@ def run_pipeline(
             origin_hints=alt_origins,
             ignore_stored=ignore_stored_alts,
         )
-        for aid in sorted(auto_alt_ids | bot_alt_ids):
+        for aid in sorted(auto_alt_ids | bot_alt_ids | set(overrides)):
             if aid in discovered_alts:
                 classifier.add_alt(discovered_alts[aid], persist=False)
 
@@ -863,7 +877,7 @@ def run_pipeline(
     # -------------------------------------------------------------
     _t_classify = time.monotonic()
     classifier_known = [name for cid, name in discovered_alts.items()
-                        if cid not in auto_alt_ids and cid not in bot_alt_ids]
+                        if cid not in auto_alt_ids and cid not in bot_alt_ids and cid not in overrides]
     final_classifier = MatchClassifier(
         target_player=player,
         db=db,
@@ -891,6 +905,9 @@ def run_pipeline(
                 else:
                     if cand_cid in final_classifier.scouted_alts and cand_cid not in final_classifier.user_alts:
                         print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
+
+    for cid, info in sorted(overrides.items()):
+        final_classifier.add_alt(info["name"], persist=False, origin={"rule": OVERRIDE_LABEL})
 
     for row in bot_alt_rows:
         final_classifier.add_alt(row["alt_name"], persist=False,  # never written to player_alts
@@ -949,6 +966,11 @@ def run_pipeline(
             if t_title and t_title not in m.get("why_it_counts", ""):
                 base_why = m.get("why_it_counts") or f"Player '{m.get('player')}' matches target player '{player}'"
                 m["why_it_counts"] = f"{base_why}; found in thread '{t_title}'"
+
+    for m in confirmed:
+        player_ids = {to_id(m.get("player")), to_id(strip_clan_tag(m.get("player") or ""))}
+        if player_ids & set(overrides):
+            m["why_it_counts"] = f"{OVERRIDE_LABEL}: {m.get('why_it_counts', '')}"
 
     thread_filter_info = None
     if thread_include:
@@ -1035,6 +1057,8 @@ def run_pipeline(
             "alts": len(alts_list),
         },
     }
+    if overrides:
+        res["guard_overrides"] = [overrides[cid] for cid in sorted(overrides)]
     if not include_usage_threads:
         usage_ids = set(crawl_results.get("usage_thread_ids") or [])
         if db:

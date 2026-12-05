@@ -96,6 +96,8 @@ Commands (all answer privately to the person who used them, except the report it
 
 **Manual alts:** `alts` takes comma-separated Showdown names you know are the player's (scout-cli: `--alt NAME`, repeatable). Their games count as confirmed, labelled `manual alt` in "Why it counts". This also works for a name the scouter otherwise refuses to merge because it was scouted as its own player. It applies to that run only (nothing is stored), and a report made without the same alts is not reused.
 
+**Guard override:** a name that was once scouted on its own is normally never merged into another player. It is merged, without `alts`, only when that earlier record holds nothing but the name, the forum pairings in at least 2 threads put it against the target's opponent, no thread contradicts that, and no other player has it as an alt. Its games say `inferred (guard override)` in "Why it counts" and it is marked in Player Resume. Nothing is stored. `scout-cli --exclude-alt NAME` keeps it out, and a manual alt takes precedence.
+
 **Who is an owner:** the Discord user IDs in `SCOUT_ALLOWED_USER_IDS` in `bot.env`. **Who is a role member:** anyone with the role whose ID is in `SCOUT_ROLE_ID` (the Scouter role) **(branch bot-roles)**.
 
 Limits for role members (owners are exempt from all of them) **(branch bot-roles)**:

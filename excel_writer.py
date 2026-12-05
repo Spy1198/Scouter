@@ -276,6 +276,7 @@ def build_player_resume(ws, results: dict) -> None:
     target_player = results.get("target_player") or ""
     tier = results.get("format") or ""
     alts = results.get("scouted_alts") or []
+    overridden = {o.get("name") for o in results.get("guard_overrides") or []}
     if isinstance(alts, list):
         formatted_alts = []
         for a in alts:
@@ -289,6 +290,9 @@ def build_player_resume(ws, results: dict) -> None:
                     formatted_alts.append(str(name))
             else:
                 formatted_alts.append(str(a))
+            name = a.get("name", "") if isinstance(a, dict) else str(a)
+            if name in overridden:
+                formatted_alts[-1] = f"{name} [inferred (guard override)]"
         alts_str = ", ".join(formatted_alts)
     else:
         alts_str = str(alts)

@@ -1,0 +1,102 @@
+"""Guard override: forum pairings may merge a name that was only ever scouted by itself (alt_override)."""
+import test_support  # noqa: F401  (stdin guard)
+import os
+import tempfile
+import unittest
+
+import openpyxl
+
+import alt_override
+from db import ScoutingDB
+from excel_writer import build_workbook
+from pipeline import run_pipeline
+from test_pipeline import _make_mock_replay_log
+
+ALT = "you ember"
+URL = "https://replay.pokemonshowdown.com/"
+
+
+class Case(unittest.TestCase):
+    """The Embery case: pairings say "Me Ember vs X", the replays show "you ember vs X"."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = ScoutingDB(os.path.join(self.tmp.name, "t.db"))
+        self.db.upsert_bot_alt("Embery", "Me Ember", "meember", "title", "candidate", {})   # forum name
+        self.db.save_player_alt(ALT, ALT)                                                  # an earlier scout of the name
+        self.thread("1", "OST Round 1", "Me Ember vs Bob", ALT, "Bob")
+        self.thread("2", "OST Round 2", "Carol vs Me Ember", "Carol", ALT)
+
+    def thread(self, tid, title, pairing, p1, p2):
+        rid = f"smogtours-gen9ou-90{tid}"
+        self.db.save_replay(rid, "gen9ou", 1776000000 + int(tid), [p1, p2], p1, _make_mock_replay_log(p1, p2, winner=p1))
+        self.db.save_thread(tid, title, f"/forums/threads/t.{tid}/", 1776000000)
+        for pid, author, text, links in ((f"{tid}a", "Host", pairing, []), (f"{tid}b", "Bob", "gg", [URL + rid])):
+            self.db.save_post(post_id=pid, thread_id=tid, author=author, date="2026-04-01", content=text,
+                              replay_links=links, round_label="Round 1", text_raw=text)
+
+    def run_it(self, **kw):
+        return run_pipeline(player="Embery", format_tier="gen9ou", db=self.db, auto_confirm=True,
+                            search_fetcher=lambda **k: self.db.find_cached_replays_for_players(
+                                {"".join(c for c in k["player"].lower() if c.isalnum())}, "gen9ou", 0),
+                            log_fetcher=lambda *a, **k: {}, **kw)
+
+    def blocked(self):
+        res = self.run_it()
+        self.assertNotIn("guard_overrides", res)
+        self.assertNotIn(ALT, {m["player"] for m in res["confirmed"]})
+
+    def test_merged_labelled_listed_and_not_stored(self):
+        for kw in ({}, {"bot_alts": True, "alt_discoverer": lambda **k: []}):
+            res = self.run_it(**kw)
+            self.assertEqual(res["guard_overrides"], [{"name": ALT, "threads": 2}])
+            self.assertEqual(len(res["confirmed"]), 2)
+            self.assertTrue(all(m["why_it_counts"].startswith("inferred (guard override): ") for m in res["confirmed"]))
+            self.assertNotIn(ALT, self.db.get_player_alts("Embery"))
+            self.assertEqual({r["id"]: r["origin"]["rule"] for r in res["alt_report"]}["youember"],
+                             "inferred (guard override)")
+        wb = openpyxl.load_workbook(build_workbook(res, out_dir=self.tmp.name))
+        cells = [str(c.value) for row in wb["Player Resume"].iter_rows() for c in row]
+        self.assertTrue(any("you ember [inferred (guard override)]" in c for c in cells))
+
+    def test_a_record_with_its_own_alts_stays_blocked(self):
+        self.db.save_player_alt(ALT, "Someone Else")
+        self.blocked()
+
+    def test_a_record_with_a_forum_name_stays_blocked(self):
+        self.db.upsert_bot_alt(ALT, "Old Forum Name", "oldforumname", "title", "candidate", {})
+        self.blocked()
+
+    def test_one_thread_is_not_enough(self):
+        self.db.save_post(post_id="2a", thread_id="2", author="Host", date="2026-04-01", content="Dan vs Eve",
+                          replay_links=[], round_label="Round 1", text_raw="Dan vs Eve")
+        self.blocked()
+
+    def test_a_contradicting_thread_blocks(self):
+        self.thread("3", "OST Round 3", "Me Ember vs Dan\nEve vs Frank", ALT, "Eve")   # Eve was playing Frank
+        self.blocked()
+
+    def test_the_name_paired_as_its_own_entrant_blocks(self):
+        self.thread("3", "OST Round 3", "you ember vs Frank", ALT, "Frank")
+        self.blocked()
+
+    def test_another_players_alt_stays_blocked(self):
+        self.db.save_player_alt("Third", ALT)
+        self.blocked()
+
+    def test_roundup_threads_are_not_evidence(self):
+        self.db.save_thread("2", "OST VI - Replays", "/forums/threads/t.2/", 1776000000)
+        self.blocked()
+
+    def test_manual_alt_wins_and_excluded_stays_out(self):
+        res = self.run_it(user_alts=[ALT])
+        self.assertNotIn("guard_overrides", res)
+        self.assertTrue(all(m["why_it_counts"].startswith("manual alt") for m in res["confirmed"]))
+        self.assertEqual(self.run_it(exclude_alts=[ALT])["confirmed"], [])
+        self.db.upsert_bot_alt("Embery", ALT, "youember", "pairing", "removed", {})
+        self.assertEqual(alt_override.guard_overrides(self.db, "Embery", {"youember": alt_override.GUARD_REASON}), {})
+
+
+if __name__ == "__main__":
+    unittest.main()
