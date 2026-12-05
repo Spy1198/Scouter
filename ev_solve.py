@@ -29,7 +29,7 @@ import ev_infer as E
 import ev_log
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 2
+VERSION = 3
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -179,7 +179,16 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
     if name == "Knock Off":
         if obs.get("sticky_hold"):
             raise E.Unsupported("Knock Off against Sticky Hold")
-        dfn["item"], dfn["item_gone"] = obs.get("knock_off_item"), not obs.get("knock_off_item")
+        knocked = obs.get("knock_off_item")
+        if not knocked and not dfn.get("item_gone"):
+            # the log only names Knock Off when it removes something it can show: not on a KO, nor when the hit
+            # popped an Air Balloon first. The 1.5x power applied all the same.
+            if dfn.get("item") == "Air Balloon":
+                knocked = dfn["item"]
+            elif obs["hp_after"] <= 0:
+                raise E.Unsupported("Knock Off KO: whether the target held an item is not shown")
+        dfn["item"], dfn["item_gone"] = knocked, not knocked
+        obs = dict(obs, knock_off_item=knocked)
     work = dict(obs, att=att, dfn=dfn)
     a_opts, d_opts = E._variants(gen, work, move, physical)
     field_ = E._field_of(work)
@@ -424,6 +433,23 @@ class Solver:
         self.seen["spe"] += result.informative
         self.counts["speed"] += result.informative
 
+    def allowed(self) -> Dict[str, List[int]]:
+        """Exactly what is still possible, for stats with evidence: HP as EVs, the others as final stat values."""
+        out = {}
+        for stat in STATS:
+            if not self.seen[stat]:
+                continue
+            if stat == "hp":
+                out[stat] = [ev for ev, ok in zip(EVS, self.hp_ok) if ok]
+            elif stat in self.masks:
+                mask = 0
+                for ok, m in zip(self.hp_ok, self.masks[stat]):
+                    mask |= m if ok else 0
+                out[stat] = [v for i, v in enumerate(self.values[stat]) if mask >> i & 1]
+            else:
+                out[stat] = [v for i, v in enumerate(self.values[stat]) if self.masks_off[stat] >> i & 1]
+        return out
+
     # ---- answers
     def _index(self, stat: str, ev: int, mult: float) -> int:
         return bisect_left(self.values[stat], _stat_value(self.gen, self.species, stat, ev, mult, self.level))
@@ -660,7 +686,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
         ranges = solver.ranges()
         picked = solver.pick() if any(r["label"] != "no evidence" for r in ranges.values()) else None
         known = [s for s in STATS if ranges[s]["label"] != "no evidence"]
-        out[fam] = {"species": species, "ranges": ranges, "counts": dict(solver.counts),
+        out[fam] = {"species": species, "ranges": ranges, "counts": dict(solver.counts), "allowed": solver.allowed(),
                     "nature": picked[0] if picked else None,
                     "evs": {s: picked[1][s] for s in known} if picked else {}}
     return out
@@ -694,7 +720,8 @@ def range_text(solution: dict) -> str:
     return "\n".join(lines)
 
 
-def set_text(member: dict, solution: Optional[dict], gen: Optional[int] = None) -> str:
+def head_lines(member: dict, gen: Optional[int] = None) -> List[str]:
+    """Name, item, ability and Tera type as the replays showed them."""
     first = lambda counter: counter.most_common(1)[0][0] if counter else None
     item, ability, tera = (first(member[k]) for k in ("items", "abilities", "teras"))
     lines = [f"{member['species']} @ {item}" if item else member["species"]]
@@ -709,11 +736,20 @@ def set_text(member: dict, solution: Optional[dict], gen: Optional[int] = None) 
             lines.append(f"Ability: {only[0]}  // only one possible")
     if tera:
         lines.append(f"Tera Type: {tera}")
+    return lines
+
+
+def move_lines(member: dict) -> List[str]:
+    return [f"- {move}" for move, _ in member["moves"].most_common(4)]
+
+
+def set_text(member: dict, solution: Optional[dict], gen: Optional[int] = None) -> str:
+    lines = head_lines(member, gen)
     if solution and solution["evs"]:
         lines.append("EVs: " + " / ".join(f"{solution['evs'][s]} {LABEL[s]}" for s in STATS if s in solution["evs"]))
         if solution["nature"]:
             lines.append(f"{solution['nature']} Nature")
-    lines += [f"- {move}" for move, _ in member["moves"].most_common(4)]
+    lines += move_lines(member)
     lines.append(range_text(solution) if solution else "// EVs: left blank")
     return "\n".join(lines)
 

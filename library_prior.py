@@ -1,0 +1,180 @@
+"""Typical spreads from the PRIVATE team library for the Team Finder paste, kept inside what the replays prove.
+
+Imported by scout-cli (--use-team-library) only, never by the bot. For each Pokemon of a solved team, the prior is the
+EV spreads and natures that library teams of the same format give a set compatible with what was revealed, counted
+once per distinct team. Spreads the EV solver rules out are dropped; the solver's ranges are never changed.
+Every EV / nature line says how it is known: proven (locked by evidence), constrained (inside the feasible range)
+or typical (library prior, not proven).
+"""
+from __future__ import annotations
+
+import collections
+import math
+from typing import Any, Dict, List, Optional, Tuple
+
+import ev_infer as E
+import ev_log
+import ev_solve
+import library_match
+import team_library
+from team_reveals import family
+
+CLOSE = 0.6          # another spread this share as popular as the first is shown as an alternative
+SHOWN = 3
+HEADER = "// EVs / natures marked typical come from your library, not from the replays: not proven"
+
+Spread = Tuple[str, Tuple[int, ...]]        # (nature or "" for neutral, EVs in STATS order)
+
+
+def index(teams: List[team_library.Team], fmt: str) -> Dict[str, List[Tuple[int, Dict[str, Any]]]]:
+    """family -> [(team number, set)] for every library team of this format."""
+    out: Dict[str, List[Tuple[int, Dict[str, Any]]]] = collections.defaultdict(list)
+    for number, team in enumerate(teams):
+        if team.format == fmt:
+            for s in team.sets:
+                out[family(s["species"])].append((number, s))
+    return out
+
+
+def spread_of(s: Dict[str, Any]) -> Optional[Spread]:
+    evs = s.get("evs") or {}
+    if not evs:
+        return None                         # the library does not say
+    nature = s.get("nature") or ""
+    try:
+        if nature:
+            plus, minus = E.nature_effect(nature)
+            if plus == minus:
+                nature = ""                 # all neutral natures are the same spread
+    except E.Unsupported:
+        return None
+    return nature, tuple(min(252, int(evs.get(k, 0))) // 4 * 4 for k in ev_solve.STATS)
+
+
+def prior(member: Dict[str, Any], entries: List[Tuple[int, Dict[str, Any]]]) -> collections.Counter:
+    """Spread -> number of distinct library teams with it, over sets that fit everything the replays revealed."""
+    seen = set()
+    for number, s in entries:
+        spread = spread_of(s)
+        if spread is not None and library_match.compatible(member, s):
+            seen.add((number, spread))
+    return collections.Counter(spread for _, spread in seen)
+
+
+def _mult(nature: str, stat: str) -> float:
+    return E.nature_mult(nature, stat) if nature else 1.0
+
+
+def fits(spread: Spread, solution: Dict[str, Any], gen: int) -> bool:
+    """Is this spread inside everything the solver proved? Stat by stat, plus the nature when only one is possible."""
+    nature, evs = spread
+    if solution.get("nature"):
+        want, got = E.nature_effect(solution["nature"]), E.nature_effect(nature) if nature else (None, None)
+        if (want if want[0] != want[1] else (None, None)) != got:
+            return False
+    species = ev_log.base_species(solution["species"])
+    for stat, ev in zip(ev_solve.STATS, evs):
+        allowed = solution.get("allowed", {}).get(stat)
+        if allowed is None:
+            continue
+        value = ev if stat == "hp" else ev_solve._stat_value(gen, species, stat, ev, _mult(nature, stat), 100)
+        if value not in allowed:
+            return False
+    return True
+
+
+def choose(counts: collections.Counter, solution: Dict[str, Any], gen: int) -> List[Tuple[Spread, int]]:
+    """The most popular spreads that fit the evidence: the first, plus any close behind it."""
+    fitting = sorted(((n, spread) for spread, n in counts.items() if fits(spread, solution, gen)),
+                     key=lambda item: (-item[0], item[1]))
+    if not fitting:
+        return []
+    needed = math.ceil(CLOSE * fitting[0][0])
+    return [(spread, n) for n, spread in fitting if n >= needed][:SHOWN]
+
+
+def _evs_text(evs: Tuple[int, ...]) -> str:
+    return " / ".join(f"{ev} {ev_solve.LABEL[s]}" for s, ev in zip(ev_solve.STATS, evs) if ev) or "none"
+
+
+def _stat_label(stat: str, solution: Dict[str, Any]) -> str:
+    r = solution["ranges"][stat]
+    if r["label"] == "no evidence":
+        return ""
+    span = f"{r['lo']}-{r['hi']}" if r["lo"] != r["hi"] else str(r["lo"])
+    if "stat" in r:
+        span += f", stat {r['stat'][0]}-{r['stat'][1]}"
+    return f"proven (locked {span})" if r["label"] == "locked" else f"constrained (feasible {span})"
+
+
+def block(member: Dict[str, Any], solution: Optional[Dict[str, Any]], counts: collections.Counter, gen: int,
+          fmt: str, has_format: bool) -> str:
+    if solution is None:
+        return ev_solve.set_text(member, None, gen)
+    chosen = choose(counts, solution, gen) if has_format else []
+    lines = ev_solve.head_lines(member, gen)
+    notes: List[str] = []
+    total = sum(counts.values())
+    if chosen:
+        (nature, evs), n = chosen[0]
+        lines.append(f"EVs: {_evs_text(evs)}")
+        if nature:
+            lines.append(f"{nature} Nature")
+        notes.append(f"// spread: typical (library prior, not proven), {n} of {total} matching library team(s)")
+        for stat, ev in zip(ev_solve.STATS, evs):
+            proved = _stat_label(stat, solution)
+            if ev or proved:
+                how = proved or f"typical (not proven), {n} library team(s)"
+                notes.append(f"//   {ev} {ev_solve.LABEL[stat]}: {how}")
+        name = nature or "neutral"
+        how = "proven (the only nature the evidence allows)" if solution.get("nature") else \
+            f"typical (not proven), {n} library team(s)"
+        notes.append(f"//   {name} nature: {how}")
+        for (other_nature, other_evs), other_n in chosen[1:]:
+            notes.append(f"// alternative, typical (not proven): {_evs_text(other_evs)}, "
+                         f"{other_nature or 'neutral'} nature, {other_n} library team(s)")
+    else:
+        if not has_format:
+            notes.append(f"// no library data for {fmt}")
+        elif total:
+            notes.append(f"// no library spread fits the evidence ({total} matching library team(s))")
+        else:
+            notes.append("// no library set with these moves / item / ability for this Pokemon")
+        if solution["evs"]:                      # the solver's own answer, never a template
+            lines.append("EVs: " + " / ".join(f"{solution['evs'][s]} {ev_solve.LABEL[s]}"
+                                              for s in ev_solve.STATS if s in solution["evs"]))
+            if solution.get("nature"):
+                lines.append(f"{solution['nature']} Nature")
+            notes.append("// the solver's most likely spread:")
+            notes += [f"//   {solution['evs'][s]} {ev_solve.LABEL[s]}: {_stat_label(s, solution)}"
+                      for s in ev_solve.STATS if s in solution["evs"]]
+    ranges = [x for x in ev_solve.range_text(solution).split("\n") if not x.startswith("// nature:")]
+    return "\n".join(lines + ev_solve.move_lines(member) + notes + ranges)
+
+
+def team_paste(row: Dict[str, Any], by_family: Dict[str, List[Tuple[int, Dict[str, Any]]]]) -> str:
+    gen, solution = row["gen"], row["solution"]
+    blocks = [ev_solve.HEADER, HEADER]
+    if not by_family:
+        blocks.append(f"// no library data for {row['format']}")
+    for m in row["members"]:
+        blocks.append(block(m, solution.get(m["family"]), prior(m, by_family.get(m["family"], [])), gen,
+                            row["format"], bool(by_family)))
+    return "\n\n".join(blocks)
+
+
+def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any]:
+    """A copy of the annotated Team Finder data with library priors in the paste column.
+
+    Rows that matched exactly one library team keep that team's paste; rows without a solved paste are left alone."""
+    indexes: Dict[str, Dict[str, List[Tuple[int, Dict[str, Any]]]]] = {}
+    rows = []
+    for row in data["rows"]:
+        row = dict(row)
+        if row.get("paste") and row.get("solution") and row.get("library_matches") != 1:
+            fmt = row["format"]
+            if fmt not in indexes:
+                indexes[fmt] = index(teams, fmt)
+            row["paste"] = team_paste(row, indexes[fmt])
+        rows.append(row)
+    return dict(data, rows=rows)

@@ -16,7 +16,7 @@ import library_match
 import team_library as L
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PRIVATE = {"team_library", "library_match", "library_cli"}
+PRIVATE = {"team_library", "library_match", "library_cli", "library_prior"}
 
 
 def paste(species, item="Leftovers", moves=("Protect", "Toxic", "Recover", "Surf")):

@@ -46,6 +46,31 @@ class AgainstSmogonCalc(unittest.TestCase):
                 self.assertEqual(sorted(got), case["damage"])
 
 
+class KnockOff(unittest.TestCase):
+    def obs(self, **change):
+        view = lambda species, item=None: {"species": species, "level": 100, "item": item, "item_gone": False,
+                                           "ability": None, "status": None, "boosts": dict.fromkeys(
+                                               ("atk", "def", "spa", "spd", "spe"), 0), "types": None, "hp": 100,
+                                           "maxhp": 100, "repeat": 0, "forced_grounded": False, "lifted": False}
+        base = {"gen": 9, "game": "g", "move": "Knock Off", "crit": False, "weather": None, "terrain": None,
+                "gravity": False, "screens_def": [], "hp_before": 100, "hp_after": 59, "maxhp": 100, "exact": False,
+                "att_recoil_life_orb": False, "knock_off_item": None, "sticky_hold": False,
+                "att": view("Clefable", "Leftovers"), "dfn": view("Ceruledge")}
+        if "item" in change:
+            base["dfn"] = view("Ceruledge", change.pop("item"))
+        return dict(base, **change)
+
+    def power(self, obs):
+        return ev_solve.make_hit(obs, False).preps[0][0].bp
+
+    def test_a_popped_air_balloon_still_gave_the_boost(self):
+        self.assertGreater(self.power(self.obs(item="Air Balloon")), self.power(self.obs()))
+
+    def test_a_ko_with_an_unknown_item_is_not_used(self):
+        with self.assertRaises(E.Unsupported):
+            ev_solve.make_hit(self.obs(hp_after=0), False)
+
+
 class PercentHp(unittest.TestCase):
     def test_window_holds_exactly_the_values_that_print_that_percent(self):
         for max_hp in (252, 341, 404, 714):

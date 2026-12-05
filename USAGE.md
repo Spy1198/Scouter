@@ -69,6 +69,8 @@ The library is your own teams, in `teams_library/` (never committed; the bot can
 - `./scout-cli library-scan <folder>`: lists pastes found in a folder and copies them in only after you answer `y`. Originals are not changed.
 - `./scout-cli PLAYER FORMAT --use-team-library`: also writes a second report under `output/private_library/` with a "library match" column. One match fills the paste, marking what came from the library; several matches are listed and nothing is filled. Do not share that file.
 
+With `--use-team-library`, teams that do not match exactly one library team get typical spreads in that private report's "paste (inferred)" column: what library teams of the same format give a set that fits everything revealed, with spreads the replays rule out removed. Each EV / nature line says `proven`, `constrained` or `typical (not proven)` with the number of library teams behind it. No library teams for the format: `no library data for <format>`.
+
 ## 3. The Discord bot
 
 Start it with `./scouter-start` (it refuses to start a second copy and keeps the machine awake). `./scouter-start --dry-run` only shows what it would run.

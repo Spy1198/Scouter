@@ -120,6 +120,7 @@ def inferred_paste(row: Dict[str, Any], matches: List[Dict[str, Any]], fetch_log
     if solution is None:                        # out of time before this team: the sets, with no EVs at all
         return "\n\n".join([ev_solve.HEADER, "// EVs not worked out (time limit); a later run will add them"]
                              + [ev_solve.set_text(m, None, row["gen"]) for m in row["members"]])
+    row["solution"] = solution                  # not shown by itself; scout-cli's private report builds on it
     return ev_solve.team_paste(row["members"], solution, row["gen"])
 
 
