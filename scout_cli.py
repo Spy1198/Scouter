@@ -365,6 +365,9 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     p.add_argument("--alt", action="append", default=[], metavar="NAME",
                    help="a Showdown name you know is the player's; its games count as confirmed, labelled "
                         "'manual alt' (repeatable, comma-separated; this run only)")
+    p.add_argument("--include-probable", action="store_true",
+                   help="also count the probable alts that are normally only listed, labelled "
+                        "'probable alt (unconfirmed)'")
     p.add_argument("--exclude-alt", action="append", default=[], metavar="NAME",
                    help="never treat NAME as an alt of the player in this run (repeatable, comma-separated); "
                         "stored alt rows are kept, only skipped")
@@ -498,7 +501,7 @@ def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any
         request = validate_request(
             args.player, args.format, args.since, None if args.subforums.strip().lower() in ("", "all") else args.subforums,
             format_filter=not args.no_format_filter, entries=entries, time_limit="Until done",
-            alts=",".join(args.alt))
+            alts=",".join(args.alt), include_probable=args.include_probable)
     except ValidationError as e:
         out.write(f"scout-cli: {e}\n")
         return EXIT_USAGE
@@ -507,6 +510,7 @@ def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any
     console.say(f"scout-cli: {request.player} {request.format} since {request.since}, "
                 f"subforums {'all' if request.tour is None else ','.join(request.tour)}"
                 + (f", manual alts: {', '.join(request.alts)}" if request.alts else "")
+                + (", probable alts counted" if request.include_probable else "")
                 + (", cache-only" if args.cache_only else ""))
     console.say(f"settings: {settings.describe()}")
     console.say(f"log: {console.log_path}")

@@ -28,7 +28,7 @@ LABEL = "inferred (guard override)"
 GUARD_REASON = "another scouted player"      # the only protection this may override
 
 
-def _ids(name: Any) -> Set[str]:
+def name_ids(name: Any) -> Set[str]:
     return {to_id(name), to_id(strip_clan_tag(str(name or "")))} - {""}
 
 
@@ -59,7 +59,7 @@ def _bare_name(db: Any, conn: Any, cid: str, target_id: str) -> Optional[str]:
     return name
 
 
-def _thread_replays(conn: Any) -> Dict[str, Set[str]]:
+def thread_replays(conn: Any) -> Dict[str, Set[str]]:
     usage_threads.register(conn)
     out: Dict[str, Set[str]] = {}
     for tid, links in conn.execute(
@@ -73,20 +73,39 @@ def _thread_replays(conn: Any) -> Dict[str, Set[str]]:
     return out
 
 
-def _judge(cid: str, target_ids: Set[str], games: List[Set[str]], pairings: List[tuple]) -> Optional[bool]:
-    """One thread. games: the opponent's ids in each replay the name played there. None: the thread contradicts."""
+def entrants(db: Any, names: Dict[str, str]) -> Set[str]:
+    """Which of {id: name} some thread pairs as an entrant of its own, whether or not a replay of theirs is there."""
+    if not names:
+        return set()
+    needles = sorted({n.lower() for n in names.values()} | set(names))
+    with db.get_connection() as conn:
+        usage_threads.register(conn)
+        tids = [row[0] for row in conn.execute(
+            "SELECT DISTINCT thread_id FROM posts WHERE (" + " OR ".join(["instr(lower(text_raw), ?) > 0"] * len(needles))
+            + ") AND thread_id NOT IN (" + usage_threads.USAGE_THREAD_IDS_SQL + ")", needles).fetchall()]
+    found: Set[str] = set()
+    for tid in tids:
+        for post in db.get_posts_for_thread(tid):
+            for a, b, _ in extract_pairings_from_text(post.get("text_raw") or post.get("content") or ""):
+                found |= {to_id(c) for c in [*a, *b]} & set(names)
+        if len(found) == len(names):
+            break
+    return found
+
+
+def judge_thread(cid: str, target_ids: Set[str], games: List[Set[str]], pairings: List[tuple]) -> tuple:
+    """One thread: (supporting games, contradiction or ""). games: the opponent's ids in each replay the name played."""
     sides = [({to_id(c) for c in a}, {to_id(c) for c in b}) for a, b, _ in pairings]
-    if any(cid in a or cid in b for a, b in sides):
-        return None
-    supports = False
+    conflict = "paired as its own entrant" if any(cid in a or cid in b for a, b in sides) else ""
+    supports = 0
     for opponent in games:
         if opponent & target_ids:
-            return None
-        if any((a & target_ids and b & opponent) or (b & target_ids and a & opponent) for a, b in sides):
-            supports = True
+            conflict = "plays against the target"
+        elif any((a & target_ids and b & opponent) or (b & target_ids and a & opponent) for a, b in sides):
+            supports += 1
         elif any(a & opponent or b & opponent for a, b in sides):
-            return None                                          # paired, but only with other people
-    return supports
+            conflict = conflict or "its opponent is paired only with other people"
+    return supports, conflict
 
 
 def guard_overrides(db: Any, target: str, protected: Dict[str, str],
@@ -101,14 +120,14 @@ def guard_overrides(db: Any, target: str, protected: Dict[str, str],
     with db.get_connection() as conn:
         # which wanted names played a replay linked in a thread, and against whom
         played: Dict[str, Dict[str, List[Set[str]]]] = {}
-        for tid, rids in _thread_replays(conn).items():
+        for tid, rids in thread_replays(conn).items():
             for rid in sorted(rids):
                 players = (db.get_replay_meta(rid) or {}).get("players") or []
                 if len(players) != 2:
                     continue
                 for me, other in (players, players[::-1]):
-                    for cid in _ids(me) & wanted:
-                        played.setdefault(cid, {}).setdefault(tid, []).append(_ids(other))
+                    for cid in name_ids(me) & wanted:
+                        played.setdefault(cid, {}).setdefault(tid, []).append(name_ids(other))
         played = {cid: threads for cid, threads in played.items() if len(threads) >= MIN_THREADS}
         if not played:
             return {}
@@ -120,10 +139,10 @@ def guard_overrides(db: Any, target: str, protected: Dict[str, str],
                 if tid not in pairings:
                     pairings[tid] = [p for post in db.get_posts_for_thread(tid)
                                      for p in extract_pairings_from_text(post.get("text_raw") or post.get("content") or "")]
-                verdicts.append(_judge(cid, target_ids, games, pairings[tid]))
-            if None in verdicts or sum(verdicts) < MIN_THREADS:
+                verdicts.append(judge_thread(cid, target_ids, games, pairings[tid]))
+            if any(conflict for _, conflict in verdicts) or sum(bool(n) for n, _ in verdicts) < MIN_THREADS:
                 continue
             name = _bare_name(db, conn, cid, target_id)
-            if name:
-                out[cid] = {"name": name, "threads": sum(verdicts)}
+            if name and not entrants(db, {cid: name}):
+                out[cid] = {"name": name, "threads": sum(bool(n) for n, _ in verdicts)}
     return out

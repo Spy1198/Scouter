@@ -72,6 +72,12 @@ def parse_args():
         help="User-asserted Showdown alt name for target player (repeatable, comma-separated)",
     )
     parser.add_argument(
+        "--include-probable",
+        action="store_true",
+        default=False,
+        help="Also count probable alts (forum pairing evidence without enough team overlap), labelled unconfirmed",
+    )
+    parser.add_argument(
         "--exclude-alt",
         type=str,
         action="append",
@@ -722,6 +728,7 @@ def main():
         **({"ignore_stored_alts": True} if args.ignore_stored_alts else {}),
         **({"thread_include": thread_include} if thread_include else {}),
         **({"include_usage_threads": True} if args.include_usage_threads else {}),
+        **({"include_probable": True} if args.include_probable else {}),
         **({"pairing_first": True} if args.pairing_first else {}),
         **({"replay_workers": args.replay_workers} if args.replay_workers > 1 else {}),
     )

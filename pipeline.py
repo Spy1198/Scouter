@@ -10,6 +10,7 @@ import re
 
 from alt_names import is_plausible_alt_name
 from alt_override import LABEL as OVERRIDE_LABEL, guard_overrides
+from alt_teammatch import LABEL as TEAM_LABEL, PROBABLE_LABEL, find_candidates
 import sys
 import json
 import logging
@@ -335,6 +336,7 @@ def run_pipeline(
     ignore_stored_alts: bool = False,
     thread_include: Optional[List[str]] = None,
     include_usage_threads: bool = False,
+    include_probable: bool = False,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -876,47 +878,75 @@ def run_pipeline(
     # Step 3: Final Classification & Output Assembly
     # -------------------------------------------------------------
     _t_classify = time.monotonic()
-    classifier_known = [name for cid, name in discovered_alts.items()
-                        if cid not in auto_alt_ids and cid not in bot_alt_ids and cid not in overrides]
-    final_classifier = MatchClassifier(
-        target_player=player,
-        db=db,
-        known_alts=classifier_known,
-        target_format=format_tier,
-        user_alts=user_alts,
-        exclude_ids=exclude_ids,
-        protected_ids=protected_map,
-        origin_hints=alt_origins,
-        ignore_stored=ignore_stored_alts,
-    )
 
-    if auto_alts and auto_res:
-        for cand_id, cand_info in auto_res.get("strong", {}).items():
-            cand_name = cand_info.get("name")
-            if cand_name and to_id(cand_name) not in exclude_ids | protected_ids:
-                cand_cid = to_id(cand_name)
-                already_in_db = (cand_cid in {to_id(a) for a in db.get_player_alts(player)}) if db else False
-                final_classifier.add_alt(cand_name, persist=not dry_run)
-                if not dry_run:
-                    if db:
-                        now_in_db = cand_cid in {to_id(a) for a in db.get_player_alts(player)}
-                        if now_in_db and not already_in_db:
-                            print(f"[AUTO-ALTS] Saved new alt '{cand_name}' to player_alts for '{player}' (persisted for future runs)")
-                else:
-                    if cand_cid in final_classifier.scouted_alts and cand_cid not in final_classifier.user_alts:
-                        print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
+    def classify(added: Dict[str, Tuple[str, str]]) -> MatchClassifier:
+        classifier_known = [name for cid, name in discovered_alts.items()
+                            if cid not in auto_alt_ids and cid not in bot_alt_ids and cid not in overrides]
+        final_classifier = MatchClassifier(
+            target_player=player,
+            db=db,
+            known_alts=classifier_known,
+            target_format=format_tier,
+            user_alts=user_alts,
+            exclude_ids=exclude_ids,
+            protected_ids=protected_map,
+            origin_hints=alt_origins,
+            ignore_stored=ignore_stored_alts,
+        )
 
-    for cid, info in sorted(overrides.items()):
-        final_classifier.add_alt(info["name"], persist=False, origin={"rule": OVERRIDE_LABEL})
+        if auto_alts and auto_res:
+            for cand_id, cand_info in auto_res.get("strong", {}).items():
+                cand_name = cand_info.get("name")
+                if cand_name and to_id(cand_name) not in exclude_ids | protected_ids:
+                    cand_cid = to_id(cand_name)
+                    already_in_db = (cand_cid in {to_id(a) for a in db.get_player_alts(player)}) if db else False
+                    final_classifier.add_alt(cand_name, persist=not dry_run)
+                    if not dry_run:
+                        if db:
+                            now_in_db = cand_cid in {to_id(a) for a in db.get_player_alts(player)}
+                            if now_in_db and not already_in_db:
+                                print(f"[AUTO-ALTS] Saved new alt '{cand_name}' to player_alts for '{player}' (persisted for future runs)")
+                    else:
+                        if cand_cid in final_classifier.scouted_alts and cand_cid not in final_classifier.user_alts:
+                            print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
 
-    for row in bot_alt_rows:
-        final_classifier.add_alt(row["alt_name"], persist=False,  # never written to player_alts
-                                 origin={"rule": f"bot alt ({row.get('source')})"})
+        for cid, info in sorted(overrides.items()):
+            final_classifier.add_alt(info["name"], persist=False, origin={"rule": OVERRIDE_LABEL})
 
-    if forum_posts:
-        final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
-    if all_search_replays:
-        final_classifier.process_search_replays(all_search_replays)
+        for row in bot_alt_rows:
+            final_classifier.add_alt(row["alt_name"], persist=False,  # never written to player_alts
+                                     origin={"rule": f"bot alt ({row.get('source')})"})
+
+        for cid, (name, label) in sorted(added.items()):
+            final_classifier.add_alt(name, persist=False, origin={"rule": label})
+
+        if forum_posts:
+            final_classifier.process_forum_posts(forum_posts, threads_map=threads_map)
+        if all_search_replays:
+            final_classifier.process_search_replays(all_search_replays)
+        return final_classifier
+
+    final_classifier = classify({})
+
+    # Second signal (alt_teammatch): pairing evidence plus the same teams. Cached data only, nothing stored.
+    candidates: List[Dict[str, Any]] = []
+    added: Dict[str, Tuple[str, str]] = {}
+    if db and not dry_run:
+        skip = {cid: "excluded (--exclude-alt)" for cid in exclude_ids}
+        skip.update({r["alt_id"]: "removed alt" for r in db.get_bot_alts(player, "removed")})
+        candidates = find_candidates(
+            db, player, drop_older_than(final_classifier.get_confirmed_matches(), since_timestamp),
+            final_classifier.get_scouted_alts(), protected_map, skip, format_tier, since_timestamp)
+        added = {r["id"]: (r["name"], TEAM_LABEL) for r in candidates if r["promoted"]}
+        if include_probable:
+            added.update({r["id"]: (r["name"], PROBABLE_LABEL)
+                          for r in candidates if not r["promoted"] and not r["never"]})
+    if added:
+        have = {extract_replay_id(i.get("id", "")) for i in all_search_replays}
+        for item in db.find_cached_replays_for_players(set(added), format_tier, since_timestamp):
+            if extract_replay_id(item.get("id", "")) not in have:
+                all_search_replays.append(item)
+        final_classifier = classify(added)
 
     final_classifier.label_pairing_matches(posts=all_pairing_posts, threads_map=threads_map)
 
@@ -967,10 +997,12 @@ def run_pipeline(
                 base_why = m.get("why_it_counts") or f"Player '{m.get('player')}' matches target player '{player}'"
                 m["why_it_counts"] = f"{base_why}; found in thread '{t_title}'"
 
+    labels = {cid: label for cid, (_, label) in added.items()}
+    labels.update({cid: OVERRIDE_LABEL for cid in overrides})
     for m in confirmed:
         player_ids = {to_id(m.get("player")), to_id(strip_clan_tag(m.get("player") or ""))}
-        if player_ids & set(overrides):
-            m["why_it_counts"] = f"{OVERRIDE_LABEL}: {m.get('why_it_counts', '')}"
+        for cid in sorted(player_ids & set(labels))[:1]:
+            m["why_it_counts"] = f"{labels[cid]}: {m.get('why_it_counts', '')}"
 
     thread_filter_info = None
     if thread_include:
@@ -1059,6 +1091,8 @@ def run_pipeline(
     }
     if overrides:
         res["guard_overrides"] = [overrides[cid] for cid in sorted(overrides)]
+    if candidates:
+        res["alt_candidates"] = [dict(r, counted=labels.get(r["id"], "")) for r in candidates]
     if not include_usage_threads:
         usage_ids = set(crawl_results.get("usage_thread_ids") or [])
         if db:

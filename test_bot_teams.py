@@ -176,7 +176,7 @@ class Teams(unittest.IsolatedAsyncioTestCase):
         inside = os.path.join(self.tmp.name, "sub")
         os.makedirs(inside)
         shutil.copy(self.xlsx, os.path.join(inside, "private.xlsx"))
-        request = type("R", (), {"tour": None, "format_filter": False, "player": "a", "format": "b", "since": "c", "alts": ()})
+        request = type("R", (), {"tour": None, "format_filter": False, "player": "a", "format": "b", "since": "c", "alts": (), "include_probable": False})
         cache.put(request, os.path.join(inside, "private.xlsx"), None)
         self.assertIsNone(cache.get(request))
         with open(cache.path, "w") as fh:
@@ -190,7 +190,7 @@ class Commands(unittest.TestCase):
         import discord
         commands = {c.name: c for c in client.tree.get_commands(guild=discord.Object(id=CONFIG.guild_id))}
         self.assertEqual(sorted(commands), ["scout", "scout-alt-remove", "scout-status", "scout-stop", "teams"])
-        self.assertEqual([p.name for p in commands["teams"].parameters], ["player", "format", "since", "alts"])
+        self.assertEqual([p.name for p in commands["teams"].parameters], ["player", "format", "since", "alts", "probable"])
 
     def test_teams_reaches_no_library_module(self):
         code = ("import sys, bot, result_cache, sheet_menu, sheet_render, scout; "

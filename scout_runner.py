@@ -279,6 +279,8 @@ def build_argv(
         argv.append("--ignore-stored-alts")
     for name in request.alts:
         argv.append(f"--alt={name}")
+    if request.include_probable:
+        argv.append("--include-probable")
     for name in exclude_alts or []:
         argv.append(f"--exclude-alt={name}")
     if include_usage_threads:

@@ -1,0 +1,156 @@
+"""Second signal for alts: forum pairing evidence together with team overlap.
+
+A candidate is a Showdown name that, in at least one thread, played the person the forum pairs with the target. It is
+PROMOTED when no thread contradicts that (alt_override.judge_thread), nobody else owns the name, and the teams it used
+in those pairing games match the target's confirmed teams: 4 of 6 species with at least 2 different teams of the
+target, or 5 of 6 with one. Everyone else is only listed as a probable alt.
+
+Cached data only, nothing is stored (checked again on every run), usage-stats and roundup threads are never read.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Iterable, List, Optional, Set
+
+from alt_aliases import forum_alias_ids
+from alt_override import entrants, judge_thread, name_ids, thread_replays
+from auto_alts import is_valid_alt_name
+from matcher import extract_pairings_from_text, normalize_format, strip_clan_tag, to_id
+from team_reveals import extract_reveals, family
+
+LABEL = "inferred (pairing + team match)"
+PROBABLE_LABEL = "probable alt (unconfirmed)"
+NEED_FOUR, NEED_FIVE = 2, 1     # target teams that must share >= 4 species, or >= 5
+
+
+def _team(entries: Iterable[Any]) -> frozenset:
+    return frozenset(family(e.get("species", "")) for e in entries or [] if isinstance(e, dict) and e.get("species"))
+
+
+def overlap(candidate_teams: Iterable[frozenset], target_teams: Iterable[frozenset]) -> Dict[str, int]:
+    """best: the most species any pair shares; teams4 / teams5: target teams sharing >= 4 / >= 5 with one of them."""
+    shared = [max((len(t & c) for c in candidate_teams), default=0) for t in set(target_teams) if t]
+    return {"best": max(shared, default=0), "teams4": sum(n >= 4 for n in shared), "teams5": sum(n >= 5 for n in shared)}
+
+
+def matches_enough(found: Dict[str, int]) -> bool:
+    return found["teams4"] >= NEED_FOUR or found["teams5"] >= NEED_FIVE
+
+
+def _log_teams(db: Any, rid: str, cid: str) -> Optional[frozenset]:
+    data = (db.get_replay(rid) or {}).get("log_data")
+    text = data.get("log") if isinstance(data, dict) else data
+    reveals = extract_reveals(text) if isinstance(text, str) else None
+    for side, name in (reveals or {}).get("players", {}).items():
+        if cid in name_ids(name):
+            return _team(reveals[side])
+    return None
+
+
+def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known_ids: Iterable[str],
+                    protected: Dict[str, str], skip: Dict[str, str], format_tier: str,
+                    since_timestamp: int = 0) -> List[Dict[str, Any]]:
+    """One row per candidate, promoted first. known_ids: names already counted (never candidates).
+
+    protected: names the ownership guard refuses; skip: {id: reason} the user ruled out (excluded / removed).
+    "never" is set on a row that must not be counted even on request, with the reason in "why"."""
+    target_id = to_id(target)
+    known = {to_id(k) for k in known_ids} | {target_id}
+    aliases = forum_alias_ids(db, target, {target_id})
+    anchors = {target_id} | set(aliases)
+    mine = known | anchors
+    target_teams = [_team(m.get("target_team")) for m in confirmed]
+    fmt = normalize_format(format_tier)
+    with db.get_connection() as conn:
+        linked = thread_replays(conn)
+        replays = {}
+        for rid, replay_format, uploaded, players in conn.execute(
+                "SELECT id, format, uploadtime, players FROM replays WHERE players IS NOT NULL").fetchall():
+            if normalize_format(replay_format or "") != fmt or (uploaded or 0) < since_timestamp:
+                continue
+            try:
+                pair = json.loads(players)
+            except (TypeError, ValueError):
+                continue
+            if len(pair) == 2:
+                replays[rid] = pair
+        others_applied = {alt for player, alt, status in
+                          conn.execute("SELECT player, alt_id, status FROM bot_alts").fetchall()
+                          if status == "applied" and to_id(player) != target_id}
+
+    cache: Dict[str, List[tuple]] = {}
+
+    def pairings(tid: str) -> List[tuple]:
+        if tid not in cache:
+            cache[tid] = [p for post in db.get_posts_for_thread(tid)
+                          for p in extract_pairings_from_text(post.get("text_raw") or post.get("content") or "")]
+        return cache[tid]
+
+    # threads whose text names the target, to avoid parsing every thread
+    names = sorted({target.lower()} | anchors | {str(v).lower() for v in aliases.values()})
+    with db.get_connection() as conn:
+        mentioned = {row[0] for row in conn.execute(
+            "SELECT DISTINCT thread_id FROM posts WHERE " + " OR ".join(["instr(lower(text_raw), ?) > 0"] * len(names)),
+            names).fetchall()}
+
+    found: Dict[str, str] = {}
+    for tid in sorted(mentioned & set(linked)):
+        opponents: Set[str] = set()
+        for a, b, _ in pairings(tid):
+            a, b = {to_id(x) for x in a}, {to_id(x) for x in b}
+            opponents |= b if a & anchors else set()
+            opponents |= a if b & anchors else set()
+        opponents -= anchors | {""}
+        for rid in sorted(linked[tid]):
+            players = replays.get(rid)
+            if not players or sum(bool(name_ids(p) & opponents) for p in players) != 1:
+                continue
+            name = next(str(p).strip() for p in players if not name_ids(p) & opponents)
+            cid = to_id(strip_clan_tag(name))
+            if cid and not name_ids(name) & mine and is_valid_alt_name(name, target, known, ()):
+                found.setdefault(cid, name)
+
+    where: Dict[str, Dict[str, List[tuple]]] = {cid: {} for cid in found}   # id -> thread -> [(replay, opponent ids)]
+    for tid, rids in linked.items():
+        for rid in sorted(rids):
+            players = replays.get(rid)
+            if not players:
+                continue
+            for me, other in (players, players[::-1]):
+                for cid in name_ids(me) & set(where):
+                    where[cid].setdefault(tid, []).append((rid, name_ids(other)))
+
+    paired = entrants(db, found)
+    rows = []
+    for cid, name in found.items():
+        games, versus_target = [], False
+        for rid, players in replays.items():
+            for me, other in (players, players[::-1]):
+                if cid in name_ids(me):
+                    games.append(rid)
+                    versus_target |= bool(name_ids(other) & mine)
+        threads, evidence = 0, []
+        conflicts = ["paired as its own entrant"] if cid in paired else []
+        for tid, played in where[cid].items():
+            supports, conflict = judge_thread(cid, anchors, [opp for _, opp in played], pairings(tid))
+            conflicts += [conflict] if conflict else []
+            if supports:
+                threads += 1
+                sides = [({to_id(c) for c in a}, {to_id(c) for c in b}) for a, b, _ in pairings(tid)]
+                evidence += [rid for rid, opp in played
+                             if any((a & anchors and b & opp) or (b & anchors and a & opp) for a, b in sides)]
+        if not threads:
+            continue
+        teams = [t for t in (_log_teams(db, rid, cid) for rid in sorted(set(evidence))) if t]
+        score = overlap(teams, target_teams)
+        never = skip.get(cid, "")
+        if not never and cid in protected:
+            never = protected[cid]
+        if not never and cid in others_applied:
+            never = "another player's alt"
+        if not never and (versus_target or "plays against the target" in conflicts):
+            never = "plays against the target"
+        why = never or (conflicts[0] if conflicts else "") or ("" if matches_enough(score) else "team overlap too low")
+        rows.append({"id": cid, "name": name, "games": len(games), "threads": threads,
+                     "evidence": len(set(evidence)), "promoted": not why, "why": why, "never": bool(never), **score})
+    return sorted(rows, key=lambda r: (not r["promoted"], -r["best"], -r["games"], r["name"].lower()))

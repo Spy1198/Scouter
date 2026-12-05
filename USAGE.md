@@ -88,8 +88,8 @@ Commands (all answer privately to the person who used them, except the report it
 
 | command | who | what |
 |---|---|---|
-| `/scout player [format] [tour] [since] [format_filter] [time_limit] [alts]` | owners and the scout role | scouts a player and posts a summary, an Excel link and a sheet picker (including Team Finder) |
-| `/teams player [format] [since] [alts]` | owners and the scout role | the player's distinct teams (Team Finder) as images plus the Excel link; reuses a clean result for the same player, format and date from the last 24 h |
+| `/scout player [format] [tour] [since] [format_filter] [time_limit] [alts] [probable]` | owners and the scout role | scouts a player and posts a summary, an Excel link and a sheet picker (including Team Finder) |
+| `/teams player [format] [since] [alts] [probable]` | owners and the scout role | the player's distinct teams (Team Finder) as images plus the Excel link; reuses a clean result for the same player, format and date from the last 24 h |
 | `/scout-status` | owners and the scout role | shows the running job's progress |
 | `/scout-stop` | owners: any job. Role members: **their own job only** | stops after the current run and posts what is cached |
 | `/scout-alt-remove player alt` | **owners only** | removes a wrongly auto-found alt |
@@ -97,6 +97,8 @@ Commands (all answer privately to the person who used them, except the report it
 **Manual alts:** `alts` takes comma-separated Showdown names you know are the player's (scout-cli: `--alt NAME`, repeatable). Their games count as confirmed, labelled `manual alt` in "Why it counts". This also works for a name the scouter otherwise refuses to merge because it was scouted as its own player. It applies to that run only (nothing is stored), and a report made without the same alts is not reused.
 
 **Guard override:** a name that was once scouted on its own is normally never merged into another player. It is merged, without `alts`, only when that earlier record holds nothing but the name, the forum pairings in at least 2 threads put it against the target's opponent, no thread contradicts that, and no other player has it as an alt. Its games say `inferred (guard override)` in "Why it counts" and it is marked in Player Resume. Nothing is stored. `scout-cli --exclude-alt NAME` keeps it out, and a manual alt takes precedence.
+
+**Pairing plus team match:** a name that played the forum-paired opponent in at least one thread, with no contradiction, is counted when its teams in those games match the target's confirmed teams: 4 of 6 species with at least 2 of them, or 5 of 6 with one. Its games say `inferred (pairing + team match)`. Other names with pairing evidence are listed in Player Resume under "Probable alts (not counted)"; `probable:true` (scout-cli `--include-probable`) counts them as `probable alt (unconfirmed)`, except names that play the target, belong to another player, or were excluded or removed. Cached data only, nothing is stored.
 
 **Who is an owner:** the Discord user IDs in `SCOUT_ALLOWED_USER_IDS` in `bot.env`. **Who is a role member:** anyone with the role whose ID is in `SCOUT_ROLE_ID` (the Scouter role) **(branch bot-roles)**.
 

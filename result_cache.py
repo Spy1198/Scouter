@@ -33,6 +33,8 @@ class ResultCache:
         key = [request.player.lower(), request.format.lower(), str(request.since)]
         if request.alts:    # a report made without these manual alts (or with others) is a different report
             key.append(sorted({to_id(name) for name in request.alts}))
+        if request.include_probable:
+            key.append("probable")
         return json.dumps(key)
 
     def _read(self) -> Dict[str, Any]:

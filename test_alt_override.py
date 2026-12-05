@@ -81,6 +81,11 @@ class Case(unittest.TestCase):
         self.thread("3", "OST Round 3", "you ember vs Frank", ALT, "Frank")
         self.blocked()
 
+    def test_an_entrant_of_a_thread_without_its_replays_stays_blocked(self):
+        self.db.save_post(post_id="x", thread_id="9", author="Host", date="2026-04-01", content="you ember vs Carl",
+                          replay_links=[], round_label="Round 1", text_raw="you ember vs Carl")
+        self.blocked()
+
     def test_another_players_alt_stays_blocked(self):
         self.db.save_player_alt("Third", ALT)
         self.blocked()

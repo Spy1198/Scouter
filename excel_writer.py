@@ -65,6 +65,7 @@ SPACER_WIDTH = 3.0  # empty separator columns between tables
 # Hyperlink and body styling
 HYPERLINK_FONT = Font(name="Calibri", size=11, color="FF0563C1", underline="single")
 REGULAR_FONT = Font(name="Calibri", size=11)
+BOLD_FONT = Font(name="Calibri", size=11, bold=True)
 LEFT_ALIGN = Alignment(horizontal="left", vertical="center")
 CENTER_ALIGN = Alignment(horizontal="center", vertical="center")
 
@@ -276,7 +277,8 @@ def build_player_resume(ws, results: dict) -> None:
     target_player = results.get("target_player") or ""
     tier = results.get("format") or ""
     alts = results.get("scouted_alts") or []
-    overridden = {o.get("name") for o in results.get("guard_overrides") or []}
+    tags = {c.get("name"): c["counted"] for c in results.get("alt_candidates") or [] if c.get("counted")}
+    tags.update({o.get("name"): "inferred (guard override)" for o in results.get("guard_overrides") or []})
     if isinstance(alts, list):
         formatted_alts = []
         for a in alts:
@@ -291,8 +293,8 @@ def build_player_resume(ws, results: dict) -> None:
             else:
                 formatted_alts.append(str(a))
             name = a.get("name", "") if isinstance(a, dict) else str(a)
-            if name in overridden:
-                formatted_alts[-1] = f"{name} [inferred (guard override)]"
+            if name in tags:
+                formatted_alts[-1] = f"{name} [{tags[name]}]"
         alts_str = ", ".join(formatted_alts)
     else:
         alts_str = str(alts)
@@ -368,6 +370,32 @@ def build_player_resume(ws, results: dict) -> None:
         ws.column_dimensions[col_letter].width = width
     ws.row_dimensions[2].height = wrapped_row_height(
         [(target_player, col_widths["A"]), (alts_str, col_widths["C"]), (sd_names_str, col_widths["D"])])
+    _candidate_blocks(ws, results.get("alt_candidates") or [], 4)
+
+
+def _candidate_blocks(ws, candidates, row: int) -> None:
+    """Below the resume row: names promoted or probable from pairing evidence and team overlap (alt_teammatch)."""
+    blocks = (
+        ("Promoted alts: inferred (pairing + team match)", [c for c in candidates if c.get("promoted")]),
+        ("Probable alts (not counted)", [c for c in candidates if not c.get("promoted") and not c.get("counted")]),
+        ("Probable alts counted on request: probable alt (unconfirmed)",
+         [c for c in candidates if not c.get("promoted") and c.get("counted")]),
+    )
+    headers = ["Name", "Games", "Threads", "Best overlap", "Teams >= 4/6", "Pairing replays", "Why not promoted"]
+    for title, found in blocks:
+        if not found:
+            continue
+        ws.cell(row=row, column=1, value=title).font = BOLD_FONT
+        for col, header in enumerate(headers, start=1):
+            ws.cell(row=row + 1, column=col, value=header)
+        style_header_row(ws, row + 1, 1, len(headers))
+        for i, c in enumerate(found, start=row + 2):
+            values = [c["name"], c["games"], c["threads"], f"{c['best']}/6", c["teams4"], c["evidence"], c["why"]]
+            for col, value in enumerate(values, start=1):
+                cell = ws.cell(row=i, column=col, value=value)
+                cell.font = REGULAR_FONT
+                cell.alignment = LEFT_WRAP_ALIGN if col in (1, 7) else CENTER_ALIGN
+        row += len(found) + 3
 
 
 def build_replay_summary(ws, results: dict) -> None:

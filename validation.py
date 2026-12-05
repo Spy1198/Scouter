@@ -46,6 +46,7 @@ class ScoutRequest:
     format_filter: bool
     time_limit: str = DEFAULT_TIME_LIMIT  # one of TIME_LIMITS (canonical label)
     alts: Tuple[str, ...] = ()  # manual alts: Showdown names the user says are this player's, for this run only
+    include_probable: bool = False  # also count the probable (unconfirmed) alts
 
 
 def validate_player(raw: Optional[str]) -> str:
@@ -197,11 +198,13 @@ def validate_request(
     today: Optional[date] = None,
     time_limit: Optional[str] = None,
     alts: Optional[str] = None,
+    include_probable: bool = False,
 ) -> ScoutRequest:
     name = validate_player(player)
     return ScoutRequest(
         player=name,
         alts=validate_alts(alts, name),
+        include_probable=bool(include_probable),
         format=validate_format(format),
         since=validate_since(since, today),
         tour=validate_tour(tour, entries),
