@@ -1,0 +1,28 @@
+# systemd USER service for the Scouter Discord bot. Install:
+#   cp docs/scouter-bot.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user enable --now scouter-bot && loginctl enable-linger "$USER"
+# Holds no secrets: bot.py reads bot.env itself.
+[Unit]
+Description=Scouter Discord bot
+# give up after 5 starts in 10 minutes (crash loop); `systemctl --user reset-failed scouter-bot` clears it
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Desktop/Scouter
+Environment=PYTHONUNBUFFERED=1
+# a user service cannot order itself after system units, so wait here for the network and for warp-svc
+ExecStartPre=-/usr/bin/nm-online -s -q --timeout=60
+ExecStartPre=/usr/bin/bash -c 'while [ $$SECONDS -lt 120 ]; do if systemctl is-active --quiet warp-svc; then timeout 10 warp-cli status 2>/dev/null | grep -q "Status update: Connected" && { echo "WARP connected"; exit 0; }; timeout 10 warp-cli connect >/dev/null 2>&1; fi; sleep 5; done; echo "WARP not connected after 2 minutes" >&2; exit 1'
+ExecStart=%h/Desktop/Scouter/scouter-start
+Restart=on-failure
+RestartSec=30
+# exit 3 = another bot is already running: do not retry
+RestartPreventExitStatus=3
+KillSignal=SIGINT
+TimeoutStartSec=240
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

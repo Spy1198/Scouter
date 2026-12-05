@@ -4,10 +4,12 @@
 set -u
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
-# 1. refuse to start a second copy
-if pgrep -f "[b]ot\.py" > /dev/null 2>&1; then
-    echo "scouter-start: bot.py is already running (pid $(pgrep -f '[b]ot\.py' | tr '\n' ' ')). Not starting another." >&2
-    exit 1
+# 1. refuse to start a second copy (exit 3: the systemd unit does not retry this)
+# Only a Python process running bot.py counts, not an editor or a test file with that name in its command line.
+running='^([^ ]*/)?python[0-9.]*( -[^ ]+)* ([^ ]*/)?bot\.py( |$)'
+if pgrep -f "$running" > /dev/null 2>&1; then
+    echo "scouter-start: bot.py is already running (pid $(pgrep -f "$running" | tr '\n' ' ')). Not starting another." >&2
+    exit 3
 fi
 
 # 2. optional Cloudflare WARP check: warn only, never required
@@ -21,14 +23,25 @@ fi
 
 PY=python3
 [ -x .venv/bin/python ] && PY=.venv/bin/python
-cmd=(systemd-inhibit --what=idle:sleep --who=Scouter --why="Scouter Discord bot running" "$PY" bot.py)
+# Keep the machine awake. Outside a login session (the boot service before anyone logs in) polkit refuses the
+# sleep lock, so fall back to the idle lock, then to none, rather than not starting.
+cmd=("$PY" bot.py)
+if command -v systemd-inhibit > /dev/null 2>&1; then
+    for what in idle:sleep idle; do
+        if systemd-inhibit --what="$what" --who=Scouter --why="Scouter probe" true > /dev/null 2>&1; then
+            cmd=(systemd-inhibit --what="$what" --who=Scouter --why="Scouter Discord bot running" "${cmd[@]}")
+            break
+        fi
+    done
+fi
+if [ "${cmd[0]}" != systemd-inhibit ]; then
+    echo "scouter-start: WARNING: no sleep or idle lock available; the machine may suspend while the bot runs." >&2
+elif [ "${cmd[1]}" != "--what=idle:sleep" ]; then
+    echo "scouter-start: sleep lock refused (not logged in?); holding the idle lock only."
+fi
 
 if [ "${1:-}" = "--dry-run" ]; then
     echo "scouter-start: would run: ${cmd[*]}"
     exit 0
-fi
-if ! command -v systemd-inhibit > /dev/null 2>&1; then
-    echo "scouter-start: systemd-inhibit not found." >&2
-    exit 1
 fi
 exec "${cmd[@]}"

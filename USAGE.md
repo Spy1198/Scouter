@@ -56,6 +56,11 @@ Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SC
 Start it with `./scouter-start` (it refuses to start a second copy and keeps the machine awake). `./scouter-start --dry-run` only shows what it would run.
 Stop the bot before running tests that touch `scout.db`, and never run two bots on the same database.
 
+**Boot service:** the bot also runs as a systemd user service (`docs/scouter-bot.service`), which starts at boot, connects Warp and restarts after a crash. While it runs, `./scouter-start` refuses to start a second copy.
+
+- Status and logs: `systemctl --user status scouter-bot`, `journalctl --user -u scouter-bot -f`
+- Run by hand instead: `systemctl --user stop scouter-bot` (add `disable` to keep it off after reboots)
+
 Commands (all answer privately to the person who used them, except the report itself):
 
 | command | who | what |
