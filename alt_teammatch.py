@@ -1,9 +1,10 @@
 """Alts from forum match pairings.
 
 A candidate is a Showdown name that, in at least one thread, has a replay against X where that thread's pairing says
-"target vs X". It is PROMOTED unless the pairing data itself says otherwise: the name is paired as an entrant of its
-own in any thread, it plays the target, or another player already owns it (or the user excluded / removed it). Those
-names are only listed. Team overlap with the target's other games is reported for information and decides nothing.
+"target vs X". It is PROMOTED when at least one thread reads cleanly (X is paired with the target and nobody else,
+alt_override.reading) and the pairing data holds nothing against it: the name is not an entrant of its own in any
+thread, it does not play the target, no other entrant's pairing claims it, and no other player owns it (and the user
+did not exclude or remove it). The others are only listed. Team overlap with the target's other games is reported for information and decides nothing.
 
 Cached data only, nothing is stored (checked again on every run), usage-stats and roundup threads are never read.
 """
@@ -13,7 +14,7 @@ import json
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from alt_aliases import forum_alias_ids
-from alt_override import entrants, judge_thread, name_ids, thread_replays
+from alt_override import CLAIMED, SEVERAL, entrants, judge_thread, pairing_sides, name_ids, reading, thread_replays
 from auto_alts import is_valid_alt_name
 from matcher import extract_pairings_from_text, normalize_format, strip_clan_tag, to_id
 from team_reveals import extract_reveals, family
@@ -107,9 +108,9 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
 
     where: Dict[str, Dict[str, List[tuple]]] = {cid: {} for cid in found}   # id -> thread -> [(replay, opponent ids)]
     for tid, rids in linked.items():
-        for rid in sorted(rids):
-            players = replays.get(rid)
-            if not players:
+        for rid in sorted(rids):                   # every format and date: another entrant's claim counts too
+            players = (db.get_replay_meta(rid) or {}).get("players") or []
+            if len(players) != 2:
                 continue
             for me, other in (players, players[::-1]):
                 for cid in name_ids(me) & set(where):
@@ -126,15 +127,16 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                     versus_target |= bool(name_ids(other) & mine)
         threads, evidence = 0, []
         conflicts = ["paired as its own entrant"] if cid in paired else []
+        unreadable = 0
         for tid, played in where[cid].items():
-            supports, conflict = judge_thread(cid, anchors, [opp for _, opp in played], pairings(tid))
+            _, conflict, unclear = judge_thread(cid, anchors, [opp for _, opp in played], pairings(tid))
             conflicts += [conflict] if conflict else []
-            if supports:
-                threads += 1
-                sides = [({to_id(c) for c in a}, {to_id(c) for c in b}) for a, b, _ in pairings(tid)]
-                evidence += [rid for rid, opp in played
-                             if any((a & anchors and b & opp) or (b & anchors and a & opp) for a, b in sides)]
-        if not threads:
+            unreadable += unclear
+            sides = pairing_sides(pairings(tid))
+            clean = [rid for rid, opp in played if rid in replays and reading(opp, anchors, sides) == "target"]
+            threads += bool(clean)
+            evidence += clean
+        if not threads and not unreadable:
             continue
         teams = [t for t in (_log_teams(db, rid, cid) for rid in sorted(set(evidence))) if t]
         score = overlap(teams, target_teams)
@@ -145,7 +147,8 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             never = "another player's alt"
         if not never and (versus_target or "plays against the target" in conflicts):
             never = "plays against the target"
-        why = never or (conflicts[0] if conflicts else "")
+        why = never or next((c for c in conflicts if c != CLAIMED), "") or (CLAIMED if conflicts else "") \
+            or ("" if threads else SEVERAL)
         rows.append({"id": cid, "name": name, "games": len(games), "threads": threads,
                      "evidence": len(set(evidence)), "promoted": not why, "why": why, "never": bool(never), **score})
     return sorted(rows, key=lambda r: (not r["promoted"], -r["best"], -r["games"], r["name"].lower()))

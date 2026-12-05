@@ -6,9 +6,11 @@ target's alt. All of these must hold:
 
 1. the other record is a bare self-row: no alts, no bot_alts rows, no forum alias, no forum posts under that name
    (nothing else is stored per player, so there is nothing else to check);
-2. the forum pairing rule: in at least one thread a replay linked there has the name against a player the thread
-   pairs with the target (or the target's forum alias), the name is not paired as an entrant itself in any thread,
-   and it never plays the target;
+2. the forum pairing rule: in at least one thread a replay linked there has the name against a player whom that
+   thread pairs with the target (or the target's forum alias) and with nobody else; the name is not paired as an
+   entrant itself in any thread (look-alike spellings included), it never plays the target, and no other entrant's
+   pairing puts it in their place by the same reading. A player paired with several entrants in one thread (a thread
+   holding many weeks or a team tour) says nothing about whom a replay was against;
 3. no other player already has the name as an alt.
 
 Nothing is stored: the evidence is checked again on every run. Usage-stats and roundup threads are never read. A
@@ -16,7 +18,10 @@ manual alt (--alt), --exclude-alt and a removed bot alt all take precedence. Rea
 """
 from __future__ import annotations
 
+import itertools
+import re
 import json
+import unicodedata
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 import usage_threads
@@ -73,37 +78,105 @@ def thread_replays(conn: Any) -> Dict[str, Set[str]]:
     return out
 
 
+_LOOKALIKE = str.maketrans({"0": "o", "3": "e", "4": "a", "5": "s", "@": "a", "$": "s"})
+
+
+def lookalike_forms(name: Any) -> Set[str]:
+    """Spellings a name may stand for: NFKC, casefold, look-alike characters as letters (1 is l or i), then letters and
+    digits only. Used for the entrant conflict alone, never to match a name to a player."""
+    text = unicodedata.normalize("NFKC", str(name or "")).casefold().translate(_LOOKALIKE)
+    text = "".join(c for c in text if c.isalnum())
+    ones = text.count("1")
+    if not text or ones > 4:
+        return {text.replace("1", "l")} - {""}
+    out = set()
+    for letters in itertools.product("li", repeat=ones):
+        parts = text.split("1")
+        out.add(parts[0] + "".join(letter + part for letter, part in zip(letters, parts[1:])))
+    return out
+
+
 def entrants(db: Any, names: Dict[str, str]) -> Set[str]:
-    """Which of {id: name} some thread pairs as an entrant of its own, whether or not a replay of theirs is there."""
+    """Which of {id: name} some thread pairs as an entrant of its own, under that spelling or a look-alike one.
+    Every thread is read, whether or not a replay of theirs is there."""
     if not names:
         return set()
-    needles = sorted({n.lower() for n in names.values()} | set(names))
+    wanted: Dict[str, Set[str]] = {}
+    for cid, name in names.items():
+        for form in lookalike_forms(name):
+            wanted.setdefault(form, set()).add(cid)
     with db.get_connection() as conn:
         usage_threads.register(conn)
-        tids = [row[0] for row in conn.execute(
-            "SELECT DISTINCT thread_id FROM posts WHERE (" + " OR ".join(["instr(lower(text_raw), ?) > 0"] * len(needles))
-            + ") AND thread_id NOT IN (" + usage_threads.USAGE_THREAD_IDS_SQL + ")", needles).fetchall()]
+        texts = [row[0] for row in conn.execute(
+            "SELECT text_raw FROM posts WHERE thread_id NOT IN (" + usage_threads.USAGE_THREAD_IDS_SQL + ")").fetchall()]
+    spellings: Set[str] = set()
+    for text in texts:
+        for a, b, _ in extract_pairings_from_text(text or ""):
+            spellings.update(a)
+            spellings.update(b)
     found: Set[str] = set()
-    for tid in tids:
-        for post in db.get_posts_for_thread(tid):
-            for a, b, _ in extract_pairings_from_text(post.get("text_raw") or post.get("content") or ""):
-                found |= {to_id(c) for c in [*a, *b]} & set(names)
-        if len(found) == len(names):
-            break
+    for spelling in spellings:
+        for form in lookalike_forms(spelling):
+            found |= wanted.get(form, set())
     return found
 
 
+def pairing_sides(pairings: List[tuple]) -> List[tuple]:
+    """The two entrants of each pairing as id sets, scheduling text left out."""
+    return [tuple({to_id(c) for c in side if not schedule_text(c)} for side in (a, b)) for a, b, _ in pairings]
+
+
+def reading(opponent: Set[str], target_ids: Set[str], sides: List[tuple]) -> str:
+    """Whom a thread pairs this opponent with: "target", "other" (one other entrant), "several" or "" (nobody)."""
+    partners: List[Set[str]] = []
+    for a, b in sides:
+        for own, across in ((a, b), (b, a)):
+            if own & opponent and across - opponent:
+                group = set(across - opponent)
+                if group & target_ids:
+                    group |= target_ids                    # the target's spellings are one entrant
+                for known in [g for g in partners if g & group]:
+                    group |= known
+                    partners.remove(known)
+                partners.append(group)
+    if not partners:
+        return ""
+    if len(partners) > 1:
+        return "several"
+    return "target" if partners[0] & target_ids else "other"
+
+
+_CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\b\d{1,2}:\d{2}\b", re.I)
+_DAY_OR_ZONE = re.compile(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:today|tonight|tomorrow)\b"
+                          r"|\b(?:gmt|utc|est|edt|cst|cdt|pst|pdt|cet|cest|bst|ist)\b|(?<!\S)[+-]\d{1,2}(?!\S)", re.I)
+
+
+def schedule_text(side: str) -> bool:
+    """A time offered in a scheduling line ("Saturday 5pm -4 vs X") is not an entrant: a clock time together with a
+    day or a time zone."""
+    return bool(_CLOCK.search(side) and _DAY_OR_ZONE.search(side))
+
+
+CLAIMED = "another entrant's pairing claims it too"
+SEVERAL = "its opponent is paired with several entrants in the thread"
+
+
 def judge_thread(cid: str, target_ids: Set[str], games: List[Set[str]], pairings: List[tuple]) -> tuple:
-    """One thread: (supporting games, contradiction or ""). games: the opponent's ids in each replay the name played."""
-    sides = [({to_id(c) for c in a}, {to_id(c) for c in b}) for a, b, _ in pairings]
+    """One thread: (supporting games, contradiction or "", unreadable games). games: the opponent's ids in each replay
+    the name played."""
+    sides = pairing_sides(pairings)
     conflict = "paired as its own entrant" if any(cid in a or cid in b for a, b in sides) else ""
-    supports = 0
+    supports = unreadable = 0
     for opponent in games:
         if opponent & target_ids:
             conflict = "plays against the target"
-        elif any((a & target_ids and b & opponent) or (b & target_ids and a & opponent) for a, b in sides):
-            supports += 1
-    return supports, conflict
+            continue
+        read = reading(opponent, target_ids, sides)
+        supports += read == "target"
+        unreadable += read == "several"
+        if read == "other":
+            conflict = conflict or CLAIMED
+    return supports, conflict, unreadable
 
 
 def guard_overrides(db: Any, target: str, protected: Dict[str, str],
@@ -138,9 +211,9 @@ def guard_overrides(db: Any, target: str, protected: Dict[str, str],
                     pairings[tid] = [p for post in db.get_posts_for_thread(tid)
                                      for p in extract_pairings_from_text(post.get("text_raw") or post.get("content") or "")]
                 verdicts.append(judge_thread(cid, target_ids, games, pairings[tid]))
-            if any(conflict for _, conflict in verdicts) or sum(bool(n) for n, _ in verdicts) < MIN_THREADS:
+            if any(v[1] for v in verdicts) or sum(bool(v[0]) for v in verdicts) < MIN_THREADS:
                 continue
             name = _bare_name(db, conn, cid, target_id)
             if name and not entrants(db, {cid: name}):
-                out[cid] = {"name": name, "threads": sum(bool(n) for n, _ in verdicts)}
+                out[cid] = {"name": name, "threads": sum(bool(v[0]) for v in verdicts)}
     return out

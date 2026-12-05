@@ -90,7 +90,42 @@ class Case(unittest.TestCase):
 
     def test_the_opponent_being_paired_elsewhere_is_no_conflict(self):
         self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
-        self.thread("2", "Embery vs Carl\nDora vs Eve", "Spare Name", "Eve", TEAM)
+        self.thread("2", "Dora vs Bob", "Dora", "Bob", TEAM)             # the name is not in that match
+        self.assertTrue(self.row(self.run_it())["promoted"])
+
+    def not_promoted(self, why):
+        res = self.run_it()
+        row = self.row(res)
+        self.assertEqual((row["promoted"], row["why"], row["counted"]), (False, why, ""))
+        self.assertNotIn("Spare Name", self.played(res))
+        self.assertIn("Probable alts (not counted)", self.sheet(res))
+
+    def test_an_opponent_paired_with_several_entrants_in_a_thread_says_nothing(self):
+        # a thread holding several weeks: the same opponent meets the target and two others
+        self.thread("1", "Embery vs Bob\nCarl vs Bob\nDora vs Bob", "Spare Name", "Bob", TEAM)
+        self.not_promoted("its opponent is paired with several entrants in the thread")
+
+    def test_such_a_name_claimed_by_one_of_those_entrants_elsewhere(self):
+        self.thread("1", "Embery vs Bob\nCarl vs Bob\nDora vs Bob", "Spare Name", "Bob", TEAM)
+        self.thread("2", "Carl vs Finn", "Spare Name", "Finn", TEAM)
+        self.not_promoted("another entrant's pairing claims it too")
+
+    def test_a_name_two_targets_claim_is_promoted_for_neither(self):
+        self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
+        self.thread("2", "Carl vs Finn", "Spare Name", "Finn", TEAM)
+        self.not_promoted("another entrant's pairing claims it too")
+        other = T.find_candidates(self.db, "Carl", [], ["Carl"], {}, {}, "gen9ou")
+        self.assertEqual([(r["name"], r["promoted"]) for r in other], [("Spare Name", False)])
+
+    def test_an_entrant_written_with_look_alike_characters_is_still_an_entrant(self):
+        self.thread("1", "Embery vs Bob", "Spare Name", "Bob", TEAM)
+        self.db.save_thread("2", "OST Round 2", "/forums/threads/t.2/", 1776000000)
+        self.db.save_post(post_id="2a", thread_id="2", author="Host", date="2026-04-01", content="x", replay_links=[],
+                          round_label="Round 1", text_raw="$pare-N4me vs Eve")
+        self.assertFalse(any(r["promoted"] for r in self.run_it().get("alt_candidates", [])))
+
+    def test_a_scheduling_line_is_not_another_entrant(self):
+        self.thread("1", "Embery vs Bob\nSaturday 5pm -4 vs Bob", "Spare Name", "Bob", TEAM)
         self.assertTrue(self.row(self.run_it())["promoted"])
 
     def test_another_players_alt_is_never_counted(self):
