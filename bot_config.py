@@ -30,12 +30,14 @@ ENV_SMOGON_MAX_RPS = "SCOUT_SMOGON_MAX_RPS"  # hard cap (req/s) for that limiter
 ENV_ROLE_ID = "SCOUT_ROLE_ID"  # optional: members with this Discord role may use /scout, /teams and /scout-status (limited)
 ENV_MAX_QUEUE = "SCOUT_MAX_QUEUE"  # optional: most jobs allowed to wait behind the running one (role members only)
 ENV_COOLDOWN_MINUTES = "SCOUT_USER_COOLDOWN_MINUTES"  # optional: minutes a role member waits after a finished job
+ENV_GUILD_IDS = "SCOUT_GUILD_IDS"  # optional: more servers the bot works in (comma- or space-separated), besides SCOUT_GUILD_ID
+ENV_GUILD_ROLES = "SCOUT_GUILD_ROLES"  # optional: per-server scout role, "guild_id=role id or name;guild_id=role id or name"
 DEFAULT_MAX_QUEUE = 5
 DEFAULT_COOLDOWN_MINUTES = 10
 MAX_QUEUE_LIMIT = 50
 _ENV_NAMES = (ENV_TOKEN, ENV_GUILD_ID, ENV_ALLOWED_USER_IDS, ENV_BOT_ALTS, ENV_SKIP_OFFFORMAT, ENV_REPLAY_WORKERS,
               ENV_PAIRING_FIRST, ENV_ATTACH_MAX_MB, ENV_ADAPTIVE_RATE, ENV_SMOGON_MAX_RPS,
-              ENV_ROLE_ID, ENV_MAX_QUEUE, ENV_COOLDOWN_MINUTES)
+              ENV_ROLE_ID, ENV_MAX_QUEUE, ENV_COOLDOWN_MINUTES, ENV_GUILD_IDS, ENV_GUILD_ROLES)
 
 
 class ConfigError(Exception):
@@ -57,6 +59,13 @@ class BotConfig:
     role_id: Optional[int] = None  # None: only the allow-list may use the bot
     max_queue: int = DEFAULT_MAX_QUEUE
     cooldown_seconds: float = DEFAULT_COOLDOWN_MINUTES * 60.0
+    extra_guild_ids: FrozenSet[int] = frozenset()  # more servers besides guild_id (the default one)
+    guild_roles: Mapping[int, str] = field(default_factory=dict)  # guild id -> scout role (an ID or a name)
+
+    @property
+    def guild_ids(self) -> FrozenSet[int]:
+        """Every server the bot works in: the default one and the extra ones."""
+        return frozenset({self.guild_id}) | self.extra_guild_ids
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -147,7 +156,22 @@ def load_config(env_path: str = DEFAULT_ENV_PATH, environ: Optional[Mapping[str,
     if cooldown_minutes > 24 * 60:
         raise ConfigError(f"{ENV_COOLDOWN_MINUTES} must be at most 1440.")
 
+    extra_text = merged.get(ENV_GUILD_IDS, "")
+    extra_guilds = frozenset(_parse_int(ENV_GUILD_IDS, p) for p in re.split(r"[,\s]+", extra_text) if p)
+    guild_roles: Dict[int, str] = {}
+    for entry in (e.strip() for e in re.split(r"[;\n]", merged.get(ENV_GUILD_ROLES, ""))):
+        if not entry:
+            continue
+        gid_text, sep, spec = entry.partition("=")
+        if not sep or not spec.strip():
+            raise ConfigError(f"{ENV_GUILD_ROLES} entries look like guild_id=role (an ID or a name), separated by ';'.")
+        gid = _parse_int(ENV_GUILD_ROLES, gid_text)
+        if gid != guild_id and gid not in extra_guilds:
+            raise ConfigError(f"{ENV_GUILD_ROLES} names a server that is not in {ENV_GUILD_ID} or {ENV_GUILD_IDS}.")
+        guild_roles[gid] = spec.strip()
+
     return BotConfig(token=token, guild_id=guild_id, allowed_user_ids=allowed,
+                     extra_guild_ids=extra_guilds, guild_roles=guild_roles,
                      role_id=role_id, max_queue=max_queue, cooldown_seconds=cooldown_minutes * 60.0,
                      adaptive_rate=_parse_flag(merged.get(ENV_ADAPTIVE_RATE)),
                      smogon_max_rps=max_rps,
@@ -163,8 +187,36 @@ def is_owner(user_id: int, config: BotConfig) -> bool:
     return user_id in config.allowed_user_ids
 
 
+ROLE_MATCH = -1  # stands in a member's role ids when they hold their server's configured scout role (by ID or name)
+
+
+def configured_role_match(config: BotConfig, guild_id: Optional[int], roles: Iterable[Any]) -> bool:
+    """True when one of the member's roles (objects with .id and .name) is the scout role configured for this server:
+    SCOUT_GUILD_ROLES holds an ID or a name (case-insensitive) per server."""
+    spec = config.guild_roles.get(guild_id) if guild_id is not None else None
+    if not spec:
+        return False
+    for role in roles:
+        if spec.isdigit() and getattr(role, "id", None) == int(spec):
+            return True
+        if not spec.isdigit() and str(getattr(role, "name", "")).strip().casefold() == spec.casefold():
+            return True
+    return False
+
+
 def has_scout_role(config: BotConfig, role_ids: Iterable[int] = ()) -> bool:
-    return config.role_id is not None and config.role_id in set(role_ids)
+    ids = set(role_ids)
+    return ROLE_MATCH in ids or (config.role_id is not None and config.role_id in ids)
+
+
+def denial_message(config: BotConfig, guild_id: Optional[int], plain: str) -> str:
+    """The text for someone who may not use the bot, naming the role of that server when there is one."""
+    spec = config.guild_roles.get(guild_id) if guild_id is not None else None
+    if spec and not spec.isdigit():
+        return f"{plain} You need the **{spec}** role in this server to use this command."
+    if spec or (config.role_id is not None and guild_id == config.guild_id):
+        return f"{plain} You need the scout role of this server to use this command."
+    return f"{plain} Nobody has a scout role in this server, so only the bot owners can use this command."
 
 
 def is_authorised(user_id: int, config: BotConfig, role_ids: Iterable[int] = ()) -> bool:

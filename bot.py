@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 import discord
 from discord import app_commands
 
-from bot_config import (BotConfig, ConfigError, check_subforums_file, has_scout_role, is_authorised, is_owner,
+from bot_config import (BotConfig, ConfigError, ROLE_MATCH, check_subforums_file, configured_role_match, denial_message, has_scout_role, is_authorised, is_owner,
                         load_config)
 import db_backup
 from db import ScoutingDB
@@ -42,9 +42,25 @@ NOT_YOUR_JOB = "You can only stop your own scout."
 UNTIL_DONE_CAP = 8 * 60 * 60  # queue-estimate cap for an "Until done" job
 
 
-def member_role_ids(interaction: Any) -> Tuple[int, ...]:
-    """Role IDs of the member who ran the command (guild interactions carry them; no Members intent needed)."""
-    return tuple(r.id for r in getattr(interaction.user, "roles", ()) or ())
+def member_role_ids(interaction: Any, config: Optional[BotConfig] = None) -> Tuple[int, ...]:
+    """Role IDs of the member who ran the command (guild interactions carry them; no Members intent needed). With the
+    config, ROLE_MATCH is added when they hold the scout role configured for this server (by ID or name)."""
+    roles = tuple(getattr(interaction.user, "roles", ()) or ())
+    ids = tuple(r.id for r in roles)
+    if config is not None and configured_role_match(config, getattr(interaction, "guild_id", None), roles):
+        ids += (ROLE_MATCH,)
+    return ids
+
+
+def guild_label(interaction: Any) -> str:
+    """The server's name for the log (one line, short)."""
+    name = getattr(getattr(interaction, "guild", None), "name", None) or f"guild {getattr(interaction, 'guild_id', '?')}"
+    return " ".join(str(name).split())[:60]
+
+
+def explain_denial(text: str, config: BotConfig, guild_id: Optional[int]) -> str:
+    """NOT_AUTHORISED says which role opens the commands in this server."""
+    return denial_message(config, guild_id, NOT_AUTHORISED) if text == NOT_AUTHORISED and guild_id is not None else text
 
 
 def handle_scout_request(
@@ -441,6 +457,8 @@ class ScoutService:
         teams_only: bool = False,
         alts: Optional[str] = None,
         probable: bool = False,
+        guild_id: Optional[int] = None,
+        guild_name: str = "",
     ) -> None:
         # 1. allow-list or role, then validation (both answered ephemerally, before any defer)
         ok, message, request = handle_scout_request(
@@ -448,9 +466,9 @@ class ScoutService:
             format_filter=format_filter, entries=self.entries, time_limit=time_limit, role_ids=role_ids, alts=alts,
             probable=probable,
         )
-        logger.info("scout request user_id=%s accepted=%s", user_id, ok)
+        logger.info("scout request guild=%s user_id=%s accepted=%s", guild_name or "-", user_id, ok)
         if not ok:
-            await responder.reject(message)
+            await responder.reject(explain_denial(message, self.config, guild_id))
             return
         owner = is_owner(user_id, self.config)
         cached = self.results.get(request) if teams_only else None
@@ -720,9 +738,9 @@ class ScoutBot(discord.Client):
         self.entries = list(entries)
         self.service = ScoutService(config, self.entries)
         self.tree = app_commands.CommandTree(self)
-        guild = discord.Object(id=config.guild_id)
+        guilds = [discord.Object(id=g) for g in sorted(config.guild_ids)]   # every allowed server gets the commands
 
-        @self.tree.command(name="scout", description="Scout a player's tournament and ladder record", guild=guild)
+        @self.tree.command(name="scout", description="Scout a player's tournament and ladder record", guilds=guilds)
         @app_commands.describe(
             player="Showdown or Smogon username",
             format=f"Format tier (default {DEFAULT_FORMAT})",
@@ -745,14 +763,17 @@ class ScoutBot(discord.Client):
             alts: Optional[str] = None,
             probable: bool = False,
         ):
+            if await self._wrong_server(interaction):
+                return
             await self.service.handle(
                 interaction.user.id, InteractionResponder(interaction),
                 probable=probable,
                 player=player, format=format, tour=tour, since=since, format_filter=format_filter,
-                time_limit=time_limit, role_ids=member_role_ids(interaction), alts=alts,
+                time_limit=time_limit, role_ids=member_role_ids(interaction, self.config), alts=alts,
+                guild_id=interaction.guild_id, guild_name=guild_label(interaction),
             )
 
-        @self.tree.command(name="teams", description="A player's distinct teams (Team Finder) as images", guild=guild)
+        @self.tree.command(name="teams", description="A player's distinct teams (Team Finder) as images", guilds=guilds)
         @app_commands.describe(
             player="Showdown or Smogon username",
             format=f"Format tier (default {DEFAULT_FORMAT})",
@@ -768,35 +789,57 @@ class ScoutBot(discord.Client):
             alts: Optional[str] = None,
             probable: bool = False,
         ):
+            if await self._wrong_server(interaction):
+                return
             await self.service.handle(
                 interaction.user.id, InteractionResponder(interaction), player=player, format=format, since=since,
                 alts=alts, probable=probable,
-                time_limit=DEFAULT_TIME_LIMIT, role_ids=member_role_ids(interaction), teams_only=True,
+                time_limit=DEFAULT_TIME_LIMIT, role_ids=member_role_ids(interaction, self.config), teams_only=True,
+                guild_id=interaction.guild_id, guild_name=guild_label(interaction),
             )
 
-        @self.tree.command(name="scout-alt-remove", description="Remove an auto-found alt from a player", guild=guild)
+        @self.tree.command(name="scout-alt-remove", description="Remove an auto-found alt from a player", guilds=guilds)
         @app_commands.describe(player="Player the alt was found for", alt="Alt name to remove")
         async def alt_remove_command(interaction: discord.Interaction, player: str, alt: str):
+            if await self._wrong_server(interaction):
+                return
             text = handle_alt_remove(interaction.user.id, self.config, player=player, alt=alt,
                                      db_path=self.service.db_path)
-            await InteractionResponder(interaction).reject(text)
+            await InteractionResponder(interaction).reject(explain_denial(text, self.config, interaction.guild_id))
 
-        @self.tree.command(name="scout-status", description="Show the running scout job", guild=guild)
+        @self.tree.command(name="scout-status", description="Show the running scout job", guilds=guilds)
         async def status_command(interaction: discord.Interaction):
+            if await self._wrong_server(interaction):
+                return
             text = handle_status(interaction.user.id, self.config, self.service.current_state,
-                                 self.service.waiting, role_ids=member_role_ids(interaction))
-            await InteractionResponder(interaction).reject(text)
+                                 self.service.waiting, role_ids=member_role_ids(interaction, self.config))
+            await InteractionResponder(interaction).reject(explain_denial(text, self.config, interaction.guild_id))
 
-        @self.tree.command(name="scout-stop", description="Stop the running scout job after its current run", guild=guild)
+        @self.tree.command(name="scout-stop", description="Stop the running scout job after its current run", guilds=guilds)
         async def stop_command(interaction: discord.Interaction):
+            if await self._wrong_server(interaction):
+                return
             text = handle_stop(interaction.user.id, self.config, self.service.current_state is not None,
-                               self.service.stop_file, role_ids=member_role_ids(interaction),
+                               self.service.stop_file, role_ids=member_role_ids(interaction, self.config),
                                job_user_id=self.service.current_user_id)
-            await InteractionResponder(interaction).reject(text)
+            await InteractionResponder(interaction).reject(explain_denial(text, self.config, interaction.guild_id))
+
+    async def _wrong_server(self, interaction: discord.Interaction) -> bool:
+        """True (and answered) when the command comes from a server that is not in the allowed list."""
+        if interaction.guild_id in self.config.guild_ids:
+            return False
+        logger.warning("command refused: server %s is not allowed", guild_label(interaction))
+        await InteractionResponder(interaction).reject("This bot is not enabled in this server.")
+        return True
 
     async def setup_hook(self) -> None:
-        synced = await self.tree.sync(guild=discord.Object(id=self.config.guild_id))
-        logger.info("synced %d command(s)", len(synced))  # count only: no IDs, no token
+        for gid in sorted(self.config.guild_ids):
+            try:
+                synced = await self.tree.sync(guild=discord.Object(id=gid))
+            except discord.HTTPException as e:   # e.g. the bot has not been invited to that server yet
+                logger.warning("could not sync commands for guild %s: %s (is the bot invited there?)", gid, type(e).__name__)
+                continue
+            logger.info("synced %d command(s) for guild %s", len(synced), gid)  # count only: no token
 
 
 def main() -> int:

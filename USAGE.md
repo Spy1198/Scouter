@@ -112,10 +112,14 @@ Limits for role members (owners are exempt from all of them) **(branch bot-roles
 - at most `SCOUT_MAX_QUEUE` jobs waiting (default 5): "The queue is full";
 - the queue message reads "You are #N in line. Estimated wait: up to X": an upper bound (what is left of the running job plus the time limits of the jobs ahead).
 
-The bot runs **one scout at a time** for everybody (one Smogon connection, one database writer). Queue and cooldowns are in memory and reset when the bot restarts.
+**Several servers.** `SCOUT_GUILD_ID` is the default server; `SCOUT_GUILD_IDS` (comma-separated server IDs) adds more. The five commands are registered in every listed server (a server that fails to sync, for example because the bot is not invited yet, is logged and skipped; the others still work), and a command from any other server is refused. `SCOUT_GUILD_ROLES` sets who may run `/scout`, `/teams` and `/scout-status` per server: `guild_id=role;guild_id=role`, where role is a role **ID** or a role **name** (case-insensitive). `SCOUT_ROLE_ID` still works as before (a role ID, in whichever server has that role). Owners (`SCOUT_ALLOWED_USER_IDS`) work in every listed server. Someone without the role is told which role they need in that server. Every request is logged as `scout request guild=<server name> user_id=... accepted=...`.
+
+**Inviting the bot to another server:** `https://discord.com/oauth2/authorize?client_id=1217537651586895873&scope=bot%20applications.commands&permissions=274877942784`. The permissions are View Channels, Send Messages, Send Messages in Threads and Attach Files (nothing else: no embeds, history, emojis, mentions of everyone or admin rights). After inviting, add the server ID to `SCOUT_GUILD_IDS`, create the role, set `SCOUT_GUILD_ROLES`, and restart the bot (`systemctl --user restart scouter-bot`; look for `synced 5 command(s) for guild <id>`).
+
+The bot runs **one scout at a time** for everybody (one Smogon connection, one database writer). Queue and cooldowns are in memory and reset when the bot restarts. The queue is one for all servers.
 A default (15 minute) job is one run; **(branch bot-timeout)** if that run times out, one cache-only report run still publishes what was cached.
 
-`bot.env` settings used by the bot (names only; the file is secret and is never printed): `SCOUT_BOT_TOKEN`, `SCOUT_GUILD_ID`, `SCOUT_ALLOWED_USER_IDS`, `SCOUT_ROLE_ID`, `SCOUT_MAX_QUEUE`,
+`bot.env` settings used by the bot (names only; the file is secret and is never printed): `SCOUT_BOT_TOKEN`, `SCOUT_GUILD_ID`, `SCOUT_GUILD_IDS`, `SCOUT_GUILD_ROLES`, `SCOUT_ALLOWED_USER_IDS`, `SCOUT_ROLE_ID`, `SCOUT_MAX_QUEUE`,
 `SCOUT_USER_COOLDOWN_MINUTES`, `SCOUT_BOT_ALTS`, `SCOUT_SKIP_OFFFORMAT`, `SCOUT_REPLAY_WORKERS`, `SCOUT_PAIRING_FIRST`, `SCOUT_DISCORD_ATTACH_MAX_MB`, `SCOUT_ADAPTIVE_RATE`, `SCOUT_SMOGON_MAX_RPS`.
 
 ## 4. The EV Inference sheet **(branch ev-infer)**
