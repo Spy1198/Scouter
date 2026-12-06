@@ -280,7 +280,7 @@ class TestReplyCounts(unittest.TestCase):
 
     def test_thread_dicts_are_unchanged(self):
         threads = extract_threads_from_subforum(LISTING)
-        self.assertTrue(all(set(t) == {"thread_id", "title", "url", "last_post_date", "round_label"} for t in threads))
+        self.assertTrue(all(set(t) == {"thread_id", "title", "url", "last_post_date", "round_label", "prefix"} for t in threads))
 
     def test_real_fixture_has_no_crash(self):
         with open(os.path.join(HERE, "fixtures", "subforum_listing.html"), encoding="utf-8") as f:

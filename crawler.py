@@ -25,6 +25,8 @@ import urllib.parse
 import urllib.robotparser
 from datetime import datetime, timezone
 import requests
+
+from subforum_filter import TIER_FORUM_IDS
 from bs4 import BeautifulSoup
 
 from config import (
@@ -310,6 +312,7 @@ def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) ->
                     last_post_date = parse_since_timestamp(dt_str)
 
         round_label = extract_round_label(raw_title)
+        prefix_tag = item.select_one(".structItem-title .label")      # the thread's prefix, e.g. "Tournament"
 
         threads.append({
             "thread_id": str(thread_id),
@@ -317,6 +320,7 @@ def extract_threads_from_subforum(html: str, base_url: str = SMOGON_BASE_URL) ->
             "url": full_url,
             "last_post_date": last_post_date,
             "round_label": round_label,
+            "prefix": prefix_tag.get_text(strip=True) if prefix_tag else "",
         })
 
     return threads
@@ -468,6 +472,10 @@ SAFETY_REQUESTS = 100_000
 LISTING_FRESH_SECONDS = 900
 # Threads that cannot hold game data (metagame discussion, Q&A, ...): see discussion_threads.py
 from discussion_threads import is_discussion_title  # noqa: E402,F401
+
+
+def is_tournament_prefix(prefix) -> bool:
+    return str(prefix or "").strip().casefold() == "tournament"
 
 
 def thread_total_pages(html: str) -> int:
@@ -1197,6 +1205,7 @@ class SmogonCrawler:
         title_exclude: list[str] | None,
         since_timestamp: int,
         thread_pages: int,
+        tournament_prefix_only: bool = False,
     ) -> None:
         """Log how many requests the threads on this listing page still need (a lower bound).
 
@@ -1206,6 +1215,8 @@ class SmogonCrawler:
             replies = extract_reply_counts(content)
             eligible = pending = 0
             for th in threads:
+                if tournament_prefix_only and not is_tournament_prefix(th.get("prefix")):
+                    continue
                 if not no_format_filter and not passes_format_filter(th["title"], target_format, getattr(self, "deep_patterns", ())):
                     continue
                 if not matches_title_contains(th["title"], title_contains):
@@ -1270,6 +1281,7 @@ class SmogonCrawler:
         full_subforum_url = urllib.parse.urljoin(self.base_url, subforum_url)
         id_match = re.search(r"\.(\d+)/?$", subforum_url)
         subforum_id = id_match.group(1) if id_match else subforum_url
+        tier_forum_only_tournaments = str(subforum_id) in TIER_FORUM_IDS
         stats = {
             "subforum": full_subforum_url,
             "subforum_id": subforum_id,
@@ -1321,6 +1333,7 @@ class SmogonCrawler:
                 content, threads, target_format=effective_format, no_format_filter=effective_no_format,
                 title_contains=effective_title_contains, title_exclude=effective_title_exclude,
                 since_timestamp=since_timestamp, thread_pages=effective_thread_pages,
+                tournament_prefix_only=tier_forum_only_tournaments,
             )
 
             for th in threads:
@@ -1334,6 +1347,11 @@ class SmogonCrawler:
                     stats["threads_skipped_usage"] += 1
                     stats["usage_thread_ids"].append(str(thread_id))
                     logger.info(f"Skipping thread {thread_id} ('{title}'): usage-stats or replay-roundup thread")
+                    continue
+
+                # A tier forum (PU, UU, ...) also holds discussion threads: only its "Tournament" threads are read
+                if tier_forum_only_tournaments and not is_tournament_prefix(th.get("prefix")):
+                    stats["threads_skipped_prefix"] = stats.get("threads_skipped_prefix", 0) + 1
                     continue
 
                 # A discussion / Q&A thread cannot hold game data

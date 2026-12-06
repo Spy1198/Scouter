@@ -28,6 +28,7 @@ from db import ScoutingDB
 from fetcher import fetch_replay_search, fetch_replay_log
 from replay_fetch_pool import fetch_logs_in_order
 from crawler import SmogonCrawler, build_scope_crawler, parse_since_timestamp
+from subforum_filter import TIER_FORUMS
 from parser import parse_replay_log
 from matcher import (
     to_id,
@@ -139,6 +140,14 @@ def get_candidate_subforums(
         if category:
             candidate_dict["category"] = category
         candidates.append(candidate_dict)
+
+    have = {c["id"] for c in candidates}
+    for tier_forum in (TIER_FORUMS if config_path is None else ()):   # the tier forums are not in subforums.json (see subforum_filter.TIER_FORUMS)
+        if tier_forum["id"] not in have:
+            url_clean = tier_forum["url"]
+            cached = bool(db and (db.get_cached_page(f"{SMOGON_BASE_URL}{url_clean}") or db.get_cached_page(url_clean)))
+            candidates.append({"id": tier_forum["id"], "name": tier_forum["name"], "url": url_clean, "cached": cached,
+                               "category": "Tier forums"})
 
     return candidates
 
