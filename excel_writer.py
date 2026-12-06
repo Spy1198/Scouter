@@ -391,7 +391,9 @@ def _candidate_blocks(ws, candidates, row: int) -> None:
             ws.cell(row=row + 1, column=col, value=header)
         style_header_row(ws, row + 1, 1, len(headers))
         for i, c in enumerate(found, start=row + 2):
-            values = [c["name"], c["games"], c["threads"], f"{c['best']}/6", c["teams4"], c["evidence"], c["why"]]
+            na = lambda v, fmt="{}": "n/a" if v is None else fmt.format(v)  # noqa: E731  (not computed)
+            values = [c["name"], c["games"], na(c.get("threads")), na(c.get("best"), "{}/6"), na(c.get("teams4")),
+                      na(c.get("evidence")), c["why"]]
             for col, value in enumerate(values, start=1):
                 cell = ws.cell(row=i, column=col, value=value)
                 cell.font = REGULAR_FONT

@@ -84,8 +84,16 @@ class TestUploadWithFakeSpawn(UploadTestCase):
         link = await upload_to_drive(self.xlsx, spawn=fake)
         self.assertEqual(link, LINK)
         self.assertEqual(fake.subcommands, ["copy", "link"])
-        self.assertEqual(fake.calls[0][0], ["rclone", "copy", self.xlsx, "gdrive:Scouter/"])
-        self.assertEqual(fake.calls[1][0], ["rclone", "link", "gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"])
+        self.assertEqual(fake.calls[0][0][:4], ["rclone", "copy", self.xlsx, "gdrive:Scouter/"])
+        self.assertEqual(fake.calls[1][0][:3], ["rclone", "link", "gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"])
+
+    async def test_rclone_gets_its_own_timeouts_and_retries(self):
+        fake = FakeRclone()
+        await upload_to_drive(self.xlsx, spawn=fake)
+        copy = fake.calls[0][0]
+        for flag, value in (("--timeout", "60s"), ("--contimeout", "30s"), ("--retries", "3"),
+                            ("--low-level-retries", "5")):
+            self.assertEqual(copy[copy.index(flag) + 1], value)
 
     async def test_argv_only_no_shell_and_no_stdin(self):
         fake = FakeRclone()
@@ -107,13 +115,13 @@ class TestUploadWithFakeSpawn(UploadTestCase):
     async def test_custom_remote_without_trailing_slash(self):
         fake = FakeRclone()
         await upload_to_drive(self.xlsx, remote="gdrive:Other", rclone="/usr/bin/rclone", spawn=fake)
-        self.assertEqual(fake.calls[0][0], ["/usr/bin/rclone", "copy", self.xlsx, "gdrive:Other/"])
+        self.assertEqual(fake.calls[0][0][:4], ["/usr/bin/rclone", "copy", self.xlsx, "gdrive:Other/"])
         self.assertEqual(fake.calls[1][0][2], "gdrive:Other/SorRel_gen9ou_20261116_020000.xlsx")
 
     async def test_copy_failure_returns_none_and_skips_link(self):
         fake = FakeRclone(copy=dict(returncode=1, stderr=b"Failed to copy"))
-        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake))
-        self.assertEqual(fake.subcommands, ["copy"])
+        self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake, pauses=(0, 0)))
+        self.assertEqual(fake.subcommands, ["copy", "copy", "copy"])         # three attempts, then no link
 
     async def test_link_failure_returns_none(self):
         fake = FakeRclone(link=dict(returncode=1, stdout=b"", stderr=b"boom"))
@@ -141,15 +149,57 @@ class TestUploadWithFakeSpawn(UploadTestCase):
 
     async def test_copy_timeout_kills_and_returns_none(self):
         fake = FakeRclone(copy=dict(hang=True))
-        self.assertIsNone(await upload_to_drive(self.xlsx, copy_timeout=0.05, spawn=fake))
-        self.assertTrue(fake.procs[0].killed)
-        self.assertEqual(fake.subcommands, ["copy"])
+        self.assertIsNone(await upload_to_drive(self.xlsx, copy_timeout=0.05, pauses=(0, 0), spawn=fake))
+        self.assertTrue(all(p.killed for p in fake.procs))
+        self.assertEqual(fake.subcommands, ["copy", "copy", "copy"])
 
     async def test_link_timeout_kills_and_returns_none(self):
         fake = FakeRclone(link=dict(hang=True))
         self.assertIsNone(await upload_to_drive(self.xlsx, link_timeout=0.05, link_retry_timeout=0.05,
                                                      link_retry_pause=0, spawn=fake))
         self.assertTrue(fake.procs[1].killed)
+
+    async def test_a_copy_that_hangs_once_is_retried_and_succeeds(self):
+        class HangsOnce(FakeRclone):
+            async def __call__(self, *argv, **kw):
+                proc = await super().__call__(*argv, **kw)
+                if argv[1] == "copy" and self.subcommands.count("copy") == 1:
+                    proc.hang, proc.returncode = True, None
+                return proc
+
+        fake = HangsOnce()
+        with self.assertLogs("scout.drive", level="INFO") as cm:
+            link = await upload_to_drive(self.xlsx, copy_timeout=0.05, pauses=(0, 0), spawn=fake)
+        self.assertEqual(link, LINK)
+        self.assertEqual(fake.subcommands, ["copy", "copy", "link"])
+        self.assertTrue(fake.procs[0].killed)
+        attempts = [m for m in cm.output if "drive upload attempt" in m]
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("failed", attempts[0])
+        self.assertIn("ok", attempts[1])
+        self.assertTrue(all(" MB, " in m and "s (timeout" in m for m in attempts))   # size and elapsed time
+
+    async def test_the_wait_between_attempts_grows(self):
+        fake = FakeRclone(copy=dict(returncode=1))
+        waits = []
+
+        async def record(seconds):
+            waits.append(seconds)
+
+        with patch("drive_upload.asyncio.sleep", record):
+            self.assertIsNone(await upload_to_drive(self.xlsx, spawn=fake, pauses=(5, 20)))
+        self.assertEqual(waits, [5, 20])
+
+    def test_the_timeout_scales_with_the_file_but_never_drops_below_180(self):
+        mb = 1024 * 1024
+        self.assertEqual(drive_upload.copy_timeout_for(13 * mb), max(180, 13 * drive_upload.COPY_SECONDS_PER_MB))
+        self.assertEqual(drive_upload.copy_timeout_for(1), 180)
+        self.assertEqual(drive_upload.copy_timeout_for(100 * mb), 100 * drive_upload.COPY_SECONDS_PER_MB)
+        self.assertGreater(drive_upload.copy_timeout_for(100 * mb), drive_upload.copy_timeout_for(13 * mb))
+
+    def test_the_retry_command_names_the_file_and_the_remote(self):
+        cmd = drive_upload.retry_command("output/A b.xlsx")
+        self.assertEqual(cmd, 'rclone copy "output/A b.xlsx" gdrive:Scouter/ && rclone link "gdrive:Scouter/A b.xlsx"')
 
     async def test_rclone_missing_returns_none(self):
         self.assertIsNone(await upload_to_drive(self.xlsx, spawn=FakeRclone(raises=FileNotFoundError("rclone"))))
@@ -186,7 +236,7 @@ class TestUploadWithFakeSpawn(UploadTestCase):
     async def test_failure_logs_do_not_include_stderr_or_paths(self):
         fake = FakeRclone(copy=dict(returncode=3, stderr=b"secret-ish stderr /home/user/.config/rclone"))
         with self.assertLogs("scout.drive", level="WARNING") as cm:
-            await upload_to_drive(self.xlsx, spawn=fake)
+            await upload_to_drive(self.xlsx, spawn=fake, pauses=(0, 0))
         text = " ".join(cm.output)
         self.assertNotIn("secret-ish", text)
         self.assertNotIn(self.xlsx, text)
@@ -214,17 +264,18 @@ class TestUploadWithScriptAsRclone(UploadTestCase):
         )
         link = await upload_to_drive(self.xlsx, rclone=script)
         self.assertEqual(link, "https://drive.google.com/open?id=XYZ")
-        self.assertEqual(self.logged(), [f"copy {self.xlsx} gdrive:Scouter/",
-                                         "link gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"])
+        copy, link = self.logged()
+        self.assertTrue(copy.startswith(f"copy {self.xlsx} gdrive:Scouter/ --timeout 60s"))
+        self.assertTrue(link.startswith("link gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"))
 
     async def test_nonzero_exit_through_a_real_subprocess(self):
         script = self.make_script('echo "Failed" >&2\nexit 1\n')
-        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=script))
-        self.assertEqual(len(self.logged()), 1)  # link was never attempted
+        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=script, pauses=(0, 0)))
+        self.assertEqual({l.split()[0] for l in self.logged()}, {"copy"})  # three attempts, link never tried
 
     async def test_timeout_through_a_real_subprocess(self):
         script = self.make_script("exec sleep 30\n")
-        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=script, copy_timeout=0.3))
+        self.assertIsNone(await upload_to_drive(self.xlsx, rclone=script, copy_timeout=0.3, attempts=1))
 
     async def test_missing_binary(self):
         self.assertIsNone(await upload_to_drive(self.xlsx, rclone=os.path.join(self.tmp.name, "no-such-rclone")))

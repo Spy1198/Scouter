@@ -145,6 +145,9 @@ class Case(unittest.TestCase):
         self.assertEqual((self.row(res)["promoted"], self.row(res)["why"]), (False, "paired as its own entrant"))
         self.assertNotIn("Spare Name", self.played(res))
         self.assertIn("Probable alts (not counted)", self.sheet(res))
+        # the pairing numbers are the real ones, not zeros: one thread, one replay, both target teams
+        self.assertEqual((self.row(res)["threads"], self.row(res)["evidence"], self.row(res)["best"],
+                          self.row(res)["teams4"]), (1, 1, 6, 2))
         asked = self.run_it(include_probable=True)
         why = [m["why_it_counts"] for m in asked["confirmed"] if m["player"] == "Spare Name"]
         self.assertTrue(why and why[0].startswith("probable alt (unconfirmed): "))
@@ -156,6 +159,20 @@ class Case(unittest.TestCase):
         res = self.run_it(include_probable=True)
         self.assertEqual((self.row(res)["never"], self.row(res)["why"], self.row(res)["counted"]),
                          (True, "plays against the target", ""))
+        self.assertEqual((self.row(res)["threads"], self.row(res)["evidence"], self.row(res)["best"]), (1, 1, 6))
+        cells = self.sheet(res)
+        self.assertNotIn("0/6", cells)
+
+    def test_numbers_that_cannot_be_computed_show_n_a_not_zero(self):
+        self.assertEqual(T.overlap([], [frozenset(TEAM)]), {"best": None, "teams4": None})
+        self.assertEqual(T.overlap([frozenset(TEAM)], []), {"best": None, "teams4": None})
+        self.assertEqual(T.overlap([frozenset(OTHER)], [frozenset(TEAM)]), {"best": 0, "teams4": 0})
+        import excel_writer
+        import openpyxl as xl
+        ws = xl.Workbook().active
+        excel_writer._candidate_blocks(ws, [{"name": "X", "games": 3, "threads": 1, "best": None, "teams4": None,
+                                             "evidence": 1, "why": "paired as its own entrant", "promoted": False}], 1)
+        self.assertEqual([c.value for c in ws[3]], ["X", 3, "1", "n/a", "n/a", "1", "paired as its own entrant"])
 
     def test_same_teams_without_pairing_evidence_are_not_a_candidate(self):
         self.thread("1", "Carl vs Bob", "Spare Name", "Bob", TEAM)

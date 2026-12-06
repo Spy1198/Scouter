@@ -22,7 +22,7 @@ from bot_config import (BotConfig, ConfigError, check_subforums_file, has_scout_
                         load_config)
 import db_backup
 from db import ScoutingDB
-from drive_upload import upload_to_drive
+from drive_upload import retry_command, upload_to_drive
 from result_cache import ResultCache
 from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, auto_chunk_limit, format_progress,
                        format_wait, is_publishable, limit_label_for, run_job)
@@ -635,57 +635,78 @@ class ScoutService:
             self.results.put(request, result.xlsx_path, link)
         return True
 
-    async def _deliver_teams(self, xlsx_path: str, responder: Any, link: Optional[str] = None) -> Optional[str]:
-        """The Excel link, then the Team Finder sheet as images. Returns the link."""
-        link = await self._send_excel(xlsx_path, responder, link)
-        try:
-            with tempfile.TemporaryDirectory(prefix="scout_png_") as out_dir:
-                rendered = await self.renderer.render(xlsx_path, TEAM_FINDER, out_dir)
-                header, paths = describe_pages(TEAM_FINDER, rendered)
-                if not paths:
-                    await responder.post(header)
-                for start in range(0, len(paths), MAX_FILES_PER_MESSAGE):
-                    await responder.post_images(header if start == 0 else f"**{TEAM_FINDER}** (continued)",
-                                                paths[start:start + MAX_FILES_PER_MESSAGE])
-        except RenderError as e:
-            await responder.post(f"Could not show the teams as images: {e}")
-        except Exception:
-            logger.exception("team images failed")
-            await responder.post("Could not show the teams as images (unexpected error).")
-        return link
-
-    async def _send_excel(self, xlsx_path: str, responder: Any, link: Optional[str] = None) -> Optional[str]:
-        """Posts the Drive link (uploading first unless one is known), or the fallback. Returns the link."""
-        filename = os.path.basename(xlsx_path)
-        if not link:
+    def _start_upload(self, xlsx_path: str) -> "asyncio.Future[Optional[str]]":
+        """Starts the Drive upload in the background: what the reply shows first never waits on it."""
+        async def go() -> Optional[str]:
             try:
-                link = await self.upload_fn(xlsx_path)  # None means "not uploaded": post the host-path fallback
+                return await self.upload_fn(xlsx_path)  # None means "not uploaded"
             except Exception:
                 logger.warning("upload failed")
-                link = None
+                return None
+        return asyncio.ensure_future(go())
+
+    async def _deliver_teams(self, xlsx_path: str, responder: Any, link: Optional[str] = None) -> Optional[str]:
+        """The Team Finder sheet as images, then the Excel link once its upload is done. Returns the link."""
+        pending = None if link else self._start_upload(xlsx_path)
+        try:
+            try:
+                with tempfile.TemporaryDirectory(prefix="scout_png_") as out_dir:
+                    rendered = await self.renderer.render(xlsx_path, TEAM_FINDER, out_dir)
+                    header, paths = describe_pages(TEAM_FINDER, rendered)
+                    if not paths:
+                        await responder.post(header)
+                    for start in range(0, len(paths), MAX_FILES_PER_MESSAGE):
+                        await responder.post_images(header if start == 0 else f"**{TEAM_FINDER}** (continued)",
+                                                    paths[start:start + MAX_FILES_PER_MESSAGE])
+            except RenderError as e:
+                await responder.post(f"Could not show the teams as images: {e}")
+            except Exception:
+                logger.exception("team images failed")
+                await responder.post("Could not show the teams as images (unexpected error).")
+            return await self._send_excel(xlsx_path, responder, link, pending)
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+
+    async def _send_excel(self, xlsx_path: str, responder: Any, link: Optional[str] = None,
+                          pending: Optional[Any] = None) -> Optional[str]:
+        """Posts the Drive link (uploading first unless one is known or already running), or the file path and the
+        command to retry by hand. Returns the link."""
+        filename = os.path.basename(xlsx_path)
+        if not link:
+            link = await (pending if pending is not None else self._start_upload(xlsx_path))
         if link:
             await responder.post(f"Excel report: {link}")
         else:
+            where = f"`output/{filename}`"
+            retry = f"`{retry_command('output/' + filename)}`"
             limit = self.config.attach_max_mb * 1024 * 1024
             try:
                 small = os.path.getsize(xlsx_path) <= limit
             except OSError:
                 small = False
             if small and hasattr(responder, "post_file"):
-                await responder.post_file("The Drive upload failed, so the Excel report is attached.", xlsx_path)
+                await responder.post_file(
+                    f"The Drive upload failed, so the Excel report is attached. File: {where}. To retry: {retry}",
+                    xlsx_path)
             else:
-                await responder.post(f"The Excel report was not uploaded; the file stays on the host at `output/{filename}`.")
+                await responder.post(f"The Excel report was not uploaded; the file stays on the host at {where}. "
+                                     f"To retry: {retry}")
         return link
 
     async def _deliver_files(self, result: RunResult, responder: Any) -> Optional[str]:
-        link = await self._send_excel(result.xlsx_path, responder)
+        pending = self._start_upload(result.xlsx_path)
         try:
-            view = await self.render_fn(result.xlsx_path)
-            if view:
-                await responder.post_view("Pick sheets to view as images:", view)
-        except Exception:
-            logger.warning("sheet menu failed for job %s", result.job_id)
-        return link
+            try:
+                view = await self.render_fn(result.xlsx_path)
+                if view:
+                    await responder.post_view("Pick sheets to view as images:", view)
+            except Exception:
+                logger.warning("sheet menu failed for job %s", result.job_id)
+            return await self._send_excel(result.xlsx_path, responder, None, pending)
+        finally:
+            if not pending.done():
+                pending.cancel()
 
     async def _build_menu(self, xlsx_path: str) -> Any:
         return make_sheet_menu(xlsx_path, renderer=self.renderer,

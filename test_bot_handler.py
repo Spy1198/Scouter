@@ -174,7 +174,9 @@ class TestHappyPath(ServiceTestCase):
         _, r = await self.go(service)
         self.assertEqual(r.texts("post"),
                          ["The Excel report was not uploaded; the file stays on the host at "
-                          "`output/Alice_gen9ou_20261116_020000.xlsx`."])
+                          "`output/Alice_gen9ou_20261116_020000.xlsx`. To retry: "
+                          "`rclone copy \"output/Alice_gen9ou_20261116_020000.xlsx\" gdrive:Scouter/ && "
+                          "rclone link \"gdrive:Scouter/Alice_gen9ou_20261116_020000.xlsx\"`"])
 
     async def test_upload_failure_falls_back_to_host_path_message(self):
         self.uploader.exc = RuntimeError("rclone exploded: TOKEN-SECRET")

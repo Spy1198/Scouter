@@ -105,6 +105,44 @@ class Teams(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.renderer.calls, [(self.xlsx, TEAM_FINDER)])
         self.assertEqual(got.of("view"), [])
 
+    async def test_images_are_posted_before_a_slow_upload_and_the_link_follows(self):
+        release = asyncio.Event()
+        started = []
+
+        async def slow(path):
+            started.append(path)
+            await release.wait()
+            return "https://drive.example/file"
+
+        self.service.upload_fn = slow
+        responder = Responder()
+        job = asyncio.create_task(self.service.handle(42, responder, teams_only=True, role_ids=(), player="Alice",
+                                                      format="gen8ou", since="2026-01-01"))
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if responder.of("images"):
+                break
+        self.assertEqual(started, [self.xlsx])
+        self.assertTrue(responder.of("images"))                 # the images did not wait for the upload
+        self.assertEqual(responder.of("post"), [])
+        self.assertFalse(job.done())
+        release.set()
+        await job
+        kinds = [k for k, _ in responder.events]
+        self.assertLess(kinds.index("images"), kinds.index("post"))
+        self.assertEqual(responder.of("post"), ["Excel report: https://drive.example/file"])
+
+    async def test_a_failed_upload_posts_the_path_and_the_retry_command(self):
+        async def failed(path):
+            return None
+
+        self.service.upload_fn = failed
+        got = await self.ask()
+        self.assertTrue(got.of("images"))
+        text = got.of("post")[-1]
+        self.assertIn("output/Alice_gen8ou.xlsx", text)
+        self.assertIn('rclone copy "output/Alice_gen8ou.xlsx" gdrive:Scouter/', text)
+
     async def test_reuses_a_scout_result_for_the_same_player_format_and_date(self):
         await self.ask(teams=False)
         got = await self.ask(player="alice")

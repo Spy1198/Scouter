@@ -27,10 +27,15 @@ def _team(entries: Iterable[Any]) -> frozenset:
     return frozenset(family(e.get("species", "")) for e in entries or [] if isinstance(e, dict) and e.get("species"))
 
 
-def overlap(candidate_teams: Iterable[frozenset], target_teams: Iterable[frozenset]) -> Dict[str, int]:
-    """For information only. best: the most species any pair shares; teams4: target teams sharing >= 4."""
-    shared = [max((len(t & c) for c in candidate_teams), default=0) for t in set(target_teams) if t]
-    return {"best": max(shared, default=0), "teams4": sum(n >= 4 for n in shared)}
+def overlap(candidate_teams: Iterable[frozenset], target_teams: Iterable[frozenset]) -> Dict[str, Optional[int]]:
+    """For information only. best: the most species any pair shares; teams4: target teams sharing >= 4. None when
+    there is nothing to compare (no teams read from the name's logs, or none of the target's)."""
+    candidate_teams = [c for c in candidate_teams if c]
+    targets = {t for t in target_teams if t}
+    if not candidate_teams or not targets:
+        return {"best": None, "teams4": None}
+    shared = [max(len(t & c) for c in candidate_teams) for t in targets]
+    return {"best": max(shared), "teams4": sum(n >= 4 for n in shared)}
 
 
 def _log_teams(db: Any, rid: str, cid: str) -> Optional[frozenset]:
@@ -125,7 +130,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                 if cid in name_ids(me):
                     games.append(rid)
                     versus_target |= bool(name_ids(other) & mine)
-        threads, evidence = 0, []
+        threads, clean_threads, evidence, pairing = 0, 0, [], []
         conflicts = ["paired as its own entrant"] if cid in paired else []
         unreadable = 0
         for tid, played in where[cid].items():
@@ -134,11 +139,17 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             unreadable += unclear
             sides = pairing_sides(pairings(tid))
             clean = [rid for rid, opp in played if rid in replays and reading(opp, anchors, sides) == "target"]
-            threads += bool(clean)
+            clean_threads += bool(clean)
             evidence += clean
-        if not threads and not unreadable:
+            # the numbers shown for every row, whatever the verdict: replays whose opponent the thread pairs
+            # with the target (other entrants in the thread do not matter here)
+            opponents = {x for a, b in sides for own, across in ((a, b), (b, a)) if own & anchors for x in across}
+            found_here = [rid for rid, opp in played if rid in replays and opp & opponents]
+            threads += bool(found_here)
+            pairing += found_here
+        if not clean_threads and not unreadable:
             continue
-        teams = [t for t in (_log_teams(db, rid, cid) for rid in sorted(set(evidence))) if t]
+        teams = [t for t in (_log_teams(db, rid, cid) for rid in sorted(set(pairing))) if t]
         score = overlap(teams, target_teams)
         never = skip.get(cid, "")
         if not never and cid in protected:
@@ -148,7 +159,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
         if not never and (versus_target or "plays against the target" in conflicts):
             never = "plays against the target"
         why = never or next((c for c in conflicts if c != CLAIMED), "") or (CLAIMED if conflicts else "") \
-            or ("" if threads else SEVERAL)
+            or ("" if clean_threads else SEVERAL)
         rows.append({"id": cid, "name": name, "games": len(games), "threads": threads,
-                     "evidence": len(set(evidence)), "promoted": not why, "why": why, "never": bool(never), **score})
-    return sorted(rows, key=lambda r: (not r["promoted"], -r["best"], -r["games"], r["name"].lower()))
+                     "clean_threads": clean_threads, "evidence": len(set(pairing)), "promoted": not why, "why": why, "never": bool(never), **score})
+    return sorted(rows, key=lambda r: (not r["promoted"], -(r["best"] or 0), -r["games"], r["name"].lower()))

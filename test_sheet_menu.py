@@ -236,14 +236,14 @@ class TestServiceWiring(unittest.IsolatedAsyncioTestCase):
         await service.handle(42, r, player="Alice")
         return r
 
-    async def test_menu_is_posted_after_the_report_and_link(self):
+    async def test_menu_is_posted_before_the_link_follows(self):
         sentinel = object()
 
         async def render_fn(path):
             return sentinel
 
         r = await self.go(self.service(render_fn=render_fn))
-        self.assertEqual(r.kinds()[-3:], ["status", "post", "post_view"])
+        self.assertEqual(r.kinds()[-3:], ["status", "post_view", "post"])
         self.assertEqual(r.texts("post_view"), ["Pick sheets to view as images:"])
         self.assertIs(r.view, sentinel)
 
