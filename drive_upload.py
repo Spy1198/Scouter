@@ -63,6 +63,17 @@ def valid_link(text: str) -> Optional[str]:
     return link if link and _LINK_RE.fullmatch(link) else None
 
 
+_FILE_ID_RE = re.compile(r"(?:/file/d/|[?&]id=)([A-Za-z0-9_-]{10,})")
+
+
+def sheets_link(link: str) -> str:
+    """The share link as a Google Sheets URL (https://docs.google.com/spreadsheets/d/<id>/edit) for the same Drive file:
+    the same upload and the same sharing, only the address opens the workbook in Sheets. The old link when the file
+    id cannot be read from it."""
+    match = _FILE_ID_RE.search(link or "")
+    return f"https://docs.google.com/spreadsheets/d/{match.group(1)}/edit" if match else link
+
+
 async def _run_rclone(argv: List[str], timeout: float, spawn: Callable[..., Any], stage: str) -> Optional[str]:
     """Run one rclone command. Returns decoded stdout, or None on timeout or non-zero exit (StartFailed if it cannot start).
 
@@ -152,7 +163,7 @@ async def upload_to_drive(
             logger.warning("rclone link returned something that is not a single https URL")
             return None
         logger.info("drive upload completed")  # deliberately does not include the link
-        return link
+        return sheets_link(link)
     except StartFailed:
         return None
     except Exception as e:  # never let an upload problem break the run report

@@ -9,9 +9,11 @@ import unittest
 from unittest.mock import patch
 
 import drive_upload
-from drive_upload import upload_to_drive, valid_link
+from drive_upload import sheets_link, upload_to_drive, valid_link
 
-LINK = "https://drive.google.com/open?id=ABC123"
+FILE_ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+LINK = f"https://drive.google.com/open?id={FILE_ID}"       # what `rclone link` prints
+SHEETS = f"https://docs.google.com/spreadsheets/d/{FILE_ID}/edit"   # what the bot posts
 NOTICE = "NOTICE: gdrive: This remote uses rclone's shared Google Drive client_id, which is being retired\n"
 
 
@@ -82,7 +84,7 @@ class TestUploadWithFakeSpawn(UploadTestCase):
     async def test_success_returns_link_and_runs_copy_then_link(self):
         fake = FakeRclone()
         link = await upload_to_drive(self.xlsx, spawn=fake)
-        self.assertEqual(link, LINK)
+        self.assertEqual(link, SHEETS)
         self.assertEqual(fake.subcommands, ["copy", "link"])
         self.assertEqual(fake.calls[0][0][:4], ["rclone", "copy", self.xlsx, "gdrive:Scouter/"])
         self.assertEqual(fake.calls[1][0][:3], ["rclone", "link", "gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"])
@@ -110,7 +112,7 @@ class TestUploadWithFakeSpawn(UploadTestCase):
 
     async def test_stderr_notice_is_ignored(self):
         link = await upload_to_drive(self.xlsx, spawn=FakeRclone())
-        self.assertEqual(link, LINK)  # the NOTICE text on stderr did not leak into the link
+        self.assertEqual(link, SHEETS)  # the NOTICE text on stderr did not leak into the link
 
     async def test_custom_remote_without_trailing_slash(self):
         fake = FakeRclone()
@@ -139,7 +141,7 @@ class TestUploadWithFakeSpawn(UploadTestCase):
 
         fake = Flaky()
         link = await upload_to_drive(self.xlsx, link_timeout=0.05, link_retry_timeout=5, link_retry_pause=0, spawn=fake)
-        self.assertEqual(link, LINK)
+        self.assertEqual(link, SHEETS)
         self.assertEqual(fake.subcommands, ["copy", "link", "link"])
 
     async def test_empty_or_non_url_link_returns_none(self):
@@ -170,7 +172,7 @@ class TestUploadWithFakeSpawn(UploadTestCase):
         fake = HangsOnce()
         with self.assertLogs("scout.drive", level="INFO") as cm:
             link = await upload_to_drive(self.xlsx, copy_timeout=0.05, pauses=(0, 0), spawn=fake)
-        self.assertEqual(link, LINK)
+        self.assertEqual(link, SHEETS)
         self.assertEqual(fake.subcommands, ["copy", "copy", "link"])
         self.assertTrue(fake.procs[0].killed)
         attempts = [m for m in cm.output if "drive upload attempt" in m]
@@ -228,10 +230,11 @@ class TestUploadWithFakeSpawn(UploadTestCase):
     async def test_link_is_never_logged(self):
         with self.assertLogs("scout.drive", level="DEBUG") as cm:
             link = await upload_to_drive(self.xlsx, spawn=FakeRclone())
-        self.assertEqual(link, LINK)
+        self.assertEqual(link, SHEETS)
         text = " ".join(cm.output)
-        self.assertNotIn("ABC123", text)
+        self.assertNotIn(FILE_ID, text)
         self.assertNotIn("drive.google.com", text)
+        self.assertNotIn("docs.google.com", text)
 
     async def test_failure_logs_do_not_include_stderr_or_paths(self):
         fake = FakeRclone(copy=dict(returncode=3, stderr=b"secret-ish stderr /home/user/.config/rclone"))
@@ -240,6 +243,27 @@ class TestUploadWithFakeSpawn(UploadTestCase):
         text = " ".join(cm.output)
         self.assertNotIn("secret-ish", text)
         self.assertNotIn(self.xlsx, text)
+
+
+class TestSheetsLink(unittest.IsolatedAsyncioTestCase):
+    def test_every_form_of_the_drive_link_becomes_the_sheets_address(self):
+        for link in (LINK, f"https://drive.google.com/file/d/{FILE_ID}/view", f"https://drive.google.com/file/d/{FILE_ID}/view?usp=sharing",
+                     f"https://drive.google.com/uc?id={FILE_ID}&export=download"):
+            self.assertEqual(sheets_link(link), SHEETS, link)
+
+    def test_a_link_without_a_readable_file_id_stays_as_it_was(self):
+        for link in ("https://drive.google.com/open?id=short", "https://example.com/x", "https://drive.google.com/drive/folders/",
+                     ""):
+            self.assertEqual(sheets_link(link), link)
+
+    async def test_the_upload_and_the_sharing_command_are_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.xlsx")
+            open(path, "wb").write(b"x")
+            fake = FakeRclone()
+            link = await upload_to_drive(path, spawn=fake, pauses=(0, 0))
+        self.assertEqual(link, SHEETS)                         # the file is still uploaded as an .xlsx and linked by rclone
+        self.assertEqual(fake.subcommands, ["copy", "link"])
 
 
 class TestUploadWithScriptAsRclone(UploadTestCase):
@@ -260,10 +284,10 @@ class TestUploadWithScriptAsRclone(UploadTestCase):
     async def test_success_through_a_real_subprocess(self):
         script = self.make_script(
             'echo "NOTICE: shared client_id" >&2\n'
-            'if [ "$1" = "link" ]; then echo "https://drive.google.com/open?id=XYZ"; fi\n'
+            'if [ "$1" = "link" ]; then echo "https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrStUvWxYz012345"; fi\n'
         )
         link = await upload_to_drive(self.xlsx, rclone=script)
-        self.assertEqual(link, "https://drive.google.com/open?id=XYZ")
+        self.assertEqual(link, SHEETS)
         copy, link = self.logged()
         self.assertTrue(copy.startswith(f"copy {self.xlsx} gdrive:Scouter/ --timeout 60s"))
         self.assertTrue(link.startswith("link gdrive:Scouter/SorRel_gen9ou_20261116_020000.xlsx"))
