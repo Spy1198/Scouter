@@ -942,7 +942,7 @@ def run_pipeline(
         candidates = find_candidates(
             db, player, drop_older_than(final_classifier.get_confirmed_matches(), since_timestamp),
             final_classifier.get_scouted_alts(), protected_map, skip, format_tier, since_timestamp)
-        added = {r["id"]: (r["name"], TEAM_LABEL) for r in candidates if r["promoted"]}
+        added = {r["id"]: (r["name"], r.get("label") or TEAM_LABEL) for r in candidates if r["promoted"]}
         if include_probable:
             added.update({r["id"]: (r["name"], PROBABLE_LABEL)
                           for r in candidates if not r["promoted"] and not r["never"]})

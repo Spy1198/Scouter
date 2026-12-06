@@ -77,6 +77,22 @@ def thread_replays(conn: Any) -> Dict[str, Set[str]]:
     return out
 
 
+def poster_posts(conn: Any) -> List[tuple]:
+    """(thread id, thread title, author, [replay ids]) for every post that links a replay."""
+    usage_threads.register(conn)
+    out = []
+    for tid, title, author, links in conn.execute(
+            "SELECT p.thread_id, t.title, p.author, p.replay_links FROM posts p LEFT JOIN threads t ON t.thread_id = p.thread_id"
+            " WHERE p.replay_links LIKE '%replay%' AND p.thread_id NOT IN (" + usage_threads.USAGE_THREAD_IDS_SQL + ")").fetchall():
+        try:
+            rids = [r for r in (extract_replay_id(link) for link in json.loads(links)) if r]
+        except (TypeError, ValueError):
+            continue
+        if rids:
+            out.append((tid, title or "", author or "", rids))
+    return out
+
+
 _LOOKALIKE = str.maketrans({"0": "o", "3": "e", "4": "a", "5": "s", "@": "a", "$": "s", "1": "i", "l": "i", "|": "i"})
 
 

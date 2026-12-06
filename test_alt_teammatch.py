@@ -143,6 +143,56 @@ class Case(unittest.TestCase):
         self.thread("1", "Embery vs Bobby", "Spare Name", "Bob", OTHER)
         self.assertIsNone(self.row(self.run_it()))
 
+    def poster_thread(self, tid, author, games, pairing="Embery vs Nerwick", title=None):
+        """One post by `author` linking a replay per (winner, loser) game, in a thread that pairs the target."""
+        links = []
+        for winner, loser in games:
+            self.n += 1
+            rid = f"gen9ou-{1000 + self.n}"
+            data = dict(log(winner, loser, OTHER, FOE), id=rid)
+            self.db.save_replay(rid, "gen9ou", 1776000000 + self.n, [winner, loser], winner, data)
+            links.append(URL + rid)
+        self.db.save_thread(tid, title or f"OST Round {tid}", f"/forums/threads/t.{tid}/", 1776000000)
+        for pid, who, text, rlinks in ((f"{tid}a", "Host", pairing, []), (f"{tid}b", author, "gg", links)):
+            self.db.save_post(post_id=pid, thread_id=tid, author=who, date="2026-04-01", content=text,
+                              replay_links=rlinks, round_label="Round 1", text_raw=text)
+
+    def test_the_target_posting_a_replay_names_the_winner_when_the_opponent_cannot_be_matched(self):
+        self.poster_thread("1", "Embery", [("Spare Name", "ltx nerwick")])
+        row = self.row(self.run_it())
+        self.assertEqual((row["promoted"], row["label"], row["counted"]), (True, "inferred (poster and result)",
+                                                                           "inferred (poster and result)"))
+        self.assertEqual((row["threads"], row["evidence"]), (1, 1))
+        self.assertNotIn("Spare Name", self.db.get_player_alts("Embery"))
+        self.assertIn("Spare Name", self.played(self.run_it()))
+
+    def test_in_a_losers_only_thread_the_poster_is_the_loser(self):
+        self.poster_thread("1", "Embery", [("ltx nerwick", "Spare Name")], title="OST Round 7 (Losers Only)")
+        self.assertTrue(self.row(self.run_it())["promoted"])
+        self.poster_thread("2", "Embery", [("ltx nerwick", "Late Name")], title="OST Round 8 (Loser's Only)")
+        self.assertTrue(self.row(self.run_it(), "Late Name")["promoted"])
+
+    def test_a_post_whose_replays_disagree_on_the_expected_side_promotes_nothing(self):
+        self.poster_thread("1", "Embery", [("Spare Name", "ltx nerwick"), ("Other Guy", "Bob")])
+        res = self.run_it()
+        self.assertIsNone(self.row(res))
+        self.assertIsNone(self.row(res, "Other Guy"))
+
+    def test_a_post_by_someone_else_promotes_nothing(self):
+        self.poster_thread("1", "Nerwick", [("Spare Name", "ltx nerwick")])
+        self.assertIsNone(self.row(self.run_it()))
+
+    def test_a_poster_name_that_is_an_entrant_of_its_own_stays_blocked(self):
+        self.poster_thread("1", "Embery", [("Spare Name", "ltx nerwick")])
+        self.thread("2", "Spare Name vs Zoe", "Zoe", "Carl", TEAM)
+        res = self.run_it()
+        self.assertEqual((self.row(res)["promoted"], self.row(res)["why"]), (False, "paired as its own entrant"))
+        self.assertNotIn("Spare Name", self.played(res))
+
+    def test_a_poster_name_that_plays_the_target_stays_blocked(self):
+        self.poster_thread("1", "Embery", [("Spare Name", "Embery")])
+        self.assertFalse(self.row(self.run_it())["promoted"])
+
     def test_a_scheduling_line_is_not_another_entrant(self):
         self.thread("1", "Embery vs Bob\nSaturday 5pm -4 vs Bob", "Spare Name", "Bob", TEAM)
         self.assertTrue(self.row(self.run_it())["promoted"])

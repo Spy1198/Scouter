@@ -11,16 +11,19 @@ Cached data only, nothing is stored (checked again on every run), usage-stats an
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from alt_aliases import forum_alias_ids
-from alt_override import CLAIMED, SEVERAL, entrants, judge_thread, match_ids, pairing_sides, name_ids, reading, thread_replays, widen
+from alt_override import CLAIMED, SEVERAL, entrants, judge_thread, match_ids, pairing_sides, name_ids, poster_posts, reading, thread_replays, widen
 from auto_alts import is_valid_alt_name
 from matcher import extract_pairings_from_text, normalize_format, strip_clan_tag, to_id
 from team_reveals import extract_reveals, family
 
 LABEL = "inferred (forum pairing)"
+POSTER_LABEL = "inferred (poster and result)"
 PROBABLE_LABEL = "probable alt (unconfirmed)"
+_LOSERS_ONLY = re.compile(r"\bloser'?s?\W*only\b", re.I)
 
 
 def _team(entries: Iterable[Any]) -> frozenset:
@@ -65,8 +68,9 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
     with db.get_connection() as conn:
         linked = thread_replays(conn)
         replays = {}
-        for rid, replay_format, uploaded, players in conn.execute(
-                "SELECT id, format, uploadtime, players FROM replays WHERE players IS NOT NULL").fetchall():
+        winners: Dict[str, str] = {}
+        for rid, replay_format, uploaded, players, winner in conn.execute(
+                "SELECT id, format, uploadtime, players, winner FROM replays WHERE players IS NOT NULL").fetchall():
             if normalize_format(replay_format or "") != fmt or (uploaded or 0) < since_timestamp:
                 continue
             try:
@@ -75,6 +79,8 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                 continue
             if len(pair) == 2:
                 replays[rid] = pair
+                winners[rid] = winner or ""
+        posts_with_replays = poster_posts(conn)
         others_applied = {alt for player, alt, status in
                           conn.execute("SELECT player, alt_id, status FROM bot_alts").fetchall()
                           if status == "applied" and to_id(player) != target_id}
@@ -112,6 +118,27 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             if cid and not name_ids(name) & mine and is_valid_alt_name(name, target, known, ()):
                 found.setdefault(cid, name)
 
+    # Fallback link: the target's own post of a replay. The poster is the winner (the loser in a "Losers Only"
+    # thread), so that side is the target's Showdown name. Skipped when the post's replays disagree on that side.
+    posted: Dict[str, Dict[str, Set[str]]] = {}
+    for tid, title, author, rids in posts_with_replays:
+        if not widen({to_id(author)}) & wide or not any((a | b) & wide for a, b in pairing_sides(pairings(tid))):
+            continue
+        sides = []
+        for rid in rids:
+            pair, win = replays.get(rid), winners.get(rid) or ""
+            if not pair or not win or sum(to_id(win) == to_id(p) for p in pair) != 1:
+                continue
+            loser_thread = bool(_LOSERS_ONLY.search(title))
+            sides.append((rid, next(p for p in pair if (to_id(p) == to_id(win)) != loser_thread)))
+        if len({frozenset(widen(name_ids(n))) for _, n in sides}) != 1:
+            continue
+        name = str(sides[0][1]).strip()
+        cid = to_id(strip_clan_tag(name))
+        if cid and not widen(name_ids(name)) & widen(mine) and is_valid_alt_name(name, target, known, ()):
+            found.setdefault(cid, name)
+            posted.setdefault(cid, {}).setdefault(tid, set()).update(rid for rid, _ in sides)
+
     where: Dict[str, Dict[str, List[tuple]]] = {cid: {} for cid in found}   # id -> thread -> [(replay, opponent ids)]
     for tid, rids in linked.items():
         for rid in sorted(rids):                   # every format and date: another entrant's claim counts too
@@ -131,7 +158,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                 if cid in name_ids(me):
                     games.append(rid)
                     versus_target |= bool(name_ids(other) & mine)
-        threads, clean_threads, evidence, pairing = 0, 0, [], []
+        threads, clean_threads, evidence, pairing, poster_clean = 0, 0, [], [], 0
         conflicts = ["paired as its own entrant"] if cid in paired else []
         unreadable = 0
         for tid, played in where[cid].items():
@@ -146,9 +173,12 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             # with the target (other entrants in the thread do not matter here)
             opponents = {x for a, b in sides for own, across in ((a, b), (b, a)) if own & wide for x in across}
             found_here = [rid for rid, opp in played if rid in replays and opp & opponents]
+            if tid in posted.get(cid, {}) and not any(reading(opp, anchors, sides) == "several" for _, opp in played):
+                poster_clean += 1
+                found_here = sorted(set(found_here) | (posted[cid][tid] & set(replays)))
             threads += bool(found_here)
             pairing += found_here
-        if not clean_threads and not unreadable:
+        if not clean_threads and not poster_clean and not unreadable:
             continue
         teams = [t for t in (_log_teams(db, rid, cid) for rid in sorted(set(pairing))) if t]
         score = overlap(teams, target_teams)
@@ -160,7 +190,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
         if not never and (versus_target or "plays against the target" in conflicts):
             never = "plays against the target"
         why = never or next((c for c in conflicts if c != CLAIMED), "") or (CLAIMED if conflicts else "") \
-            or ("" if clean_threads else SEVERAL)
+            or ("" if clean_threads or poster_clean else SEVERAL)
         rows.append({"id": cid, "name": name, "games": len(games), "threads": threads,
-                     "clean_threads": clean_threads, "evidence": len(set(pairing)), "promoted": not why, "why": why, "never": bool(never), **score})
+                     "clean_threads": clean_threads, "evidence": len(set(pairing)), "promoted": not why, "label": LABEL if clean_threads else POSTER_LABEL, "why": why, "never": bool(never), **score})
     return sorted(rows, key=lambda r: (not r["promoted"], -(r["best"] or 0), -r["games"], r["name"].lower()))
