@@ -79,15 +79,27 @@ class TestBuildArgv(unittest.TestCase):
         argv = build_argv(make_request(), "/tmp/j.json", "cold", python="PY")
         self.assertEqual(argv[:2], ["PY", "scout.py"])
         for expected in ["--player=SorRel", "--format=gen9ou", "--subforums=all", "--crawl-approved",
-                         "--since=2025-11-16", "--max-requests=200", "--max-replay-fetches=100",
+                         "--since=2025-11-16", "--max-replay-fetches=100", "--crawl-seconds=470",
                          "--yes", "--excel", "--output=/tmp/j.json", "--db=scout.db",
                          "--no-format-filter", "--truncate-to-cap"]:
             self.assertIn(expected, argv)
 
     def test_cached_caps(self):
         argv = build_argv(make_request(), "/tmp/j.json", "cached")
-        self.assertIn("--max-requests=50", argv)
+        self.assertFalse([a for a in argv if a.startswith("--max-requests")])   # no request cap on the crawl
         self.assertIn("--max-replay-fetches=25", argv)
+        self.assertIn("--crawl-seconds=590", argv)                              # 840 - 150 - 60 - 25 x 1.6
+
+    def test_report_run_makes_no_forum_request_and_a_given_request_budget_is_kept(self):
+        self.assertIn("--max-requests=0", build_argv(make_request(), "/tmp/j.json", "report"))
+        self.assertFalse([a for a in build_argv(make_request(), "/tmp/j.json", "report") if "crawl-seconds" in a])
+        self.assertIn("--max-requests=100", build_argv(make_request(), "/tmp/j.json", "long", max_requests_override=100))
+
+    def test_the_crawl_time_slice_follows_the_run_timeout_and_the_replay_fetches(self):
+        self.assertEqual(scout_runner.crawl_budget(1500, 100), 1130)
+        self.assertEqual(scout_runner.crawl_budget(1500, 600), 330)
+        self.assertEqual(scout_runner.crawl_budget(100, 600), 60)               # never below a minute
+        self.assertIn("--crawl-seconds=1130", build_argv(make_request(), "/tmp/j.json", "long", timeout=1500))
 
     def test_format_filter_on_drops_no_format_filter(self):
         argv = build_argv(make_request(format_filter=True), "/tmp/j.json", "cold")
@@ -169,7 +181,7 @@ class TestCleanRun(RunnerTestCase):
         spawn = FakeSpawn(self.base)
         res = await self.run_it(spawn)
         self.assertEqual(res.tier, "cached")
-        self.assertIn("--max-requests=50", spawn.argv)
+        self.assertFalse([a for a in spawn.argv if a.startswith("--max-requests")])
         self.assertIn("--max-replay-fetches=25", spawn.argv)
 
     async def test_temp_output_json_is_cleaned_up(self):
@@ -305,7 +317,7 @@ class TestModuleConstants(unittest.TestCase):
     def test_cold_argv_follows_tiers(self):
         req, fetches = scout_runner.TIERS["cold"]
         argv = build_argv(make_request(), "/tmp/j.json", "cold")
-        self.assertIn(f"--max-requests={req}", argv)
+        self.assertFalse([a for a in argv if a.startswith("--max-requests")])
         self.assertIn(f"--max-replay-fetches={fetches}", argv)
 
 

@@ -55,10 +55,26 @@ RATE_LIMIT_TEXTS = ("Aborting crawl", "RateLimitError")
 POW_GATE_TEXTS = ("PowGateError", "unsolved proof-of-work")  # checked before RATE_LIMIT_TEXTS
 # crawler.py logs this when the forum crawl stops at --max-requests (a test pins it against crawler.py).
 CRAWL_CAP_TEXT = "Reached --max-requests limit"
+# ... and when it stops at the time slice it was given (--crawl-seconds): the next run continues from the cache.
+CRAWL_TIME_TEXT = "Reached --crawl-seconds budget"
+CRAWL_STOP_TEXTS = (CRAWL_CAP_TEXT, CRAWL_TIME_TEXT)
+
+# Seconds of a run that are not forum crawling: process start, Showdown search, DB load, classification, workbook.
+CRAWL_RUN_OVERHEAD = 150
+CRAWL_RUN_MARGIN = 60
+CRAWL_SECONDS_PER_FETCH = 1.6   # one replay-log fetch
+
+
+def crawl_budget(timeout: float, max_fetches: int) -> float:
+    """The run's time slice for the forum crawl: what is left of its timeout after the fixed cost and the replay
+    fetches it may make. The crawl has no request cap; it ends when every thread is read or this time is spent
+    (the next run continues from the cache)."""
+    return max(60.0, timeout - CRAWL_RUN_OVERHEAD - CRAWL_RUN_MARGIN - max_fetches * CRAWL_SECONDS_PER_FETCH)
 
 # Progress lines scout.py / crawler.py / fetcher.py write (log lines go to stderr, the summary to stdout).
 _REQ_RE = re.compile(r"Fetching URL \[req #(\d+)\]:?\s*(\S*)")
 _PLAN_RE = re.compile(r"\[CRAWL-PLAN\].*?pending_requests=(\d+)")
+_PROGRESS_RE = re.compile(r"\[CRAWL-PROGRESS\] threads_read=(\d+) threads_seen=(\d+)")
 _SEARCH_PAGE_TEXT = "Fetching replay search:"
 _REPLAY_TEXT = "Fetching replay log:"
 _SEARCH_DONE_RE = re.compile(r"Showdown search complete\. (\d+) replays found, (\d+) logs missing")
@@ -103,6 +119,8 @@ class RunProgress:
         # more listing pages may follow), and how many thread-page requests have been made against it.
         self.plan_pending = 0
         self.thread_requests = 0
+        self.threads_read = 0   # forum threads read this run / found so far (from the crawler's own log lines)
+        self.threads_seen = 0
         self.request_times: "collections.deque[float]" = collections.deque(maxlen=60)
 
     def feed(self, line: str) -> None:
@@ -117,6 +135,10 @@ class RunProgress:
         if m:
             self.plan_pending += int(m.group(1))
             return
+        m = _PROGRESS_RE.search(line)
+        if m:
+            self.threads_read, self.threads_seen = int(m.group(1)), int(m.group(2))
+            return
         if _REPLAY_TEXT in line:
             self.phase = "replays"
             self.replay_fetches += 1
@@ -125,7 +147,7 @@ class RunProgress:
             if self.phase == "forum":
                 self.phase = "search"
             self.search_pages += 1
-        elif CRAWL_CAP_TEXT in line:
+        elif any(t in line for t in CRAWL_STOP_TEXTS):
             self.crawl_capped = True
         else:
             m = _SEARCH_DONE_RE.search(line)
@@ -156,7 +178,7 @@ class _Scan:
             self.rate_limited = True
         if SKIPPED_FETCH_TEXT in line:
             self.skipped_fetch = True
-        if CRAWL_CAP_TEXT in line:
+        if any(t in line for t in CRAWL_STOP_TEXTS):
             self.crawl_capped = True
         self.progress.feed(line)
 
@@ -236,6 +258,7 @@ def build_argv(
     ignore_stored_alts: bool = False,
     thread_include: Optional[List[str]] = None,
     include_usage_threads: bool = False,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> List[str]:
     if tier == REPORT_TIER:
         max_requests, max_fetches = REPORT_CAPS
@@ -256,13 +279,18 @@ def build_argv(
         f"--subforums={subforums}",
         "--crawl-approved",
         f"--since={request.since}",
-        f"--max-requests={max_requests}",
         f"--max-replay-fetches={max_fetches}",
         "--yes",
         "--excel",
         f"--output={json_path}",
         f"--db={db}",
     ]
+    # No request cap on the forum crawl: it reads every thread in scope, bounded only by the run's time slice. The
+    # report run makes no forum request at all, and a replay-heavy continuation may be given a small request budget.
+    if tier == REPORT_TIER or max_requests_override is not None:
+        argv.append(f"--max-requests={max_requests}")
+    if tier != REPORT_TIER:
+        argv.append(f"--crawl-seconds={crawl_budget(timeout, max_fetches):.0f}")
     if not request.format_filter:
         argv.append("--no-format-filter")
     # The report tier needs --truncate-to-cap: when more logs are missing than REPORT_CAPS allows, scout.py would
@@ -364,7 +392,7 @@ async def run_scout(
                           pairing_first=pairing_first, max_requests_override=max_requests,
                           max_fetches_override=max_replay_fetches, exclude_alts=exclude_alts,
                           ignore_stored_alts=ignore_stored_alts, thread_include=thread_include,
-                          include_usage_threads=include_usage_threads)
+                          include_usage_threads=include_usage_threads, timeout=timeout)
         proc = None
         try:
             proc = await spawn(

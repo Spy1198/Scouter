@@ -76,7 +76,8 @@ class TestLoop(CliCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(runner.calls), 3)
         for call in runner.calls:
-            self.assertEqual((call["max_requests"], call["max_replay_fetches"]), (800, 600))
+            self.assertNotIn("max_requests", call)               # no request cap on the forum crawl
+            self.assertEqual(call["max_replay_fetches"], 600)
             self.assertEqual(call["replay_workers"], 3)
             self.assertIs(call["skip_offformat"], True)
             self.assertEqual(call["child_env"], {"SCOUT_ADAPTIVE_RATE": "1", "SCOUT_SMOGON_MAX_RPS": "1.0"})

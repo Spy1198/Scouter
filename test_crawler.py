@@ -1028,7 +1028,7 @@ class TestCrawlerWorkflows(unittest.TestCase):
         self.assertEqual(len(saved_posts), 3)
         self.assertIsNone(self.db.get_thread("3780035"))
         self.assertTrue(
-            any("thread 3780035 incomplete: 1 page(s) not fetched; will be retried" in msg for msg in cm.output)
+            any("incomplete: page(s) 2 not fetched; will be retried" in msg for msg in cm.output)
         )
 
         # Case 2: every page returns content -> thread row IS saved

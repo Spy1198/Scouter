@@ -36,7 +36,8 @@ class TestReportCommandLine(RunnerTestCase):
         spawn = FakeSpawn(self.base)
         result = await self.run_it(spawn, tier="cold")
         self.assertEqual(result.tier, "cold")
-        self.assertIn("--max-requests=200", spawn.argv)
+        self.assertNotIn("--max-requests=200", spawn.argv)     # the crawl has no request cap ...
+        self.assertTrue(any(a.startswith("--crawl-seconds=") for a in spawn.argv))   # ... only a time slice
 
 
 class TestForumCapDetection(RunnerTestCase):
@@ -44,11 +45,14 @@ class TestForumCapDetection(RunnerTestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(scout_runner.__file__)), "crawler.py"),
                   encoding="utf-8") as f:
             source = f.read()
-        messages = re.findall(r'logger\.info\(\s*f?"(Reached --max-requests limit[^"]*)"', source)
+        messages = re.findall(r'logger\.(?:info|error)\(\s*f?"(Reached --max-requests limit[^"]*)"', source)
         self.assertTrue(messages, "crawler.py no longer logs a 'Reached --max-requests limit' message")
         for message in messages:
             self.assertIn(CRAWL_CAP_TEXT, message)
         self.assertEqual(CRAWL_CAP_TEXT, "Reached --max-requests limit")
+        timed = re.findall(r'logger\.info\(\s*f?"(Reached --crawl-seconds budget[^"]*)"', source)
+        self.assertTrue(timed, "crawler.py no longer logs a 'Reached --crawl-seconds budget' message")
+        self.assertTrue(all(scout_runner.CRAWL_TIME_TEXT in m for m in timed))
 
     async def test_cap_message_makes_the_run_not_clean_and_writes_no_marker(self):
         spawn = FakeSpawn(self.base, stderr="INFO Reached --max-requests limit. Stopping subforum crawl.\n")

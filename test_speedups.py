@@ -297,6 +297,9 @@ class FakePlanDb:
     def get_cached_page(self, url):
         return {"content": "x"} if url in self.cached else None
 
+    def cached_page_state(self, url):
+        return url in self.cached, None
+
 
 class TestCrawlPlanLine(unittest.TestCase):
     def plan(self, db, **kw):
@@ -314,14 +317,17 @@ class TestCrawlPlanLine(unittest.TestCase):
         return line
 
     def test_pending_counts_pages_from_reply_counts_minus_cached(self):
-        # thread 11: 60 replies -> ceil(61/25)=3 pages; page 1 cached -> 2 pending. thread 12: 1200 -> capped at 5 pages
+        # thread 11: 60 replies -> ceil(61/25)=3 pages; page 1 cached -> 2 pending. thread 12: 1200 replies -> all 49 pages
         db = FakePlanDb(changed={"11", "12"}, cached={"https://x/forums/threads/big.11/"})
         line = self.plan(db)
         self.assertIn("eligible=2", line)
-        self.assertIn("pending_requests=7", line)
+        self.assertIn("pending_requests=51", line)
 
-    def test_unchanged_threads_cost_nothing(self):
-        self.assertIn("pending_requests=0", self.plan(FakePlanDb(changed=())))
+    def test_threads_whose_pages_are_all_cached_cost_nothing(self):
+        everything = {"https://x/forums/threads/big.11/", "https://x/forums/threads/small.12/"}
+        everything |= {f"https://x/forums/threads/big.11/page-{i}" for i in range(2, 4)}
+        everything |= {f"https://x/forums/threads/small.12/page-{i}" for i in range(2, 50)}
+        self.assertIn("pending_requests=0", self.plan(FakePlanDb(changed=(), cached=everything)))
 
     def test_format_filter_and_since_are_respected(self):
         db = FakePlanDb(changed={"11", "12"})
@@ -338,6 +344,14 @@ class TestCrawlPlanLine(unittest.TestCase):
 
 
 class TestProgressPlanParsing(unittest.TestCase):
+    def test_thread_progress_line(self):
+        p = RunProgress(FakeClock())
+        p.feed("INFO [CRAWL-PROGRESS] threads_read=120 threads_seen=3309")
+        self.assertEqual((p.threads_read, p.threads_seen), (120, 3309))
+        s = forum_state()
+        s.progress.threads_read, s.progress.threads_seen = 120, 3309
+        self.assertIn("Forum threads read: 120 of 3,309 found so far", format_progress(s, 0.0))
+
     def test_plan_and_request_kinds(self):
         clock = FakeClock()
         p = RunProgress(clock)
@@ -378,10 +392,11 @@ class TestForumEta(unittest.TestCase):
         self.assertAlmostEqual(seconds, 80 * scout_job.DEFAULT_SECONDS_PER_REQUEST + 150, delta=1)
 
     def test_run_overhead_counts_every_run_the_work_needs(self):
-        one = estimate_forum(forum_state(plan=400, done=0, run_no=2, gaps=1.0), 0.0)[1]   # 400 left, cap 500 -> 1 run
-        two = estimate_forum(forum_state(plan=1000, done=0, run_no=2, gaps=1.0), 0.0)[1]  # 1000 left -> 2 runs
+        # a continuation run crawls for its time slice (1130 s at 1 s a request), then the next run starts
+        one = estimate_forum(forum_state(plan=400, done=0, run_no=2, gaps=1.0), 0.0)[1]   # 400 left -> 1 run
+        two = estimate_forum(forum_state(plan=1500, done=0, run_no=2, gaps=1.0), 0.0)[1]  # 1500 left -> 2 runs
         self.assertAlmostEqual(one, 400 * 1.0 + 150, delta=1)
-        self.assertAlmostEqual(two, 1000 * 1.0 + 300, delta=1)
+        self.assertAlmostEqual(two, 1500 * 1.0 + 300, delta=1)
 
     def test_estimating_when_nothing_is_planned_or_everything_planned_is_done(self):
         for plan, done in ((0, 0), (50, 50), (50, 60)):
@@ -440,7 +455,7 @@ class TestScaledMaxRuns(unittest.TestCase):
 class TestLongContinuationRuns(unittest.TestCase):
     def test_long_tier_argv(self):
         argv = build_argv(make_request(), "/tmp/j.json", LONG_TIER, python="PY")
-        self.assertIn("--max-requests=500", argv)
+        self.assertFalse([a for a in argv if a.startswith("--max-requests")])
         self.assertIn("--max-replay-fetches=100", argv)
         self.assertIn("--truncate-to-cap", argv)
 

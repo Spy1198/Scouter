@@ -120,12 +120,24 @@ class TestBuildSummary(unittest.TestCase):
         self.assertEqual(lines[1], "Games: 77 (48W / 29L)  |  Unconfirmed: 331")
         self.assertEqual(lines[2], "Alts: Me Ember")
         self.assertEqual(lines[3], "Crawled: 2026-11-16 00:00 UTC  |  Threads last checked (this DB): 2026-11-12 19:22 UTC")
-        self.assertEqual(lines[4], summary.PAGE_SAMPLING_CAVEAT)
-        self.assertEqual(len(lines), 5)  # no warnings on a plain cold clean run
+        self.assertEqual(len(lines), 4)  # no warnings on a plain clean run: nothing is missing
 
-    def test_page_sampling_caveat_always_present(self):
-        self.assertIn("lower bound", build_summary(make_run(), local_tz=PLUS2))
-        self.assertIn("pages 4 and 6", build_summary(make_run(), local_tz=PLUS2))
+    def test_a_clean_run_has_no_completeness_warning(self):
+        text = build_summary(make_run(), local_tz=PLUS2)
+        for word in ("lower bound", "pages 4 and 6", "page cap", "request cap"):
+            self.assertNotIn(word, text)
+
+    def test_a_page_that_could_not_be_fetched_gives_one_warning_naming_thread_and_pages(self):
+        res = make_results(failed_pages=[{"thread_id": "3790624", "title": "OUPL X - Week 6", "pages": [4, 6]}])
+        warnings = [l for l in build_summary(make_run(res), local_tz=PLUS2).split("\n") if l.startswith("⚠")]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("4, 6", warnings[0])
+        self.assertIn("3790624", warnings[0])
+        self.assertIn("OUPL X - Week 6", warnings[0])
+
+    def test_the_forum_reading_stopping_early_is_still_said(self):
+        text = build_summary(make_run(problems=("crawl_capped",)), local_tz=PLUS2)
+        self.assertIn("stopped before every thread was read", text)
 
     def test_ties_unknown_missing_log_shown_only_when_nonzero(self):
         stats = {"total_games": 10, "wins": 5, "losses": 3, "ties": 1, "unknown": 1,
@@ -167,8 +179,8 @@ class TestBuildSummary(unittest.TestCase):
     def test_truncated_threads_line(self):
         res = make_results(truncated_threads=[{"thread_id": "1"}, {"thread_id": "2"}, {"thread_id": "3"}])
         text = build_summary(make_run(res), local_tz=PLUS2)
-        self.assertIn("3 thread(s) hit the page cap and may be incomplete.", text)
-        self.assertNotIn("thread(s) hit the page cap", build_summary(make_run(), local_tz=PLUS2))
+        self.assertIn("3 thread(s) are longer than the safety limit of pages", text)
+        self.assertNotIn("safety limit of pages", build_summary(make_run(), local_tz=PLUS2))
 
     def test_skipped_fetch_warning(self):
         text = build_summary(make_run(problems=("skipped_fetch",)), local_tz=PLUS2)

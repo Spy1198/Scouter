@@ -197,10 +197,10 @@ class CliRunner:
 
     def __init__(self, base_fn: Callable[..., Any], console: Console, *, max_runs: int, cache_only: bool,
                  sleep: Callable[[float], Any] = asyncio.sleep, block_pause: float = BLOCK_RETRY_PAUSE,
-                 max_requests: int = MAX_REQUESTS, max_replay_fetches: int = MAX_REPLAY_FETCHES):
+                 max_requests: Optional[int] = None, max_replay_fetches: int = MAX_REPLAY_FETCHES):
         self.base_fn, self.console, self.max_runs = base_fn, console, max_runs
         self.cache_only, self.sleep, self.block_pause = cache_only, sleep, block_pause
-        self.max_requests = 0 if cache_only else max_requests
+        self.max_requests = 0 if cache_only else max_requests  # None: no request cap, the crawl reads every thread
         self.max_replay_fetches = 0 if cache_only else max_replay_fetches
         self.run_no = 0
         self._shown_caps = (self.max_requests, self.max_replay_fetches)
@@ -223,9 +223,10 @@ class CliRunner:
         self.run_no += 1
         reporting = kwargs.get("tier") == REPORT_TIER  # the job's final report run keeps its own caps (REPORT_CAPS)
         if not reporting:
-            kwargs["max_requests"] = self.max_requests
+            if self.max_requests is not None:
+                kwargs["max_requests"] = self.max_requests
             kwargs["max_replay_fetches"] = self.max_replay_fetches
-        self._shown_caps = ((REPORT_CAPS if reporting else (kwargs["max_requests"], kwargs["max_replay_fetches"])))
+        self._shown_caps = ((REPORT_CAPS if reporting else (self.max_requests, kwargs["max_replay_fetches"])))
         if self.cache_only:
             kwargs["write_marker_on_clean"] = False  # a cache-only run proves nothing about completeness
         c = self.console
@@ -233,7 +234,8 @@ class CliRunner:
             c.say("final report run: building the report from the cache (fetches missing replay logs, no forum requests)")
         else:
             c.say(f"run {self.run_no}/{self.max_runs}: starting "
-                  f"(caps {self.max_requests} requests, {self.max_replay_fetches} replay logs)")
+                  f"(requests: {'no cap' if self.max_requests is None else self.max_requests}, "
+                  f"{self.max_replay_fetches} replay logs)")
         while True:
             watcher = None
             progress = kwargs.get("progress")
@@ -270,11 +272,12 @@ class CliRunner:
         if "truncated" in problems:
             notes.append("replay cap hit")
         if "crawl_capped" in problems:
-            notes.append("forum cap hit")
+            notes.append("forum reading not finished")
         stats = stats_of(result)
         games = f", games {stats.get('total_games', 0)}" if stats else ""
         bad = problems - PUBLISHABLE_PROBLEMS
-        c.say(f"run {self.run_no}/{self.max_runs}: requests {result.requests}/{self._shown_caps[0]}, "
+        c.say(f"run {self.run_no}/{self.max_runs}: requests {result.requests}"
+              f"{'' if self._shown_caps[0] is None else '/' + str(self._shown_caps[0])}, "
               f"logs fetched {result.replay_fetches}/{self._shown_caps[1]}{games}, "
               f"elapsed {fmt_elapsed(result.elapsed_seconds)}"
               + (f" [{', '.join(notes)}]" if notes else "") + (f" [problems: {', '.join(sorted(bad))}]" if bad else ""))

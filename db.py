@@ -77,6 +77,13 @@ class ScoutingDB:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS page_counts (
+                    url TEXT PRIMARY KEY,
+                    fetched_at TIMESTAMP,
+                    total INTEGER
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS player_alts (
                     primary_name TEXT,
                     alt_name TEXT,
@@ -293,6 +300,36 @@ class ScoutingDB:
         with self.get_connection() as conn:
             row = conn.execute("SELECT * FROM cached_pages WHERE url = ?", (url,)).fetchone()
             return dict(row) if row else None
+
+    def get_page_total(self, url: str):
+        """The page count read from a cached page's navigation, while that cached copy is still the one it was read
+        from (parsing the page again is the slow part of deciding whether a thread has unread pages)."""
+        with self.get_connection() as conn:
+            row = conn.execute(
+                "SELECT p.total FROM page_counts p JOIN cached_pages c ON c.url = p.url AND c.fetched_at = p.fetched_at "
+                "WHERE p.url = ?", (url,)).fetchone()
+        return row[0] if row else None
+
+    def save_page_total(self, url: str, total: int):
+        with self.get_connection() as conn:
+            conn.execute("INSERT OR REPLACE INTO page_counts (url, fetched_at, total) "
+                         "SELECT url, fetched_at, ? FROM cached_pages WHERE url = ?", (int(total), url))
+            conn.commit()
+
+    def cached_page_state(self, url: str):
+        """(cached, fetched_at unix seconds or None) without loading the page: is a usable copy stored, and when."""
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT content IS NOT NULL AND content != '', fetched_at FROM cached_pages WHERE url = ?",
+                               (url,)).fetchone()
+        if not row or not row[0]:
+            return False, None
+        try:
+            stamp = datetime.fromisoformat(str(row[1]))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            return True, int(stamp.timestamp())
+        except (TypeError, ValueError):
+            return True, None
 
     def save_player_alt(self, primary_name: str, alt_name: str):
         with self.get_connection() as conn:

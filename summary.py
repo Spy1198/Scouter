@@ -20,10 +20,6 @@ MAX_ALTS_SHOWN = 5
 _XLSX_TIME_RE = re.compile(r"_(\d{8})_(\d{6})\.xlsx$")
 _MARKDOWN_CHARS = re.compile(r"([\\*_~`|>#\[\]()])")
 
-PAGE_SAMPLING_CAVEAT = (
-    "⚠ Longer threads lose middle pages (e.g. a 7-page thread loses pages 4 and 6; "
-    "only pages 1, 2, 3, 5, 7 are cached), so the game count is a lower bound."
-)
 CACHED_NOTE = (
     "ℹ Refreshed from cached data: stored forum threads are re-crawled only after a new post appears."
 )
@@ -32,9 +28,24 @@ SKIPPED_FETCH_WARNING = (
     "The report may be incomplete: the game count is a lower bound."
 )
 CRAWL_CAPPED_WARNING = (
-    "⚠ The forum crawl stopped at its request cap, so some threads may be missing: "
-    "the game count is a lower bound."
+    "⚠ The forum reading stopped before every thread was read (time slice or safety limit), so some threads may be "
+    "missing: the game count is a lower bound. Scout again to continue; pages already read are not fetched again."
 )
+MAX_FAILED_THREADS_SHOWN = 5
+
+
+def failed_page_lines(failed: Any) -> List[str]:
+    """One warning per thread that has pages Smogon would not serve after the retries: the thread and the page numbers."""
+    lines = []
+    rows = [f for f in (failed or []) if isinstance(f, dict) and f.get("pages")]
+    for f in rows[:MAX_FAILED_THREADS_SHOWN]:
+        pages = ", ".join(str(n) for n in f["pages"][:12]) + (" …" if len(f["pages"]) > 12 else "")
+        name = escape_text(f.get("title") or f.get("thread_id") or "?", 60)
+        lines.append(f"⚠ Could not fetch page(s) {pages} of thread {escape_text(f.get('thread_id') or '?', 12)} ({name}) "
+                     "after retries; they are tried again next scout.")
+    if len(rows) > MAX_FAILED_THREADS_SHOWN:
+        lines.append(f"⚠ …and {len(rows) - MAX_FAILED_THREADS_SHOWN} more thread(s) with pages that could not be fetched.")
+    return lines
 
 
 def escape_text(text: Any, max_len: int = 60) -> str:
@@ -191,11 +202,12 @@ def build_summary(
         f"Threads last checked (this DB): {_fmt_last_checked(threads_last_checked)}"
     )
 
-    lines.append(PAGE_SAMPLING_CAVEAT)
+    lines.extend(failed_page_lines(results.get("failed_pages")))
 
     truncated_threads = results.get("truncated_threads") or []
     if truncated_threads:
-        lines.append(f"⚠ {len(truncated_threads)} thread(s) hit the page cap and may be incomplete.")
+        lines.append(f"⚠ {len(truncated_threads)} thread(s) are longer than the safety limit of pages and were read "
+                     "at their start and end only.")
 
     if "skipped_fetch" in run.problems:
         lines.append(SKIPPED_FETCH_WARNING)

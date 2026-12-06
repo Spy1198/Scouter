@@ -2198,7 +2198,7 @@ class TestMaxThreadPages(unittest.TestCase):
         sf_html = (
             "<html><body><div class='structItem structItem--thread js-inlineModContainer js-threadListItem-101'>"
             "<div class='structItem-cell structItem-cell--main'><div class='structItem-title'><a href='/forums/threads/101/'>SV OU Tournament Round 1</a></div></div>"
-            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='2000000000'>2000000000</time></div>"
+            "<div class='structItem-cell structItem-cell--latest'><time class='structItem-latestDate' data-timestamp='1000000000'>1000000000</time></div>"
             "</div></body></html>"
         )
         self.db.save_cached_page(subforum_url, sf_html)

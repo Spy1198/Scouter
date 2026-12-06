@@ -1,6 +1,7 @@
-"""Deep thread reading: threads matching --thread-include (or any run with an explicit --max-thread-pages N) read up to
-15 pages with the LAST pages always included, and a stored thread is read again when a post is newer than its last
-check or a planned page was never cached. Fake pages only: no network."""
+"""Full thread reading: every thread is read to its last page (the page count comes from page 1's navigation, so no
+middle page is skipped); an explicit --max-thread-pages N keeps head + tail pages only. A stored thread is read again
+when a post is newer than its last check or a page was never cached, and then only the missing pages and the last
+page we held are fetched. Fake pages only: no network."""
 
 import test_support  # noqa: F401  (installs the stdin guard)
 import os
@@ -96,7 +97,7 @@ class TestPoolsCase(Case):
         # 9-page thread, pages 1-5 cached when it had 5-6 pages; a newer post (listing) than the last check
         self.seed(cached_pages=5, total=9, checked_days_ago_from_post=3, stored_last_post=1_795_000_000 - 4 * 86400)
         stats = self.crawl(live_total=9)
-        self.assertEqual(self.pages_asked(), {1, 5, 6, 7, 8, 9})  # page 1 (current count), page 5 (had grown), the new ones
+        self.assertEqual(self.pages_asked(), {5, 6, 7, 8, 9})  # page 5 (had grown, its nav shows the count), the new ones
         self.assertEqual(stats["threads_crawled"], 1)
         self.assertFalse(stats.get("truncated_threads"))
         for i in (6, 7, 8, 9):
@@ -143,21 +144,17 @@ class TestFormatFilter(Case):
 
 
 class TestOnlyWhereAsked(Case):
-    def test_an_ordinary_thread_keeps_the_default_five_pages(self):
+    def test_an_ordinary_thread_is_read_to_its_last_page(self):
         self.crawl(live_total=9, patterns=("something else",))
-        asked = self.pages_asked()
-        self.assertLessEqual(len(asked), 5)  # old behaviour: at most the first 5 pages, the last pages are not sought
-        self.assertNotIn(9, asked)
+        self.assertEqual(self.pages_asked(), set(range(1, 10)))  # no page-5 cap, no skipped middle pages
 
     def test_explicit_max_thread_pages_n_is_a_deep_read_with_the_last_pages(self):
         self.crawl(live_total=30, patterns=(), max_pages=8)
         self.assertEqual(self.pages_asked(), {1, 2, 3, 26, 27, 28, 29, 30})  # cap 8 -> head 3 + the last 5
 
-    def test_matching_thread_gets_fifteen_pages(self):
+    def test_a_long_thread_is_read_completely(self):
         self.crawl(live_total=30)
-        asked = self.pages_asked()
-        self.assertEqual(len(asked), 15)
-        self.assertTrue({26, 27, 28, 29, 30} <= asked)
+        self.assertEqual(self.pages_asked(), set(range(1, 31)))   # no 15-page cap either
 
 
 if __name__ == "__main__":

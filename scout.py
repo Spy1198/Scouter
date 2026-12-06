@@ -203,6 +203,13 @@ def parse_args():
         help="Maximum number of HTTP requests for Smogon forum crawling",
     )
     parser.add_argument(
+        "--crawl-seconds",
+        type=float,
+        default=None,
+        help="Wall-clock time slice of the forum crawl in this run (the bot's runs use it to fit their timeout). "
+             "The crawl stops between pages when it is spent and the next run continues from the cache.",
+    )
+    parser.add_argument(
         "--max-thread-pages",
         type=int,
         default=5,
@@ -634,6 +641,8 @@ def main():
         }
         if "truncated_threads" in crawl_results:
             summary["truncated_threads"] = crawl_results["truncated_threads"]
+        if crawl_results.get("failed_pages"):
+            summary["failed_pages"] = crawl_results["failed_pages"]
 
         try:
             with open(output_path, "w", encoding="utf-8") as f:
@@ -713,6 +722,7 @@ def main():
         db=db,
         delay=args.delay,
         max_requests=args.max_requests,
+        crawl_seconds=args.crawl_seconds,
         auto_confirm=args.yes,
         no_format_filter=args.no_format_filter,
         max_replay_fetches=args.max_replay_fetches,

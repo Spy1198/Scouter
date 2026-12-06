@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from scout_runner import (DEFAULT_TIMEOUT, LONG_CAPS, LONG_RUN_TIMEOUT, LONG_TIER, REPORT_TIER, SCOUT_DIR, TIERS,
-                          RunProgress, RunResult, choose_tier)
+                          RunProgress, RunResult, choose_tier, crawl_budget)
 from validation import DEFAULT_TIME_LIMIT, ScoutRequest, time_limit_seconds
 
 logger = logging.getLogger("scout.job")
@@ -234,8 +234,8 @@ def estimate_forum(state: JobState, now: float) -> Optional[Tuple[int, float]]:
     per_request = DEFAULT_SECONDS_PER_REQUEST
     if len(times) >= 5 and times[-1] - times[0] >= 5:
         per_request = (times[-1] - times[0]) / (len(times) - 1)
-    cap = LONG_CAPS[0] if state.run_no > 1 else TIERS["cold"][0]
-    seconds = remaining * per_request + math.ceil(remaining / cap) * RUN_OVERHEAD_SECONDS
+    per_run = max(1.0, crawl_budget(LONG_RUN_TIMEOUT if state.run_no > 1 else DEFAULT_TIMEOUT, LONG_CAPS[1]) / per_request)
+    seconds = remaining * per_request + math.ceil(remaining / per_run) * RUN_OVERHEAD_SECONDS
     return remaining, max(0.0, min(seconds, state.deadline - now))
 
 
@@ -266,10 +266,13 @@ def format_progress(state: JobState, now: Optional[float] = None) -> str:
     if state.no_yield:
         eta_text += "\n" + NO_YIELD_TEXT.format(n=state.requests_since_gain + (p.requests if p else 0))
     games_text = f"{games}" if games else "none yet"
+    threads_text = (f"\nForum threads read: {p.threads_read:,} of {p.threads_seen:,} found so far"
+                    if p and p.phase == "forum" and p.threads_seen else "")
     live = f" (Showdown replays found this run: {p.search_replays})" if p and p.search_replays is not None else ""
     return (f"⏳ Scouting `{state.player}`: {run_text}\n"
             f"Time: {_fmt_duration(now - state.started)} / {limit}\n"
-            f"Requests: {requests} · replay fetches: {fetches} · games so far: {games_text}{live}\n"
+            f"Requests: {requests} · replay fetches: {fetches} · games so far: {games_text}{live}"
+            f"{threads_text}\n"
             f"{eta_text}")
 
 

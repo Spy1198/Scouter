@@ -337,6 +337,7 @@ def run_pipeline(
     thread_include: Optional[List[str]] = None,
     include_usage_threads: bool = False,
     include_probable: bool = False,
+    crawl_seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Executes the full Scout Core pipeline data flow:
 
@@ -441,18 +442,22 @@ def run_pipeline(
                 crawler_kwargs["title_exclude"] = title_exclude
             if max_thread_pages != 5:
                 crawler_kwargs["max_thread_pages"] = max_thread_pages
+            if crawl_seconds is not None:
+                crawler_kwargs["crawl_seconds"] = crawl_seconds
             crawler = SmogonCrawler(**crawler_kwargs)
             crawler.refresh_listings = True
             crawler.max_thread_pages = max_thread_pages
         else:
             if hasattr(crawler, "max_thread_pages"):
                 crawler.max_thread_pages = max_thread_pages
+            if crawl_seconds is not None:
+                crawler.crawl_seconds = crawl_seconds
         if getattr(crawler, "target_format", None) is None:
             crawler.target_format = format_tier
-        if thread_include:  # threads matching --thread-include are read deeper (DEEP_THREAD_PAGES, last pages first-class)
+        if thread_include:  # threads matching --thread-include pass the title filter (every thread is read to its last page)
             crawler.deep_patterns = compile_patterns(thread_include)
 
-        # Threads whose host pairs the player are read to their last page, not just the first five.
+        # (every thread is read to its last page; paired threads are only remembered here)
         crawler.player_ids = {cid for cid in discovered_alts if cid}
         if bot_alts:
             crawler.player_ids |= set(forum_alias_ids(db, player, crawler.player_ids))
@@ -1122,6 +1127,8 @@ def run_pipeline(
     truncated_threads = crawl_results.get("truncated_threads", [])
     if truncated_threads:
         res["truncated_threads"] = truncated_threads
+    if crawl_results.get("failed_pages"):
+        res["failed_pages"] = crawl_results["failed_pages"]      # threads with pages that could not be fetched
     if replay_fetch_truncated:
         res["replay_fetch_truncated"] = replay_fetch_truncated
     return res

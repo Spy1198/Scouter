@@ -1,4 +1,4 @@
-"""A thread whose host pairs the scouted player is read to its last page; other threads keep the 5-page cap."""
+"""Every thread is read to its last page, whoever the host pairs; a stored thread with unread pages is read again."""
 import test_support  # noqa: F401  (stdin guard)
 import os
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from crawler import PAIRED_THREAD_PAGES, SmogonCrawler
+from crawler import SAFETY_THREAD_PAGES, SmogonCrawler
 from db import ScoutingDB
 from pairing_first import paired_thread_ids
 
@@ -46,27 +46,24 @@ class PairedThreads(unittest.TestCase):
         _, posts = self.crawl("[EUR] tada vs. dijago fag zunego [OCE]")
         self.assertEqual(self.pages_read(posts), list(range(1, 17)))
 
-    def test_other_threads_and_other_peoples_lines_keep_five_pages(self):
+    def test_other_threads_and_other_peoples_lines_are_read_to_the_end_too(self):
         for host_body, chat in (("alpha vs beta", "gl"), ("alpha vs beta", "i think tada vs beta")):
             _, posts = self.crawl(host_body, chat=chat)
-            self.assertEqual(self.pages_read(posts), [1, 2, 3, 4, 5])
+            self.assertEqual(self.pages_read(posts), list(range(1, 17)))
         _, posts = self.crawl("tada vs beta", player_ids=())
-        self.assertEqual(self.pages_read(posts), [1, 2, 3, 4, 5])
+        self.assertEqual(self.pages_read(posts), list(range(1, 17)))
 
     def test_an_unchanged_stored_thread_with_unread_pages_is_read_again(self):
-        _, posts = self.crawl("tada vs beta", player_ids=())  # read the old way: 5 pages, marked checked
+        _, posts = self.crawl("tada vs beta", player_ids=())  # every page read and cached: marked checked
         self.assertFalse(self.db.thread_needs_recheck("42", 10))
-        ids = paired_thread_ids(self.db.get_all_posts(), {"tada"})
-        self.assertEqual(ids, {"42"})
         crawler = SmogonCrawler(db=self.db, max_requests=0)
-        crawler.paired_thread_ids = ids
         cap = crawler._deep_cap("Cup - Round One", 5, "42")
-        self.assertEqual(cap, PAIRED_THREAD_PAGES)
+        self.assertEqual(cap, SAFETY_THREAD_PAGES)
         self.assertFalse(crawler._deep_gap("42", BASE, 10, cap))  # every page cached: nothing to do
-        with mock.patch.object(self.db, "get_cached_page", side_effect=lambda u: None if u.endswith("page-9")
-                               else ScoutingDB.get_cached_page(self.db, u)):
-            self.assertTrue(crawler._deep_gap("42", BASE, 10, cap))
-        self.assertIsNone(crawler._deep_cap("Cup - Round One", 5, "43"))
+        real = self.db.cached_page_state
+        with mock.patch.object(self.db, "cached_page_state",
+                               side_effect=lambda u: (False, None) if u.endswith("page-9") else real(u)):
+            self.assertTrue(crawler._deep_gap("42", BASE, 10, cap))   # a middle page that was never cached
         self.assertEqual(crawler._deep_cap("Cup - Round One", 3, "42"), 3)  # explicit --max-thread-pages wins
 
 
