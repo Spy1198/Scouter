@@ -1104,6 +1104,8 @@ def run_pipeline(
             usage_ids |= db.usage_thread_ids()
         if usage_ids:
             res["skipped_usage_threads"] = len(usage_ids)
+    if crawl_results.get("threads_skipped_discussion"):
+        res["skipped_discussion_threads"] = crawl_results["threads_skipped_discussion"]
     if thread_filter_info:
         res["thread_filter"] = thread_filter_info
     if auto_alts:

@@ -328,6 +328,7 @@ def print_final(console: Console, outcome: JobOutcome, runner: CliRunner, settin
             say("usage-stats threads were READ (--include-usage-threads, debugging only)")
         else:
             say(f"skipped {(result.results or {}).get('skipped_usage_threads', 0)} usage-stats threads")
+        say(f"skipped {(result.results or {}).get('skipped_discussion_threads', 0)} general discussion / Q&A threads")
         for line in filter_lines(result.results or {}):
             say(line)
     else:
@@ -484,6 +485,9 @@ def main(argv: Optional[List[str]] = None, *, run_fn: Optional[Callable[..., Any
          stop_file: str = STOP_FILE) -> int:
     out = out or sys.stdout
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] and argv[0] == "warm":
+        import warm_cli                         # forum crawl of a format without scouting a player
+        return warm_cli.main(argv[1:], out=out)
     if argv[:1] and argv[0] in ("library-import", "library-scan", "library-stats"):
         import library_cli                      # private team library: reachable from this terminal command only
         return library_cli.main(argv, say=lambda text: (out.write(text + "\n"), out.flush()))

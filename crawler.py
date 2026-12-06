@@ -463,13 +463,8 @@ PAIRED_THREAD_PAGES = 30
 # ERROR (the longest real thread seen has under 900 pages). A run stops at SAFETY_REQUESTS forum requests, also loudly.
 SAFETY_THREAD_PAGES = 2000
 SAFETY_REQUESTS = 100_000
-# Threads that cannot hold game data (the OU forum's metagame discussion and Q&A threads, with hundreds of pages)
-_DISCUSSION_RE = re.compile(r"metagame discussion|simple questions|\bq\s*&\s*a\b|\bsuggestions?\b|\bfeedback\b|discussion thread",
-                            re.I)
-
-
-def is_discussion_title(title) -> bool:
-    return bool(_DISCUSSION_RE.search(str(title or "")))
+# Threads that cannot hold game data (metagame discussion, Q&A, ...): see discussion_threads.py
+from discussion_threads import is_discussion_title  # noqa: E402,F401
 
 
 def thread_total_pages(html: str) -> int:
@@ -1335,7 +1330,7 @@ class SmogonCrawler:
                 # A discussion / Q&A thread cannot hold game data
                 if is_discussion_title(title):
                     stats["threads_skipped_discussion"] += 1
-                    logger.debug(f"Skipping thread {thread_id} ('{title}'): discussion thread")
+                    logger.info(f"Skipping thread {thread_id} ('{title}'): general discussion / Q&A thread")
                     continue
 
                 # Optional format filter by thread title
@@ -1557,6 +1552,8 @@ class SmogonCrawler:
             overall_stats["requests_used"] = req_used
             overall_stats["total_requests_used"] = req_used
             self._in_crawl = False
+            logger.info(f"Skipped {overall_stats.get('threads_skipped_discussion', 0)} general discussion / Q&A threads "
+                        "(no page fetch)")
 
         return overall_stats
 

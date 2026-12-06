@@ -573,6 +573,7 @@ def main():
             delay=args.delay,
             dry_run=args.dry_run,
             max_requests=args.max_requests,
+            crawl_seconds=args.crawl_seconds,
             target_format=args.format,
             no_format_filter=args.no_format_filter,
             title_contains=title_contains,
@@ -751,6 +752,7 @@ def main():
         print("usage-stats threads were READ (--include-usage-threads, debugging only)")
     else:
         print(f"skipped {results.get('skipped_usage_threads', 0)} usage-stats threads")
+    print(f"skipped {results.get('skipped_discussion_threads', 0)} general discussion / Q&A threads")
     for line in filter_lines(results):
         print(line)
     print_suggested_alts(results.get("suggested_alts"))
