@@ -18,7 +18,6 @@ manual alt (--alt), --exclude-alt and a removed bot alt all take precedence. Rea
 """
 from __future__ import annotations
 
-import itertools
 import re
 import json
 import unicodedata
@@ -78,22 +77,29 @@ def thread_replays(conn: Any) -> Dict[str, Set[str]]:
     return out
 
 
-_LOOKALIKE = str.maketrans({"0": "o", "3": "e", "4": "a", "5": "s", "@": "a", "$": "s"})
+_LOOKALIKE = str.maketrans({"0": "o", "3": "e", "4": "a", "5": "s", "@": "a", "$": "s", "1": "i", "l": "i", "|": "i"})
 
 
 def lookalike_forms(name: Any) -> Set[str]:
-    """Spellings a name may stand for: NFKC, casefold, look-alike characters as letters (1 is l or i), then letters and
-    digits only. Used for the entrant conflict alone, never to match a name to a player."""
+    """The spelling a name stands for: NFKC, casefold, look-alike characters as letters (0 is o, 1, l, I and | are one
+    letter), then letters and digits only. One form per name. Matches names to each other the same way for the entrant
+    conflict and for pairing a replay's opponent with a paired entrant."""
     text = unicodedata.normalize("NFKC", str(name or "")).casefold().translate(_LOOKALIKE)
-    text = "".join(c for c in text if c.isalnum())
-    ones = text.count("1")
-    if not text or ones > 4:
-        return {text.replace("1", "l")} - {""}
-    out = set()
-    for letters in itertools.product("li", repeat=ones):
-        parts = text.split("1")
-        out.add(parts[0] + "".join(letter + part for letter, part in zip(letters, parts[1:])))
-    return out
+    return {"".join(c for c in text if c.isalnum())} - {""}
+
+
+def widen(ids: Iterable[str]) -> Set[str]:
+    """Name ids together with their look-alike spellings (0/o, 1/l/i, ...), so two spellings of one name meet when a
+    replay's opponent is matched to a paired entrant. The same normalisation the entrant conflict uses."""
+    out: Set[str] = set()
+    for one in ids:
+        out.add(one)
+        out |= lookalike_forms(one)
+    return out - {""}
+
+
+def match_ids(name: Any) -> Set[str]:
+    return widen(name_ids(name))
 
 
 def entrants(db: Any, names: Dict[str, str]) -> Set[str]:
@@ -123,12 +129,13 @@ def entrants(db: Any, names: Dict[str, str]) -> Set[str]:
 
 def pairing_sides(pairings: List[tuple]) -> List[tuple]:
     """The two entrants of each pairing as id sets, scheduling text left out."""
-    return [tuple({to_id(c) for c in side if not schedule_text(c)} for side in (a, b)) for a, b, _ in pairings]
+    return [tuple(widen({to_id(c) for c in side if not schedule_text(c)}) for side in (a, b)) for a, b, _ in pairings]
 
 
 def reading(opponent: Set[str], target_ids: Set[str], sides: List[tuple]) -> str:
     """Whom a thread pairs this opponent with: "target", "other" (one other entrant), "several" or "" (nobody)."""
     partners: List[Set[str]] = []
+    opponent, target_ids = widen(opponent), widen(target_ids)
     for a, b in sides:
         for own, across in ((a, b), (b, a)):
             if own & opponent and across - opponent:
@@ -165,9 +172,11 @@ def judge_thread(cid: str, target_ids: Set[str], games: List[Set[str]], pairings
     """One thread: (supporting games, contradiction or "", unreadable games). games: the opponent's ids in each replay
     the name played."""
     sides = pairing_sides(pairings)
-    conflict = "paired as its own entrant" if any(cid in a or cid in b for a, b in sides) else ""
+    cid_forms, target_ids = widen({cid}), widen(target_ids)
+    conflict = "paired as its own entrant" if any(cid_forms & (a | b) for a, b in sides) else ""
     supports = unreadable = 0
     for opponent in games:
+        opponent = widen(opponent)
         if opponent & target_ids:
             conflict = "plays against the target"
             continue
@@ -198,7 +207,7 @@ def guard_overrides(db: Any, target: str, protected: Dict[str, str],
                     continue
                 for me, other in (players, players[::-1]):
                     for cid in name_ids(me) & wanted:
-                        played.setdefault(cid, {}).setdefault(tid, []).append(name_ids(other))
+                        played.setdefault(cid, {}).setdefault(tid, []).append(match_ids(other))
         played = {cid: threads for cid, threads in played.items() if len(threads) >= MIN_THREADS}
         if not played:
             return {}

@@ -14,7 +14,7 @@ import json
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from alt_aliases import forum_alias_ids
-from alt_override import CLAIMED, SEVERAL, entrants, judge_thread, pairing_sides, name_ids, reading, thread_replays
+from alt_override import CLAIMED, SEVERAL, entrants, judge_thread, match_ids, pairing_sides, name_ids, reading, thread_replays, widen
 from auto_alts import is_valid_alt_name
 from matcher import extract_pairings_from_text, normalize_format, strip_clan_tag, to_id
 from team_reveals import extract_reveals, family
@@ -94,19 +94,20 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             "SELECT DISTINCT thread_id FROM posts WHERE " + " OR ".join(["instr(lower(text_raw), ?) > 0"] * len(names)),
             names).fetchall()}
 
+    wide = widen(anchors)
     found: Dict[str, str] = {}
     for tid in sorted(mentioned & set(linked)):
         opponents: Set[str] = set()
         for a, b, _ in pairings(tid):
-            a, b = {to_id(x) for x in a}, {to_id(x) for x in b}
-            opponents |= b if a & anchors else set()
-            opponents |= a if b & anchors else set()
-        opponents -= anchors | {""}
+            a, b = widen({to_id(x) for x in a}), widen({to_id(x) for x in b})
+            opponents |= b if a & wide else set()
+            opponents |= a if b & wide else set()
+        opponents -= wide | {""}
         for rid in sorted(linked[tid]):
             players = replays.get(rid)
-            if not players or sum(bool(name_ids(p) & opponents) for p in players) != 1:
+            if not players or sum(bool(match_ids(p) & opponents) for p in players) != 1:
                 continue
-            name = next(str(p).strip() for p in players if not name_ids(p) & opponents)
+            name = next(str(p).strip() for p in players if not match_ids(p) & opponents)
             cid = to_id(strip_clan_tag(name))
             if cid and not name_ids(name) & mine and is_valid_alt_name(name, target, known, ()):
                 found.setdefault(cid, name)
@@ -119,7 +120,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                 continue
             for me, other in (players, players[::-1]):
                 for cid in name_ids(me) & set(where):
-                    where[cid].setdefault(tid, []).append((rid, name_ids(other)))
+                    where[cid].setdefault(tid, []).append((rid, match_ids(other)))
 
     paired = entrants(db, found)
     rows = []
@@ -143,7 +144,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             evidence += clean
             # the numbers shown for every row, whatever the verdict: replays whose opponent the thread pairs
             # with the target (other entrants in the thread do not matter here)
-            opponents = {x for a, b in sides for own, across in ((a, b), (b, a)) if own & anchors for x in across}
+            opponents = {x for a, b in sides for own, across in ((a, b), (b, a)) if own & wide for x in across}
             found_here = [rid for rid, opp in played if rid in replays and opp & opponents]
             threads += bool(found_here)
             pairing += found_here

@@ -124,6 +124,25 @@ class Case(unittest.TestCase):
                           round_label="Round 1", text_raw="$pare-N4me vs Eve")
         self.assertFalse(any(r["promoted"] for r in self.run_it().get("alt_candidates", [])))
 
+    def test_an_opponent_spelled_with_look_alikes_still_meets_its_paired_entrant(self):
+        # the forum pairs "Lonelyvoices"; the replay shows "l0nelyv0ices" (zeros)
+        self.thread("1", "Embery vs Lonelyvoices", "Spare Name", "l0nelyv0ices", OTHER)
+        row = self.row(self.run_it())
+        self.assertEqual((row["promoted"], row["evidence"]), (True, 1))
+
+    def test_look_alike_l_and_capital_i_match_the_paired_spelling(self):
+        self.thread("1", "Embery vs Gentle Wisp", "Spare Name", "GENTLE WlSP", OTHER)
+        self.assertTrue(self.row(self.run_it())["promoted"])
+
+    def test_look_alike_matching_keeps_the_conflict_checks(self):
+        # the look-alike opponent is also paired with another entrant: still several, still not promoted
+        self.thread("1", "Embery vs Bob\nCarl vs B0b", "Spare Name", "Bob", TEAM)
+        self.not_promoted("its opponent is paired with several entrants in the thread")
+
+    def test_a_different_name_is_not_matched_by_look_alike_normalising(self):
+        self.thread("1", "Embery vs Bobby", "Spare Name", "Bob", OTHER)
+        self.assertIsNone(self.row(self.run_it()))
+
     def test_a_scheduling_line_is_not_another_entrant(self):
         self.thread("1", "Embery vs Bob\nSaturday 5pm -4 vs Bob", "Spare Name", "Bob", TEAM)
         self.assertTrue(self.row(self.run_it())["promoted"])
