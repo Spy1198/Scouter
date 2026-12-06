@@ -32,7 +32,7 @@ from pipeline import (
     order_yield_first,
     run_pipeline,
 )
-from crawler import SmogonCrawler, parse_since_timestamp, discover_subforums
+from crawler import SmogonCrawler, build_scope_crawler, parse_since_timestamp, discover_subforums
 from excel_writer import build_workbook
 import team_finder
 from subforum_filter import filter_candidates
@@ -568,20 +568,11 @@ def main():
             print("Error: --subforums must specify at least one valid subforum.", file=sys.stderr)
             return 1
 
-        crawler = SmogonCrawler(
-            db=db,
-            delay=args.delay,
-            dry_run=args.dry_run,
-            max_requests=args.max_requests,
-            crawl_seconds=args.crawl_seconds,
-            target_format=args.format,
-            no_format_filter=args.no_format_filter,
-            title_contains=title_contains,
-            title_exclude=title_exclude,
-            refresh_listings=False,
-            cap_dry_run=True,
-            max_thread_pages=args.max_thread_pages,
-        )
+        crawler = build_scope_crawler(
+            db, target_format=args.format, delay=args.delay, dry_run=args.dry_run, max_requests=args.max_requests,
+            crawl_seconds=args.crawl_seconds, no_format_filter=args.no_format_filter, title_contains=title_contains,
+            title_exclude=title_exclude, max_thread_pages=args.max_thread_pages)
+        crawler.cap_dry_run = True
 
         crawl_kwargs = {
             "since_timestamp": since_ts,

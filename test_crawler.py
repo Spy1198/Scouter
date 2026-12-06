@@ -1152,6 +1152,7 @@ class TestListingPageCacheAndThreadRecheck(unittest.TestCase):
         if os.path.exists(self.test_db_path):
             os.remove(self.test_db_path)
 
+    @patch("crawler.LISTING_FRESH_SECONDS", 0)
     @patch("crawler.time.sleep")
     @patch("crawler.requests.Session.get")
     def test_subforum_page_1_refetched_even_when_cached(self, mock_get, mock_sleep):
@@ -1176,6 +1177,18 @@ class TestListingPageCacheAndThreadRecheck(unittest.TestCase):
         mock_get.assert_called_once()
         self.assertEqual(mock_get.call_args[0][0], p1_url)
 
+    @patch("crawler.time.sleep")
+    @patch("crawler.requests.Session.get")
+    def test_a_listing_fetched_minutes_ago_is_not_asked_for_again(self, mock_get, mock_sleep):
+        """A scout right after a warm-up (or the previous run of the same scout) does not repeat the listing."""
+        mock_get.side_effect = AssertionError("no request expected")
+        self.db.save_cached_page("https://www.smogon.com/forums/forums/x.1/", "<html></html>", 200)
+        crawler = SmogonCrawler(db=self.db, delay=0.0, refresh_listings=True)
+        crawler.robots_checker.loaded = True
+        crawler.crawl_subforum("/forums/forums/x.1/")
+        self.assertEqual(crawler.request_count, 0)
+
+    @patch("crawler.LISTING_FRESH_SECONDS", 0)
     @patch("crawler.time.sleep")
     @patch("crawler.requests.Session.get")
     def test_subforum_page_2_is_not_refetched_when_cached(self, mock_get, mock_sleep):

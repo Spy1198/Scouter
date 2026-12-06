@@ -40,6 +40,8 @@ def main(argv: Optional[List[str]] = None, *, run: Callable[..., Any] = subproce
     p = argparse.ArgumentParser(prog="scout-cli warm", description="Warm a format's forum cache without scouting a player.")
     p.add_argument("format")
     p.add_argument("--since", default=None, help="YYYY-MM-DD (default: the last 12 months)")
+    p.add_argument("--no-format-filter", action="store_true",
+                   help="read the threads of every format, as `scout-cli PLAYER FORMAT --no-format-filter` does")
     p.add_argument("--max-passes", type=int, default=MAX_PASSES)
     args = p.parse_args(argv)
     from scout_job import STOP_FILE
@@ -57,7 +59,7 @@ def main(argv: Optional[List[str]] = None, *, run: Callable[..., Any] = subproce
             return EXIT_INCOMPLETE
         proc = run([sys.executable, os.path.join(SCOUT_DIR, "scout.py"), "--crawl-only", "--subforums", ",".join(ids),
                     "--format", args.format, "--since", since, "--crawl-seconds", f"{slice_seconds:.0f}",
-                    "--output", summary], cwd=SCOUT_DIR, stdin=subprocess.DEVNULL)
+                    "--output", summary] + (["--no-format-filter"] if args.no_format_filter else []), cwd=SCOUT_DIR, stdin=subprocess.DEVNULL)
         if getattr(proc, "returncode", 0) != 0:
             out.write(f"warm: pass {n} failed (exit {proc.returncode}). Run it again to continue from the cache.\n")
             return EXIT_INCOMPLETE

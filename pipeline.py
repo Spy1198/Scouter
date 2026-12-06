@@ -27,7 +27,7 @@ from config import (
 from db import ScoutingDB
 from fetcher import fetch_replay_search, fetch_replay_log
 from replay_fetch_pool import fetch_logs_in_order
-from crawler import SmogonCrawler, parse_since_timestamp
+from crawler import SmogonCrawler, build_scope_crawler, parse_since_timestamp
 from parser import parse_replay_log
 from matcher import (
     to_id,
@@ -428,25 +428,10 @@ def run_pipeline(
     if subforums and crawl_approved:
         logger.info(f"Crawling {len(subforums)} approved subforums (since={since_timestamp})...")
         if crawler is None:
-            crawler_kwargs = {
-                "db": db,
-                "delay": delay,
-                "dry_run": dry_run,
-                "max_requests": max_requests,
-            }
-            if no_format_filter:
-                crawler_kwargs["no_format_filter"] = no_format_filter
-            if title_contains:
-                crawler_kwargs["title_contains"] = title_contains
-            if title_exclude:
-                crawler_kwargs["title_exclude"] = title_exclude
-            if max_thread_pages != 5:
-                crawler_kwargs["max_thread_pages"] = max_thread_pages
-            if crawl_seconds is not None:
-                crawler_kwargs["crawl_seconds"] = crawl_seconds
-            crawler = SmogonCrawler(**crawler_kwargs)
-            crawler.refresh_listings = True
-            crawler.max_thread_pages = max_thread_pages
+            crawler = build_scope_crawler(
+                db, target_format=format_tier, delay=delay, dry_run=dry_run, max_requests=max_requests,
+                crawl_seconds=crawl_seconds, no_format_filter=no_format_filter, title_contains=title_contains,
+                title_exclude=title_exclude, max_thread_pages=max_thread_pages)
         else:
             if hasattr(crawler, "max_thread_pages"):
                 crawler.max_thread_pages = max_thread_pages

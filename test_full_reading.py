@@ -62,7 +62,8 @@ class FakeForum(unittest.TestCase):
         return r
 
     def crawl(self, **kw):
-        with patch("crawler.time.sleep"), patch("crawler.requests.Session.get", side_effect=self.fake_get):
+        with patch("crawler.time.sleep"), patch("crawler.LISTING_FRESH_SECONDS", 0), \
+                patch("crawler.requests.Session.get", side_effect=self.fake_get):
             crawler = SmogonCrawler(db=self.db, delay=0.0, refresh_listings=True, **kw)   # as the pipeline builds it
             crawler.robots_checker.loaded = True
             stats = crawler.crawl([LISTING], no_format_filter=True)["subforum_details"][0]
@@ -127,6 +128,40 @@ class TestEveryPage(FakeForum):
             stats = crawler.crawl([LISTING], no_format_filter=True)["subforum_details"][0]
         self.assertEqual(self.thread_pages_asked(), [])
         self.assertEqual(stats["threads_skipped_discussion"], 1)
+
+
+class TestWarmThenScout(FakeForum):
+    """`scout-cli warm` and a scout build their crawler the same way, so a scout after a warm-up fetches nothing new."""
+
+    def run_crawler(self, **kw):
+        self.requested.clear()
+        with patch("crawler.time.sleep"), patch("crawler.requests.Session.get", side_effect=self.fake_get):
+            crawler = crawler_module.build_scope_crawler(self.db, target_format="gen9ou", delay=0.0, **kw)
+            crawler.robots_checker.loaded = True
+            stats = crawler.crawl([LISTING], no_format_filter=kw.get("no_format_filter", False))["subforum_details"][0]
+        return list(self.requested), stats
+
+    def test_a_scout_right_after_a_warm_up_requests_nothing(self):
+        first, _ = self.run_crawler(no_format_filter=True)                 # the warm-up
+        self.assertEqual(len(first), 1 + 7)                                  # the listing and the seven pages
+        second, stats = self.run_crawler(no_format_filter=True)            # the scout
+        self.assertEqual(second, [])
+        self.assertEqual((stats["threads_crawled"], stats["threads_skipped_unchanged"]), (0, 1))
+
+    def test_a_later_scout_only_asks_for_the_listing_again(self):
+        self.run_crawler(no_format_filter=True)
+        with patch("crawler.LISTING_FRESH_SECONDS", 0):
+            second, stats = self.run_crawler(no_format_filter=True)
+        self.assertEqual(len(second), 1)
+        self.assertIn("tournament.475", second[0])
+        self.assertEqual(stats["threads_crawled"], 0)
+
+    def test_the_warm_up_and_the_scout_use_the_same_scope_settings(self):
+        warm = crawler_module.build_scope_crawler(self.db, target_format="gen9ou", no_format_filter=True)
+        scout = crawler_module.build_scope_crawler(self.db, target_format="gen9ou", no_format_filter=True)
+        for attr in ("refresh_listings", "no_format_filter", "target_format", "max_thread_pages", "delay"):
+            self.assertEqual(getattr(warm, attr), getattr(scout, attr), attr)
+        self.assertTrue(warm.refresh_listings)
 
 
 class TestGrowingThread(FakeForum):

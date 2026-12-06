@@ -960,7 +960,7 @@ class TestMaxRequests(unittest.TestCase):
         if os.path.exists(TEST_DB_PATH):
             os.remove(TEST_DB_PATH)
 
-    @patch("pipeline.SmogonCrawler")
+    @patch("crawler.SmogonCrawler")      # build_scope_crawler builds it
     def test_max_requests_passed_to_crawler(self, MockCrawler):
         mock_instance = MockCrawler.return_value
         mock_instance.crawl.return_value = {"threads": {}, "posts_found": 0}
@@ -2613,7 +2613,7 @@ class TestTitleExclude(unittest.TestCase):
         _, crawl_kwargs = mock_inst.crawl.call_args
         self.assertEqual(crawl_kwargs.get("title_exclude"), ["playoffs", "signups"])
 
-    @patch("pipeline.SmogonCrawler")
+    @patch("crawler.SmogonCrawler")      # build_scope_crawler builds it
     def test_run_pipeline_propagates_title_exclude_to_crawler(self, mock_crawler_cls):
         """Asserts title_exclude is passed through run_pipeline to SmogonCrawler and crawl()."""
         mock_inst = MagicMock()

@@ -463,6 +463,9 @@ PAIRED_THREAD_PAGES = 30
 # ERROR (the longest real thread seen has under 900 pages). A run stops at SAFETY_REQUESTS forum requests, also loudly.
 SAFETY_THREAD_PAGES = 2000
 SAFETY_REQUESTS = 100_000
+# The first listing page of a subforum is asked for again at the start of a crawl (new threads); not when it was fetched
+# less than this long ago, so consecutive runs of one scout, or a scout right after a warm-up, do not repeat it.
+LISTING_FRESH_SECONDS = 900
 # Threads that cannot hold game data (metagame discussion, Q&A, ...): see discussion_threads.py
 from discussion_threads import is_discussion_title  # noqa: E402,F401
 
@@ -1004,6 +1007,12 @@ class SmogonCrawler:
         _, fetched = self.db.cached_page_state(held[-1])
         return held[-1] if grown or (fetched is not None and fetched < newest) else ""
 
+    def _listing_is_fresh(self, url: str) -> bool:
+        """The cached listing page was fetched less than LISTING_FRESH_SECONDS ago (by the previous run of a scout, or a
+        warm-up), so asking again would find nothing new."""
+        fetched = self.db.cached_page_state(url)[1]
+        return fetched is not None and 0 <= time.time() - fetched < LISTING_FRESH_SECONDS
+
     def _deep_gap(self, thread_id: str, url: str, last_post_date: int, cap: int) -> bool:
         """True when a stored thread must be read again: a newer post than its last check, or a page of its plan
         that was never cached (the pages an interrupted or older, sampled crawl left out)."""
@@ -1299,7 +1308,7 @@ class SmogonCrawler:
                 stopped_reason = reason
                 break
 
-            force_listing = (self.refresh_listings and is_first_page)
+            force_listing = self.refresh_listings and is_first_page and not self._listing_is_fresh(current_page_url)
             content, _ = self.fetch_url(current_page_url, force_network=force_listing)
             is_first_page = False
             if not content:
@@ -1640,3 +1649,26 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def build_scope_crawler(db: Any, *, target_format: str, delay: float = DEFAULT_DELAY, dry_run: bool = False,
+                        max_requests: int | None = None, crawl_seconds: float | None = None,
+                        no_format_filter: bool = False, title_contains: list[str] | None = None,
+                        title_exclude: list[str] | None = None, max_thread_pages: int = 5) -> "SmogonCrawler":
+    """The crawler a scout and `scout-cli warm` both use, so both read the same threads into the same cache."""
+    kwargs: Dict[str, Any] = {"db": db, "delay": delay, "dry_run": dry_run, "max_requests": max_requests}
+    if no_format_filter:
+        kwargs["no_format_filter"] = no_format_filter
+    if title_contains:
+        kwargs["title_contains"] = title_contains
+    if title_exclude:
+        kwargs["title_exclude"] = title_exclude
+    if max_thread_pages != 5:
+        kwargs["max_thread_pages"] = max_thread_pages
+    if crawl_seconds is not None:
+        kwargs["crawl_seconds"] = crawl_seconds
+    crawler = SmogonCrawler(**kwargs)
+    crawler.refresh_listings = True
+    crawler.max_thread_pages = max_thread_pages
+    crawler.target_format = target_format
+    return crawler
