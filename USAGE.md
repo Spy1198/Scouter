@@ -71,7 +71,7 @@ The EVs in that paste are worked out from all of the team's games: HP lost to hi
 
 The solver reads hits with Tera, Protosynthesis / Quark Drive, Flash Fire, Supreme Overlord, the Ruin abilities, Ogerpon's masks and Mold Breaker as the replay shows them (Stellar Tera attackers are left out), and works out moves whose power or type depends on the situation (Low Kick, Heavy Slam, Hex, Pursuit, Hidden Power on the receiving end, and others).
 
-Gens 6-9 only. Up to 8 teams are solved at once (half the CPU cores). Solving adds at most about 8 s to a report; solved teams are cached in `solver_cache/` (safe to delete), so a team skipped for time is picked up by a later run. To score the solver on simulator battles with known spreads: `.venv/bin/python tools/ev_solve_eval.py`.
+Gens 6-9 only. Up to 8 teams are solved at once (half the CPU cores). Solving adds at most about 30 s to a report, and stops as soon as every team is done; solved teams are cached in `solver_cache/` (safe to delete), so a team skipped for time is picked up by a later run. To score the solver on simulator battles with known spreads: `.venv/bin/python tools/ev_solve_eval.py`.
 
 The library is your own teams, in `teams_library/` (never committed; the bot cannot read it):
 

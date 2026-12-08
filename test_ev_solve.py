@@ -133,6 +133,16 @@ class SimBattles(unittest.TestCase):
         self.assertGreaterEqual(inside / shown, 0.95)
 
 
+class TotalLimit(unittest.TestCase):
+    def test_a_stat_cannot_take_what_the_others_need(self):
+        def r(lo, hi, label="constrained"):
+            return {"lo": lo, "hi": hi, "label": label}
+        ranges = {"hp": r(248, 252, "locked"), "def": r(200, 252), "spd": r(0, 252), "spe": r(0, 252, "no evidence")}
+        ev_solve.Solver._cap_to_total(ranges)
+        self.assertEqual((ranges["spd"]["hi"], ranges["def"]["hi"], ranges["hp"]["hi"]), (60, 252, 252))
+        self.assertEqual(ranges["spe"]["hi"], 252)             # blank stays blank
+
+
 class SideBySide(unittest.TestCase):
     def jobs(self, count):
         with gzip.open(os.path.join(HERE, "fixtures", "ev_truth_battles.json.gz")) as fh:

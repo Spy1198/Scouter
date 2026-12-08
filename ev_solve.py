@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 9
+VERSION = 10
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -611,7 +611,20 @@ class Solver:
                     if (min(got), max(got)) != (self.values[stat][0], self.values[stat][-1]):
                         info["label"], info["stat"] = "constrained", (min(got), max(got))
             out[stat] = info
+        self._cap_to_total(out)
         return out
+
+    @staticmethod
+    def _cap_to_total(ranges: Dict[str, Dict[str, Any]]) -> None:
+        """A set has 508 EVs to spend: no stat can take what the others are already shown to need."""
+        needed = {s: r["lo"] for s, r in ranges.items() if r["label"] != "no evidence"}
+        for stat in needed:
+            r = ranges[stat]
+            left = MAX_TOTAL - sum(v for s, v in needed.items() if s != stat)
+            if r["lo"] <= left < r["hi"]:
+                r["hi"] = left
+                r.pop("stat", None)
+                r["label"] = "locked" if r["hi"] - r["lo"] <= LOCKED_WIDTH else "constrained"
 
     def _prior(self, stat: str, ev: int) -> float:
         usual = {252: 0.0, 0: -0.2, 4: -1.0, 248: -1.2, 8: -1.5, 128: -2.5}.get(ev, -3.5)

@@ -24,7 +24,7 @@ logger = logging.getLogger("scout.team_finder")
 
 SHEET = "Team Finder"
 PASTE_MIN_REVEALED = 0.8
-SOLVE_SECONDS = 8.0       # EV solving may add at most about this much to a report
+SOLVE_SECONDS = 30.0      # EV solving may add at most about this much to a report
 SLOTS = 6
 _CELL_LIMIT = 32000
 
