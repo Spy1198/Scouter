@@ -13,6 +13,7 @@ invalid name. Forum evidence below the thresholds never applies.
 import datetime
 import math
 import re
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from auto_alts import _extract_all_post_replay_ids, _get_replay, _replay_getter, is_valid_alt_name
@@ -32,7 +33,12 @@ HARD_REJECTS = ("round_exclusivity", "contradiction", "invalid_name", "target_ga
 
 
 def _ident(name: Any) -> str:
-    return to_id(strip_clan_tag(str(name or "")))
+    return _ident_of(str(name or ""))
+
+
+@lru_cache(maxsize=100_000)           # the same few thousand names, millions of times a scout
+def _ident_of(name: str) -> str:
+    return to_id(strip_clan_tag(name))
 
 
 def _raw_uploadtime(db_or_rows: Any, rid: str) -> Optional[int]:

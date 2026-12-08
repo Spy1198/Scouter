@@ -10,6 +10,20 @@ from alt_titles import load_target_pages
 BASE = "https://www.smogon.com/forums/threads/"
 
 
+class AllPostsTests(unittest.TestCase):
+    def test_read_again_only_after_a_change_and_callers_cannot_spoil_it(self):
+        from db import ScoutingDB
+        db = ScoutingDB(os.path.join(tempfile.mkdtemp(), "t.db"))
+        db.save_post("1", "t", "A", "2026-01-01", "x vs y", ["r1"])
+        first = db.get_all_posts()
+        first[0]["author"] = "changed"
+        first[0]["replay_links"].append("r2")
+        again = db.get_all_posts()
+        self.assertEqual((again[0]["author"], again[0]["replay_links"]), ("A", ["r1"]))
+        db.save_post("2", "t", "B", "2026-01-02", "z", [])
+        self.assertEqual(len(db.get_all_posts()), 2)
+
+
 class LoadTargetPagesTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.mkdtemp()

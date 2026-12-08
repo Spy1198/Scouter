@@ -463,10 +463,12 @@ def _team_library_step(console: "Console", outcome: JobOutcome, base_dir: str) -
             console.say("Team library: empty. Run ./scout-cli library-import first.")
             return
         import ev_report
+        import posted_teams
         import team_finder
         from excel_writer import build_workbook
         db_path = os.path.join(base_dir, "scout.db")
-        data = team_finder.build(results, ev_report.db_log_fetcher(db_path), team_finder.cache_dir_for(db_path))
+        data = team_finder.build(results, ev_report.db_log_fetcher(db_path), team_finder.cache_dir_for(db_path),
+                                 posted_teams.folder_for(db_path))
         data = library_prior.apply(library_match.annotate(data, teams), teams)
         path = build_workbook(dict(results, team_finder=data),
                               out_dir=os.path.join(base_dir, "output", "private_library"))

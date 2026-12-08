@@ -137,6 +137,11 @@ class Prior(unittest.TestCase):
         other = P.index(self.teams, "gen9ou")[family("Melmetal")]
         self.assertEqual(sum(P.matching(shown, other)[0].values()), 20)  # each format only sees its own teams
 
+    def test_a_team_without_solved_evs_keeps_its_importable_paste(self):
+        row = {"format": "gen3ou", "gen": 3, "members": [], "paste": "// no EVs", "importable": "public team",
+               "library_matches": 0}
+        self.assertEqual(P.apply({"rows": [row]}, self.teams)["rows"][0]["importable"], "public team")
+
     def test_one_exact_match_and_unsolved_rows_are_left_alone(self):
         row = {"format": "gen8ou", "gen": 8, "members": [], "paste": "kept", "library_matches": 1, "solution": {}}
         other = dict(row, paste="", library_matches=0)

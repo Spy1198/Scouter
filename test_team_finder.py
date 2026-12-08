@@ -52,6 +52,63 @@ class Reveals(unittest.TestCase):
         self.assertEqual(tran["item"], "Air Balloon")      # what Blissey received was Heatran's own item
         self.assertEqual(tran["ability"], "Magic Bounce")
 
+    def test_a_called_two_turn_move_is_not_the_set_on_its_second_turn(self):
+        side = self.side(["|switch|p1a: Clefable|Clefable|100/100", "|move|p1a: Clefable|Metronome|p1a: Clefable",
+                          "|move|p1a: Clefable|Sky Drop||[from] move: Metronome|[still]",
+                          "|move|p1a: Clefable|Sky Drop|p2a: Blissey|[from] lockedmove"])
+        self.assertEqual(mon(side, "Clefable")["moves"], ["Metronome"])
+
+    def test_a_z_move_gives_away_the_crystal(self):
+        side = self.side(["|switch|p1a: Heatran|Heatran|100/100", "|-zpower|p1a: Heatran",
+                          "|move|p1a: Heatran|Inferno Overdrive|p2a: Blissey",
+                          "|switch|p1a: Garchomp|Garchomp, M|100/100", "|-zpower|p1a: Garchomp",
+                          "|move|p1a: Garchomp|Swords Dance|p1a: Garchomp"])
+        tran, chomp = mon(side, "Heatran"), mon(side, "Garchomp")
+        self.assertEqual((tran["item"], tran["moves"]), ("Firium Z", []))
+        self.assertEqual((chomp["item"], chomp["moves"]), ("Normalium Z", ["Swords Dance"]))
+
+    def test_an_ability_that_only_comes_from_terastallizing_is_not_the_set(self):
+        side = self.side(["|switch|p1a: O|Ogerpon, F|100/100", "|-terastallize|p1a: O|Grass",
+                          "|-ability|p1a: O|Embody Aspect (Teal)|boost"], team=SIX[:5] + ["Ogerpon"])
+        self.assertIsNone(mon(side, "Ogerpon")["ability"])
+
+    def test_mummy_goes_to_its_holder_and_shows_what_the_other_lost(self):
+        side = self.side(["|switch|p1a: Clefable|Clefable|100/100", "|switch|p2a: C|Cofagrigus|100/100",
+                          "|-activate|p2a: C|ability: Mummy|Magic Guard|[of] p1a: Clefable",
+                          "|-activate|p1a: Clefable|ability: Mummy|Regenerator|[of] p2a: C"])
+        self.assertEqual(mon(side, "Clefable")["ability"], "Magic Guard")
+
+    def test_teal_ogerpon_is_the_same_team_member(self):
+        side = self.side(["|switch|p1a: O|Ogerpon, F|100/100", "|-terastallize|p1a: O|Grass",
+                          "|detailschange|p1a: O|Ogerpon-Teal-Tera, F, tera:Grass",
+                          "|switch|p1a: O|Ogerpon-Teal-Tera, F, tera:Grass|100/100"], team=SIX[:5] + ["Ogerpon"])
+        self.assertEqual(len(side), 6)
+
+    def test_a_traced_ability_announced_first_is_still_trace(self):
+        side = self.side(["|switch|p1a: G|Gardevoir, F|100/100", "|-ability|p1a: G|Pressure",
+                          "|-ability|p1a: G|Pressure|[from] ability: Trace|[of] p2a: Blissey"],
+                         team=SIX[:5] + ["Gardevoir"])
+        self.assertEqual(mon(side, "Gardevoir")["ability"], "Trace")
+
+    def test_report_sheets_use_the_same_reading(self):
+        import parser as report_parser
+        team = report_parser.parse_replay_log(log([
+            "|switch|p1a: Heatran|Heatran|100/100", "|-zpower|p1a: Heatran",
+            "|move|p1a: Heatran|Inferno Overdrive|p2a: Blissey", "|move|p1a: Heatran|Metronome|p1a: Heatran",
+            "|move|p1a: Heatran|Tri Attack|p2a: Blissey|[from] move: Metronome",
+            "|switch|p1a: Clefable|Clefable|100/100", "|-heal|p1a: Clefable|100/100|[from] item: Leftovers"]))["p1_team"]
+        tran, clef = mon(team, "Heatran"), mon(team, "Clefable")
+        self.assertEqual((tran["moves"], tran["item"], clef["item"]), (["Metronome"], "Firium Z", "Leftovers"))
+        self.assertEqual(len(team), 6)
+
+    def test_report_sheets_list_the_pokemon_seen_when_there_is_no_team_preview(self):
+        import alt_teammatch
+        import parser as report_parser
+        text = "\n".join(["|player|p1|Alice|1", "|switch|p1a: A|Suicune|100/100", "|move|p1a: A|Surf|p2a: B"])
+        team = report_parser.parse_replay_log(text)["p1_team"]
+        self.assertEqual([(m["species"], m["moves"]) for m in team], [("Suicune", ["Surf"])])
+        self.assertEqual(alt_teammatch._team(team), frozenset())       # not a team to compare for alts
+
     def test_preview_wildcard_takes_the_forme_the_game_showed(self):
         side = self.side(["|switch|p1a: Urshifu|Urshifu-Rapid-Strike, M|100/100",
                           "|move|p1a: Urshifu|Surging Strikes|p2a: Blissey",
@@ -123,6 +180,26 @@ class Build(unittest.TestCase):
         self.assertIn("time limit", row["paste"])
         self.assertIn("Move3", row["paste"])
         self.assertNotIn("\nEVs:", row["paste"])
+
+    def test_leads_and_tera_are_counted(self):
+        team = SIX[:5] + ["Blaziken"]
+        logs = {"a": log(["|switch|p1a: Heatran|Heatran|100/100", "|turn|1", "|switch|p1a: Clefable|Clefable|100/100",
+                          "|-terastallize|p1a: Clefable|Water"], team=team),
+                "b": log(["|switch|p1a: Heatran|Heatran|100/100", "|turn|1"], team=team)}
+        row = self.build([match("a", "WIN"), match("b", "LOSS")], logs, "gen9ou")["rows"][0]
+        self.assertEqual(row["leads_tera"], "Leads (2 games):\n  Heatran 2x\nTera used (2 games):\n  Clefable 1x")
+        wb = openpyxl.Workbook()
+        team_finder.add_sheet(wb, {"rows": [row]})
+        ws = wb[team_finder.SHEET]
+        heads = [c.value for c in ws[1]]
+        self.assertEqual(ws.cell(row=2, column=heads.index("leads / Tera") + 1).value, row["leads_tera"])
+
+    def test_champions_teams_get_no_guessed_paste(self):
+        fmt = "gen9championsvgc2026regmc"
+        row = self.build([match("a", "WIN", fmt=fmt)], {"a": full_game(SIX[:5] + ["Blaziken"])}, fmt)["rows"][0]
+        self.assertEqual((row["paste"], row.get("importable")), ("", None))
+        self.assertIn("Champions", row["paste_note"])
+        self.assertIn("Move3", row["revealed"])
 
     def test_an_old_generation_gets_an_importable_team_with_no_solved_evs(self):
         row = self.build([match("a", "WIN", fmt="gen3ou")], {"a": full_game(SIX[:5] + ["Blaziken"])}, "gen3ou")["rows"][0]

@@ -327,7 +327,9 @@ def local_replay_header(content: str, replay_id: str) -> Tuple[str, int, int]:
 
 
 # Every pairing line below needs this in the text, so a post without it has no pairings (most posts).
-_PAIRING_MARK_RE = re.compile(r"\s(?:vs?\.?)\s", re.I)
+# " v ", " vs. " ...: written to start at the "v", which lets the search skip everything else (checked identical to
+# r"\s(?:vs?\.?)\s" ignoring case on 320,000 cached posts, and a third faster)
+_PAIRING_MARK_RE = re.compile(r"[vV](?<=\s[vV])[sS]?\.?(?=\s)")
 
 
 def extract_pairings_from_text(text: str) -> List[Tuple[List[str], List[str], str]]:

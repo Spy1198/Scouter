@@ -27,7 +27,9 @@ _LOSERS_ONLY = re.compile(r"\bloser'?s?\W*only\b", re.I)
 
 
 def _team(entries: Iterable[Any]) -> frozenset:
-    return frozenset(family(e.get("species", "")) for e in entries or [] if isinstance(e, dict) and e.get("species"))
+    """Species of a previewed team. "seen_only" entries (no team preview) are not a team to compare."""
+    return frozenset(family(e.get("species", "")) for e in entries or []
+                     if isinstance(e, dict) and e.get("species") and not e.get("seen_only"))
 
 
 def overlap(candidate_teams: Iterable[frozenset], target_teams: Iterable[frozenset]) -> Dict[str, Optional[int]]:

@@ -11,7 +11,7 @@ import json
 import math
 import os
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import ev_infer as E
 import ev_spreads
@@ -24,10 +24,16 @@ FORMAT_BONUS = 1.5                       # a set published for the tier being sc
 MATE_BONUS = 0.5                         # per teammate shared with a sample team that ran the set
 # usage statistics against published sets, per part, when both say something (tuned on held-out sample teams)
 USAGE_SHARE = {"m": 0.25, "i": 0.25, "a": 0.3, "t": 0.6}
-HABIT_WEIGHT = 2.0                       # what this player gave the same Pokemon on their other teams
+# What this player gave the same Pokemon on their other teams, added to the chance of each item / move.
+HABIT_BLEND = {"i": 0.7, "m": 0.25}
+USAGE_SPREAD_SHARE = 0.5                 # weight of the usage statistics' spreads against the published sets'
+ABILITY_HABIT_WEIGHT = 4.0               # (abilities: 95->99% right for players seen with the Pokemon before)
 SOFTEN = 0.7                             # <1 leans on the sets that agree best
 MOVE_MISS, ITEM_MISS, OTHER_MISS = 2.0, 2.0, 1.0
 BOOTS = "Heavy-Duty Boots"
+# how strong a pick must be to be called sure / likely; on held-out sample teams "sure" items were right 95% of the
+# time (moves 90%), "likely" about 70% (60%), the rest about 40%
+SURE, LIKELY = 0.8, 0.5
 # status moves that are still run on a Choice item
 _ON_CHOICE = frozenset(("trick", "switcheroo", "healingwish", "memento", "partingshot", "sleeptalk"))
 # IVs that give each Hidden Power type (the others are 31)
@@ -75,6 +81,8 @@ def ranked_sets(gen: int, member: Dict[str, Any], fmt: str, mates=()) -> List[Tu
     item, ability, tera = (_top(member[k]) for k in ("items", "abilities", "teras"))
     out = []
     for weight, formats, slots, items, abilities, teras, spreads, ivs, with_ in rows:
+        if "nationaldex" not in tier and all(f.startswith("nationaldex") for f in formats):
+            continue                     # National Dex allows moves and items other formats cannot import
         offered = [m for slot in slots for m in slot]
         score = math.log(weight) + FORMAT_BONUS * (tier in formats) + MATE_BONUS * len(mates.intersection(with_))
         score -= MOVE_MISS * sum(not any(_same_move(seen, m) for m in offered) for seen in member["moves"])
@@ -98,7 +106,8 @@ def usage_row(gen: int, species: str, fmt: str) -> Dict[str, Any]:
     return {}
 
 
-def ranked(sets: List[Tuple[float, dict]], usage: Dict[str, Any], field: str, part: str) -> List[str]:
+def ranked(sets: List[Tuple[float, dict]], usage: Dict[str, Any], field: str, part: str,
+           chances: Optional[Dict[str, float]] = None, habits: Optional[Dict[str, float]] = None) -> List[str]:
     """Every value of one part (item, ability, Tera type or move), likeliest first: the published sets that agree
     with what was seen, blended with how often the tier runs it."""
     votes: collections.Counter = collections.Counter()
@@ -115,14 +124,39 @@ def ranked(sets: List[Tuple[float, dict]], usage: Dict[str, Any], field: str, pa
     value = collections.Counter({v: (1 - share) * votes[v] / total for v in votes})
     for name, percent in used.items():
         value[names.get(to_id(name), name)] += share * percent / 100
+    if habits:                       # habits: {name: share of the player's other teams with this Pokemon showing it}
+        names = {to_id(v): v for v in value}
+        weight = HABIT_BLEND[part]
+        for name, often in habits.items():
+            if name != "Hidden Power":                   # which type is not known
+                value[names.get(to_id(name), name)] += weight * often
+        for name in value:
+            value[name] /= 1 + weight
+    if chances is not None:
+        chances.update(value)
     return [v for v, _ in sorted(value.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
-def _moves(member: Dict[str, Any], sets: List[Tuple[float, dict]], usage: Dict[str, Any]) -> Tuple[List[str], int]:
+def label(chance: float) -> str:
+    return "sure" if chance >= SURE else "likely" if chance >= LIKELY else "toss-up"
+
+
+def _guess(value: str, chances: Dict[str, float], others: List[str], known: Iterable[str] = ()) -> str:
+    """"Leftovers: likely, or Rocky Helmet / Sitrus Berry"."""
+    if value in known:
+        return f"{value}: from a matching team"
+    text = f"{value}: {label(chances.get(value, 0.0))}"
+    backups = [x for x in others if x != value][:2]
+    return text + (f", or {' / '.join(backups)}" if backups and chances.get(value, 0.0) < SURE else "")
+
+
+def _moves(member: Dict[str, Any], sets: List[Tuple[float, dict]], usage: Dict[str, Any],
+           detail: Optional[List[str]] = None) -> Tuple[List[str], int]:
     """The moves seen (the four most used), then the likeliest of the rest."""
     moves = [m for m, _ in member["moves"].most_common(4)]
     seen = len(moves)
-    likely = _preferred(member, "m", ranked(sets, usage, "slots", "m"))
+    chances: Dict[str, float] = {}
+    likely = _preferred(member, "m", ranked(sets, usage, "slots", "m", chances, member.get("habit_moves")))
     for i, move in enumerate(moves):                    # the exact Hidden Power
         if to_id(move) == "hiddenpower":
             moves[i] = next((m for m in likely if m.startswith("Hidden Power ")), move)
@@ -137,6 +171,9 @@ def _moves(member: Dict[str, Any], sets: List[Tuple[float, dict]], usage: Dict[s
         if any(move in group and group.intersection(moves) for group in either):
             continue
         moves.append(move)
+    if detail is not None:
+        spare = [m for m in likely if not any(_same_move(m, have) for have in moves)]
+        detail += [_guess(m, chances, spare, (member.get("preferred") or {}).get("m", ())) for m in moves[seen:]]
     return moves, len(moves) - seen
 
 
@@ -147,13 +184,13 @@ def _category(gen: int, move: str) -> Optional[str]:
         return None
 
 
-def _with_habits(likely: List[str], habits: Dict[str, float]) -> List[str]:
-    """habits: {item: share of the player's other teams with this Pokemon that showed it}."""
+def _with_habits(likely: List[str], habits: Dict[str, float], weight: float) -> List[str]:
+    """habits: {ability: share of the player's other teams with this Pokemon that showed it}."""
     if not habits:
         return likely
     score = {item: 1.0 / (1 + rank) for rank, item in enumerate(likely)}
     for item, share in habits.items():
-        score[item] = score.get(item, 0.0) + HABIT_WEIGHT * share
+        score[item] = score.get(item, 0.0) + weight * share
     return sorted(score, key=lambda item: -score[item])
 
 
@@ -163,8 +200,21 @@ def _preferred(member: Dict[str, Any], part: str, likely: List[str]) -> List[str
     return first + [value for value in likely if value not in first]
 
 
+def _forme_item(species: str) -> Optional[str]:
+    """The forms that only exist while holding one item, where the published sets do not already say so."""
+    name, _, form = species.partition("-")
+    if name == "Silvally" and form:
+        return f"{form} Memory"
+    if name == "Genesect" and form in ("Douse", "Shock", "Burn", "Chill"):
+        return f"{form} Drive"
+    return "Ultranecrozium Z" if (name, form) == ("Necrozma", "Ultra") else None
+
+
 def _item(gen: int, member: Dict[str, Any], likely: List[str], moves: List[str]) -> Optional[str]:
     """The likeliest item that what was seen does not rule out."""
+    forced = _forme_item(member["species"])
+    if forced:
+        return forced
     status = {to_id(m) for m in moves if _category(gen, m) == "N"}
 
     def possible(item: str) -> bool:
@@ -187,6 +237,31 @@ def _ability(gen: int, species: str, likely: List[str]) -> Optional[str]:
             return ability
     known = legal or E.species_abilities(6, species)     # nothing published: its first ability
     return known[0] if known else None
+
+
+def _usual_spread(sets, usage: Dict[str, Any]) -> Optional[Tuple[str, Dict[str, int]]]:
+    """(nature, EVs) when the replays said nothing: the nature the agreeing sets and the usage statistics favour,
+    then the commonest spread with it. (Better than the best set's own on held-out teams: nature 71->73%.)"""
+    votes: collections.Counter = collections.Counter()
+    natures: collections.Counter = collections.Counter()
+    keep: Dict[Any, Tuple[str, Dict[str, int]]] = {}
+
+    def vote(nature: str, evs: Dict[str, int], weight: float) -> None:
+        key = (nature, tuple(sorted(evs.items())))
+        votes[key] += weight
+        natures[nature] += weight
+        keep[key] = (nature, evs)
+
+    total = sum(math.exp((score - sets[0][0]) / SOFTEN) for score, _ in sets)
+    for score, entry in sets:
+        for nature, evs in entry["spreads"]:
+            vote(nature, evs, math.exp((score - sets[0][0]) / SOFTEN) / total / len(entry["spreads"]))
+    for nature, values, percent in usage.get("s") or []:
+        vote(nature, {k: v for k, v in zip(LABEL, values) if v}, USAGE_SPREAD_SHARE * percent / 100)
+    if not votes:
+        return None
+    nature = max(natures, key=natures.get)
+    return keep[max((k for k in votes if k[0] == nature), key=votes.get)]
 
 
 def _fallback_spread(gen: int, species: str) -> Tuple[str, Dict[str, int]]:
@@ -218,31 +293,41 @@ def _ivs(gen: int, sets, moves: List[str], evs: Dict[str, int]) -> Dict[str, int
 
 
 def fill_set(member: Dict[str, Any], solution: Optional[Dict[str, Any]], gen: int, fmt: str, mates=(),
-             taken=()) -> Tuple[str, List[str]]:
+             taken=(), detail: Optional[List[str]] = None) -> Tuple[str, List[str]]:
     """(export text of one Pokemon, what had to be filled in). mates: the team's other species; taken: items a
-    teammate already holds that a team has only one of."""
+    teammate already holds that a team has only one of; detail: filled with one line per guessed item / Tera / move."""
     species = member["species"]
     if species == "Keldeo-Resolute" and "Secret Sword" not in member["moves"]:
         species = "Keldeo"                                   # the forme needs the move to be importable
     sets = ranked_sets(gen, member, fmt, [ev_spreads.species_key(m) for m in mates])
     usage = usage_row(gen, species, fmt)
     filled: List[str] = []
-    moves, added = _moves(member, sets, usage)
+    moves, added = _moves(member, sets, usage, detail)
     item, ability, tera = (_top(member[k]) for k in ("items", "abilities", "teras"))
     if gen >= 2 and not item:
-        likely = _preferred(member, "i", _with_habits(ranked(sets, usage, "items", "i"),
-                                                      member.get("habit_items") or {}))
-        item = _item(gen, member, [i for i in likely if not (_one_per_team(i) & set(taken))], moves)
+        chances: Dict[str, float] = {}
+        likely = _preferred(member, "i", ranked(sets, usage, "items", "i", chances, member.get("habit_items")))
+        likely = [i for i in likely if not (_one_per_team(i) & set(taken))]
+        item = _item(gen, member, likely, moves)
         filled += ["item"] if item else []
+        if item and detail is not None:
+            rest = [i for i in likely if i != item and _item(gen, member, [i], moves) == i]
+            detail.append(_guess(item, chances, rest, (member.get("preferred") or {}).get("i", ())[:1]))
     legal = E.species_abilities(gen, species) if gen >= 6 else []
     if ability and legal and ability not in legal:           # one it only gets in battle (Embody Aspect, a Mega's)
         ability = None
     if gen >= 3 and not ability:
-        ability = _ability(gen, species, _preferred(member, "a", ranked(sets, usage, "abilities", "a")))
+        likely = _with_habits(ranked(sets, usage, "abilities", "a"), member.get("habit_abilities") or {},
+                              ABILITY_HABIT_WEIGHT)
+        ability = _ability(gen, species, _preferred(member, "a", likely))
         if ability and len(legal) != 1:
             filled.append("ability")
     if gen == 9 and not tera:
-        tera = _OGERPON_TERA.get(species) or next(iter(_preferred(member, "t", ranked(sets, usage, "teras", "t"))), None)
+        chances = {}
+        types = _preferred(member, "t", ranked(sets, usage, "teras", "t", chances))
+        tera = _OGERPON_TERA.get(species) or next(iter(types), None)
+        if tera and detail is not None and species not in _OGERPON_TERA:
+            detail.append("Tera " + _guess(tera, chances, types, (member.get("preferred") or {}).get("t", ())[:1]))
         if not tera:
             try:
                 tera = E.species_info(gen, species)[1][0]
@@ -258,13 +343,7 @@ def fill_set(member: Dict[str, Any], solution: Optional[Dict[str, Any]], gen: in
         if solution and solution.get("spread"):              # fits everything the replays showed
             nature, evs = solution["spread_nature"], solution["spread"]
         else:
-            published = sets[0][1]["spreads"] if sets else []
-            if published:
-                nature, evs = published[0]
-            elif usage.get("s"):
-                nature, evs = usage["s"][0][0], dict(zip(LABEL, usage["s"][0][1]))
-            else:
-                nature, evs = _fallback_spread(gen, species)
+            nature, evs = _usual_spread(sets, usage) or _fallback_spread(gen, species)
             filled.append("EVs and nature")
 
     lines = [f"{species} @ {item}" if item else species]
@@ -303,12 +382,13 @@ def team_export(members: List[Dict[str, Any]], solution: Optional[Dict[str, Any]
         taken |= _one_per_team(_top(member["items"]))
     for member in members:
         mates = [m["species"] for m in members if m is not member]
-        text, filled = fill_set(member, (solution or {}).get(member["family"]), gen, fmt, mates, taken)
+        detail: List[str] = []
+        text, filled = fill_set(member, (solution or {}).get(member["family"]), gen, fmt, mates, taken, detail)
         if "item" in filled:
             taken |= _one_per_team(text.split("\n")[0].split(" @ ")[-1])
         blocks.append(text)
         if filled:
-            notes.append(f"{member['species']}: {', '.join(filled)}")
+            notes.append(f"{member['species']}: {', '.join(filled)}" + "".join(f"\n  - {line}" for line in detail))
     note = "Inferred from public replays: a best guess, not exact."
     if gen >= 3:
         note += " EVs and natures are estimates."

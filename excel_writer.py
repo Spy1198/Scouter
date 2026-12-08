@@ -392,7 +392,8 @@ def _candidate_blocks(ws, candidates, row: int) -> None:
         ws.cell(row=row, column=1, value=title).font = BOLD_FONT
         for col, header in enumerate(headers, start=1):
             ws.cell(row=row + 1, column=col, value=header)
-        style_header_row(ws, row + 1, 1, len(headers))
+        style_header_row(ws, row + 1, 1, len(headers) + 4)
+        ws.merge_cells(start_row=row + 1, start_column=7, end_row=row + 1, end_column=11)   # the reason is a sentence
         for i, c in enumerate(found, start=row + 2):
             na = lambda v, fmt="{}": "n/a" if v is None else fmt.format(v)  # noqa: E731  (not computed)
             values = [c["name"], c["games"], na(c.get("threads")), na(c.get("best"), "{}/6"), na(c.get("teams4")),
@@ -401,6 +402,7 @@ def _candidate_blocks(ws, candidates, row: int) -> None:
                 cell = ws.cell(row=i, column=col, value=value)
                 cell.font = REGULAR_FONT
                 cell.alignment = LEFT_WRAP_ALIGN if col in (1, 7) else CENTER_ALIGN
+            ws.merge_cells(start_row=i, start_column=7, end_row=i, end_column=11)
         row += len(found) + 3
 
 

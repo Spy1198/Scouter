@@ -312,7 +312,8 @@ class TestQueueMessages(ServiceCase):
         self.assertTrue(m2.texts("status")[0].startswith("You are #2 in line. Estimated wait: up to "))
         self.assertNotIn("Queued", " ".join(m1.texts("status") + m2.texts("status")))
         for i in range(3):
-            await settle()
+            while len(gates) <= i:  # the next job starts only after the one before it ends: slower on a busy machine
+                await settle()
             gates[i].set()
         await asyncio.gather(o, t1, t2)
 

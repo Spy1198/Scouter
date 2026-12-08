@@ -30,8 +30,8 @@ def strip_battle_forme(name: str) -> str:
         name = name[:-2]
     while True:
         short = _BATTLE_SUFFIX.sub("", name)
-        if short == name:
-            return name
+        if short == name:                    # "Ogerpon-Teal" is how the log names plain Ogerpon after Tera
+            return "Ogerpon" if name == "Ogerpon-Teal" else name
         name = short
 
 
@@ -56,6 +56,45 @@ _OF_HOLDS = ("-damage", "-status", "-weather", "-fieldstart")  # "[from] ability
 # Lines by which a switch-in is over: any entry-hazard damage it was going to take has been printed.
 _ENTRY_OVER = frozenset(("move", "cant", "turn", "upkeep", "win", "tie"))
 _BOOTS_GEN = 8
+# abilities a Pokemon only gets during the battle, never the set's own
+_BATTLE_ABILITIES = ("Embody Aspect", "Tera Shell", "Teraform Zero")
+
+# The attack a Z-Crystal turns a move into, and the crystal that gives away.
+_Z_TYPES = {"Normal": ("Normalium Z", "Breakneck Blitz"), "Fighting": ("Fightinium Z", "All-Out Pummeling"),
+            "Flying": ("Flyinium Z", "Supersonic Skystrike"), "Poison": ("Poisonium Z", "Acid Downpour"),
+            "Ground": ("Groundium Z", "Tectonic Rage"), "Rock": ("Rockium Z", "Continental Crush"),
+            "Bug": ("Buginium Z", "Savage Spin-Out"), "Ghost": ("Ghostium Z", "Never-Ending Nightmare"),
+            "Steel": ("Steelium Z", "Corkscrew Crash"), "Fire": ("Firium Z", "Inferno Overdrive"),
+            "Water": ("Waterium Z", "Hydro Vortex"), "Grass": ("Grassium Z", "Bloom Doom"),
+            "Electric": ("Electrium Z", "Gigavolt Havoc"), "Psychic": ("Psychium Z", "Shattered Psyche"),
+            "Ice": ("Icium Z", "Sinapaf Sifejus"), "Dragon": ("Dragonium Z", "Devastating Drake"),
+            "Dark": ("Darkinium Z", "Black Hole Eclipse"), "Fairy": ("Fairium Z", "Twinkle Tackle")}
+_Z_OWN = (("Pikanium Z", "Catastropika"), ("Decidium Z", "Sinister Arrow Raid"),
+          ("Incinium Z", "Malicious Moonsault"), ("Primarium Z", "Oceanic Operetta"),
+          ("Lycanium Z", "Splintered Stormshards"), ("Mimikium Z", "Let's Snuggle Forever"),
+          ("Kommonium Z", "Clangorous Soulblaze"), ("Tapunium Z", "Guardian of Alola"),
+          ("Mewnium Z", "Genesis Supernova"), ("Marshadium Z", "Soul-Stealing 7-Star Strike"),
+          ("Solganium Z", "Searing Sunraze Smash"), ("Lunalium Z", "Menacing Moonraze Maelstrom"),
+          ("Ultranecrozium Z", "Light That Burns the Sky"), ("Eevium Z", "Extreme Evoboost"),
+          ("Snorlium Z", "Pulverizing Pancake"), ("Pikashunium Z", "10,000,000 Volt Thunderbolt"),
+          ("Aloraichium Z", "Stoked Sparksurfer"))
+_Z_ATTACKS = {re.sub(r"[^a-z0-9]", "", attack.lower()): crystal
+              for crystal, attack in list(_Z_TYPES.values()) + list(_Z_OWN)}
+
+
+def z_crystal(attack: str) -> Optional[str]:
+    """The crystal behind a Z attack's name ("Inferno Overdrive" -> "Firium Z"), else None."""
+    return _Z_ATTACKS.get(to_id(attack))
+
+
+def _z_status_crystal(name: str) -> Optional[str]:
+    """A Z-powered status move keeps its own name; its type names the crystal."""
+    import ev_infer
+    try:
+        info = ev_infer.move_info(7, name)
+    except ev_infer.Unsupported:
+        return None
+    return _Z_TYPES.get(info["type"], (None,))[0] if info["cat"] == "N" else None
 
 
 def _hazard_must_hurt(hazards: set, member: "Member", gen: int) -> bool:
@@ -91,6 +130,7 @@ class Member:
     def __init__(self, species: str):
         self.species = strip_battle_forme(species)
         self.brought = False
+        self.lead = False              # was out when turn 1 began
         self.moves: List[str] = []
         self.item: Optional[str] = None
         self.ability: Optional[str] = None
@@ -105,7 +145,8 @@ class Member:
         self.dynamaxed = False
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"species": self.species, "brought": self.brought, "moves": list(self.moves), "item": self.item,
+        return {"species": self.species, "brought": self.brought, "lead": self.lead, "moves": list(self.moves),
+                "item": self.item,
                 "ability": self.ability, "tera": self.tera, "dodged_hazards": self.dodged_hazards,
                 "hurt_by_hazards": self.hurt_by_hazards}
 
@@ -136,7 +177,7 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
     stint: Dict[str, Dict[str, Any]] = {}   # slot -> what was seen since it switched in (Illusion moves it)
     z_pending: set = set()
     entering: Dict[str, Member] = {}        # slot -> switched into hazards that have not hurt it (yet)
-    gen, magic_room = 0, False
+    gen, magic_room, started = 0, False, False
     swap_clean: set = set()                 # in the current Trick: members that still held their own item
 
     def mon(text: str) -> Optional[Member]:
@@ -150,7 +191,7 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
 
     def see(member: Member, kind: str, value: str, slot_key: str = "") -> None:
         value = (value or "").strip()
-        if not value:
+        if not value or kind == "ability" and value.startswith(_BATTLE_ABILITIES):
             return
         if kind == "moves":
             if value not in member.moves:
@@ -189,6 +230,7 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
             continue
         if cmd in _ENTRY_OVER:
             entry_over()
+        started = started or cmd == "turn"
         if cmd == "gen" and args and args[0].isdigit():
             gen = int(args[0])
         elif cmd in ("-fieldstart", "-fieldend") and args and to_id(args[0].split(":")[-1]) == "magicroom":
@@ -212,6 +254,8 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
             member = side.member_for(species)
             if cmd == "replace":                       # Illusion broke: this stint belonged to `member`
                 disguise, seen = side.active.get(letter), stint.get(key)
+                if disguise is not None and disguise is not member and seen and seen.get("lead"):
+                    disguise.lead, member.lead = False, True
                 if disguise is not None and disguise is not member and seen:
                     disguise.moves = [x for x in disguise.moves if x not in seen["moves"]]
                     for kind in ("item", "ability"):
@@ -224,7 +268,8 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
                 previous = side.active.get(letter)
                 if previous is not None:
                     previous.transformed = previous.dynamaxed = False
-                stint[key] = {"moves": []}
+                stint[key] = {"moves": [], "lead": not started}
+                member.lead = member.lead or not started
             member.brought = True
             if species != strip_battle_forme(member.species) or family(species) in STRICT_FORMES:
                 member.species = strip_battle_forme(species)    # the log now shows the exact forme
@@ -266,11 +311,21 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
             if source.startswith("ability:"):
                 see(member, "ability", source.split(":", 1)[1], key)
                 continue
-            called = source and source != "lockedmove" and to_id(source.split(":")[-1]) != to_id(name)
+            # "lockedmove": a later turn of a move already seen, or of one Metronome called, so it shows nothing new
+            called = source and (source == "lockedmove" or to_id(source.split(":")[-1]) != to_id(name))
             zmove = key in z_pending
             z_pending.discard(key)
-            if called or zmove or member.transformed or name == "Struggle":
+            if called or member.transformed or name == "Struggle":
                 continue
+            if zmove:                    # the crystal is certain; only a status move is the set's move itself
+                crystal = _Z_ATTACKS.get(to_id(name))
+                if crystal:
+                    see(member, "item", crystal, key)
+                    continue
+                crystal = _z_status_crystal(name)
+                if not crystal:
+                    continue
+                see(member, "item", crystal, key)
             if member.dynamaxed and name.startswith(("Max ", "G-Max ")):
                 continue
             see(member, "moves", name, key)
@@ -291,6 +346,8 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
             member.mega = True
         elif cmd == "-ability" and member is not None and len(args) >= 2:
             if source.startswith("ability:"):          # Trace and the like: the set's ability is the source
+                if member.ability == args[1].strip():  # the copied one was announced on the line before
+                    member.ability = None
                 see(member, "ability", source.split(":", 1)[1], key)
                 member.ability_changed = True
                 if of is not None:
@@ -331,7 +388,14 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
             elif args[1].startswith("ability:"):
                 name = args[1].split(":", 1)[1]
                 if to_id(name) in ("mummy", "lingeringaroma", "wanderingspirit"):
-                    see(of if of is not None else member, "ability", name)
+                    # "holder|ability: Mummy|<what [of] had>|[of] mon": the other one is losing its own ability
+                    see(member, "ability", name)
+                    if of is not None:
+                        lost = args[2].strip() if len(args) > 2 and not args[2].startswith("[") else ""
+                        see(of, "ability", lost)
+                        of.ability_changed = True
+                        if to_id(name) == "wanderingspirit":
+                            member.ability_changed = True
                 else:
                     see(member, "ability", name, key)
             elif args[1].startswith("item:"):

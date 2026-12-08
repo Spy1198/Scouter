@@ -28,7 +28,8 @@ SKIP = re.compile(r"lc|littlecup|doubles|vgc|1v1|2v2|triples|rotation|battlestad
 
 
 # For whole sets only the standard singles tiers: other formats allow moves and items that do not import here.
-STANDARD = frozenset("ou uu ru nu pu zu ubers ubersuu nfe monotype anythinggoes".split())
+STANDARD = frozenset("ou uu ru nu pu zu ubers ubersuu nfe monotype anythinggoes".split()
+                     + "nationaldex nationaldexuu nationaldexru nationaldexubers nationaldexmonotype".split())
 
 
 def _list(value):

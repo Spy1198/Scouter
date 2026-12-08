@@ -241,7 +241,7 @@ class Case(unittest.TestCase):
         ws = xl.Workbook().active
         excel_writer._candidate_blocks(ws, [{"name": "X", "games": 3, "threads": 1, "best": None, "teams4": None,
                                              "evidence": 1, "why": "paired as its own entrant", "promoted": False}], 1)
-        self.assertEqual([c.value for c in ws[3]], ["X", 3, "1", "n/a", "n/a", "1", "paired as its own entrant"])
+        self.assertEqual([c.value for c in ws[3]][:7], ["X", 3, "1", "n/a", "n/a", "1", "paired as its own entrant"])
 
     def test_same_teams_without_pairing_evidence_are_not_a_candidate(self):
         self.thread("1", "Carl vs Bob", "Spare Name", "Bob", TEAM)

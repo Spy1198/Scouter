@@ -245,14 +245,22 @@ class ScoutingDB:
             return results
 
     def get_all_posts(self) -> list:
+        """Every post, oldest first. A scout asks several times; the posts are only read again after a change."""
         with self.get_connection() as conn:
-            rows = conn.execute("SELECT * FROM posts WHERE 1=1" + self._no_usage() + " ORDER BY date ASC").fetchall()
-            results = []
-            for r in rows:
-                d = dict(r)
-                d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
-                results.append(d)
-            return results
+            # saving a post or thread gives it a new rowid (INSERT OR REPLACE), so this stamp moves with any change
+            stamp = (self.include_usage_threads, tuple(conn.execute(
+                "SELECT (SELECT max(rowid) FROM posts), (SELECT count(*) FROM posts), "
+                "(SELECT max(rowid) FROM threads), (SELECT count(*) FROM threads)").fetchone()))
+            if getattr(self, "_posts_stamp", None) != stamp:
+                rows = conn.execute("SELECT * FROM posts WHERE 1=1" + self._no_usage() + " ORDER BY date ASC").fetchall()
+                results = []
+                for r in rows:
+                    d = dict(r)
+                    d["replay_links"] = json.loads(d["replay_links"]) if d.get("replay_links") else []
+                    results.append(d)
+                self._posts, self._posts_stamp = results, stamp
+        # callers get their own dicts: marking one up does not change what the next caller sees
+        return [dict(d, replay_links=list(d["replay_links"])) for d in self._posts]
 
     def find_posts_for_player(self, player_names: list) -> list:
         """Finds all posts mentioning any of the player names/alts or authored by them."""

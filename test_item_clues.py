@@ -3,6 +3,7 @@ import unittest
 
 import item_clues
 import test_support  # noqa: F401  (stdin guard)
+from team_reveals import extract_reveals
 
 
 def ruled_out(lines, species="Garchomp", gen=9, ours="p1"):
@@ -11,6 +12,28 @@ def ruled_out(lines, species="Garchomp", gen=9, ours="p1"):
 
 
 IN = ["|switch|p1a: A|Garchomp|100/100", "|switch|p2a: B|Blissey|100/100", "|turn|1"]
+
+
+def race(first, second, extra=()):
+    """One turn in which `first` (p1) moves before `second` (p2)."""
+    return "\n".join(["|gametype|singles", "|player|p1|A|1", "|player|p2|B|2", "|gen|9",
+                      f"|switch|p1a: X|{first}|100/100", f"|switch|p2a: Y|{second}|100/100", *extra, "|turn|1",
+                      "|move|p1a: X|Earthquake|p2a: Y", "|-damage|p2a: Y|80/100", "|move|p2a: Y|Earthquake|p1a: X",
+                      "|-damage|p1a: X|80/100", "|", "|upkeep", "|turn|2"])
+
+
+class ScarfTests(unittest.TestCase):
+    def seen(self, log):
+        return item_clues.scarf_seen(log, extract_reveals(log))["p1"]
+
+    def test_a_slow_pokemon_moving_first_has_a_scarf(self):
+        self.assertEqual(self.seen(race("Great Tusk", "Dragapult")), {"greattusk"})
+
+    def test_a_faster_pokemon_moving_first_says_nothing(self):
+        self.assertEqual(self.seen(race("Dragapult", "Great Tusk")), set())
+
+    def test_a_speed_boost_explains_it(self):
+        self.assertEqual(self.seen(race("Great Tusk", "Dragapult", ["|-boost|p1a: X|spe|2"])), set())
 
 
 class ItemClueTests(unittest.TestCase):
@@ -28,6 +51,13 @@ class ItemClueTests(unittest.TestCase):
     def test_contact_without_helmet_damage(self):
         hit = IN + ["|move|p1a: A|Dragon Claw|p2a: B", "|-damage|p2a: B|80/100", "|"]
         self.assertIn("Rocky Helmet", ruled_out(hit, species="Blissey", ours="p2"))
+
+    def test_hit_and_still_in_means_no_eject_button_or_red_card(self):
+        hit = IN + ["|move|p1a: A|Earthquake|p2a: B", "|-damage|p2a: B|40/100"]
+        out = ruled_out(hit + ["|"], species="Blissey", ours="p2")
+        self.assertTrue({"Eject Button", "Red Card"} <= out)
+        pressed = ruled_out(hit + ["|-enditem|p2a: B|Eject Button", "|"], species="Blissey", ours="p2")
+        self.assertNotIn("Eject Button", pressed)
 
     def test_hurt_all_turn_without_leftovers(self):
         lines = IN + ["|-damage|p1a: A|60/100", "|turn|2", "|move|p1a: A|Swords Dance|p1a: A", "|", "|upkeep"]

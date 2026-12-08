@@ -224,9 +224,8 @@ def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any
     rows = []
     for row in data["rows"]:
         row = dict(row)
-        single = row.get("library_matches") == 1
-        if single or not row.get("solution"):
-            row.pop("importable", None)      # the paste column then holds the library team (or the evidence paste)
+        if row.get("library_matches") == 1:
+            row.pop("importable", None)      # the paste column then holds the library team
         if row.get("paste") and row.get("solution") and row.get("library_matches") != 1:
             fmt = row["format"]
             if fmt not in indexes:

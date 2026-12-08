@@ -117,7 +117,7 @@ def collect(results: dict, fetch_log: Callable[[str], Optional[str]]) -> EvRepor
     species: Dict[str, SpeciesReport] = {}
     matches = list(results.get("confirmed") or [])
     report.games_total = len(matches)
-    if gen not in E.SUPPORTED_GENS:
+    if gen not in E.SUPPORTED_GENS or "champions" in fmt.lower():     # Champions has its own stat system
         report.unsupported_gen = True
         return report
     for m in matches:

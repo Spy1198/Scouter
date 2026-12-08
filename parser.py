@@ -1,5 +1,7 @@
 import re
 
+from team_reveals import extract_reveals, family
+
 
 FORME_ALIASES = {
     "Aegislash-Blade": "Aegislash",
@@ -75,10 +77,6 @@ def parse_replay_log(replay_data):
     teams = {"p1": [], "p2": []}
     brought = {"p1": set(), "p2": set()}
     nickname_map = {"p1": {}, "p2": {}}
-    moves = {"p1": {}, "p2": {}}
-    abilities = {"p1": {}, "p2": {}}
-    items = {"p1": {}, "p2": {}}
-    tera = {"p1": {}, "p2": {}}
     winner = None
     is_tie = False
     turn_count = 0
@@ -114,45 +112,6 @@ def parse_replay_log(replay_data):
                 if side in brought:
                     brought[side].add(species)
 
-        elif cmd == "move" and len(parts) >= 4:
-            slot_str = parts[2]
-            move_name = parts[3]
-            side, nickname = _parse_pokemon_slot(slot_str)
-            if side and nickname:
-                species = nickname_map[side].get(nickname, nickname)
-                if species not in moves[side]:
-                    moves[side][species] = set()
-                moves[side][species].add(move_name)
-
-        elif cmd == "-ability" and len(parts) >= 4:
-            slot_str = parts[2]
-            ability = parts[3]
-            side, nickname = _parse_pokemon_slot(slot_str)
-            if side and nickname:
-                species = nickname_map[side].get(nickname, nickname)
-                base = normalize_forme(species)
-                if base not in abilities[side]:
-                    abilities[side][base] = ability
-
-        elif cmd in ("-item", "-enditem") and len(parts) >= 4:
-            slot_str = parts[2]
-            item_name = parts[3]
-            side, nickname = _parse_pokemon_slot(slot_str)
-            if side and nickname:
-                species = nickname_map[side].get(nickname, nickname)
-                base = normalize_forme(species)
-                if base not in items[side]:
-                    items[side][base] = item_name
-
-        elif cmd == "-terastallize" and len(parts) >= 4:
-            slot_str = parts[2]
-            tera_type = parts[3]
-            side, nickname = _parse_pokemon_slot(slot_str)
-            if side and nickname:
-                species = nickname_map[side].get(nickname, nickname)
-                base = normalize_forme(species)
-                tera[side][base] = tera_type
-
         elif cmd == "-formechange" and len(parts) >= 4:
             slot_str = parts[2]
             new_forme = parts[3]
@@ -182,7 +141,22 @@ def parse_replay_log(replay_data):
             except ValueError:
                 pass
 
+    # Moves, items, abilities and Tera types come from the one careful reader (team_reveals): it knows called and
+    # copied moves, swapped items, Trace, Mega abilities and Z crystals.
+    reveals = extract_reveals(log_text) or {"p1": [], "p2": []}
+
+    def _details(entry, shown):
+        if shown and shown["moves"]:
+            entry["moves"] = sorted(shown["moves"])
+        for key, name in (("ability", "ability"), ("item", "item"), ("tera", "tera_type")):
+            if shown and shown[key]:
+                entry[name] = shown[key]
+        return entry
+
     def _build_team_details(side):
+        if not teams[side]:            # no team preview (gens 1-4): the Pokemon seen, which may not be all six
+            return [_details({"species": m["species"], "brought": True, "seen_only": True}, m) for m in reveals[side]]
+        by_family = {family(m["species"]): m for m in reveals[side]}
         result = []
         for species in teams[side]:
             is_brought = (
@@ -194,16 +168,7 @@ def parse_replay_log(replay_data):
                     for b in brought[side]
                 )
             )
-            entry = {"species": species, "brought": is_brought}
-            if species in moves[side]:
-                entry["moves"] = sorted(moves[side][species])
-            if species in abilities[side]:
-                entry["ability"] = abilities[side][species]
-            if species in items[side]:
-                entry["item"] = items[side][species]
-            if species in tera[side]:
-                entry["tera_type"] = tera[side][species]
-            result.append(entry)
+            result.append(_details({"species": species, "brought": is_brought}, by_family.get(family(species))))
         return result
 
     return {

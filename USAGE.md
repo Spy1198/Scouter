@@ -58,11 +58,17 @@ Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SC
 
 ## Team Finder and the private team library
 
-Every Excel report has a **Team Finder** sheet: one row per distinct team (same six species), with games, W-L, sprites, what the replays revealed, and variants. "paste (importable)" is filled only when at least 80% of the team's moves, items and Tera types were revealed.
+Every Excel report has a **Team Finder** sheet: one row per distinct team (same six species), with games, W-L, sprites, what the replays revealed, variants, and which Pokemon the player led with and Terastallized (counts of that team's games). "paste (importable)" is filled only when at least 80% of the team's moves, items and Tera types were revealed. Pokemon Champions formats get no paste: their stats work differently, so only what was revealed is shown.
 
-That paste is a complete team you can import into Showdown. What the replays showed is kept; everything else is the likeliest choice from published Smogon sets and sample teams that agree with it (`paste_sets.json`), the tier's usage statistics (`paste_usage.json`), and the items the same player gave that Pokemon on other teams. The bot and these reports' public pastes never use your library. Gens 1-5 get pastes too (no EVs or natures in gens 1-2). "filled in / EV evidence" lists what was filled, so treat those parts as guesses.
+That paste is a complete team you can import into Showdown. What the replays showed is kept; everything else is the likeliest choice from published Smogon sets and sample teams that agree with it (`paste_sets.json`; National Dex formats also use National Dex sets and sample teams), the tier's usage statistics (`paste_usage.json`), and the items, moves and abilities the same player gave that Pokemon on other teams. The bot and these reports' public pastes never use your library. Gens 1-5 get pastes too (no EVs or natures in gens 1-2). "filled in / EV evidence" lists what was filled, so treat those parts as guesses.
 
-An item is also never filled when the replays rule it out: no Leftovers healing while hurt, no Life Orb recoil, no Rocky Helmet damage, no Air Balloon or Booster Energy on entry, knocked out from full HP (no Focus Sash), two different moves without switching (no Choice item).
+An item is also never filled when the replays rule it out: no Leftovers healing while hurt, no Life Orb recoil, no Rocky Helmet damage, no Air Balloon or Booster Energy on entry, knocked out from full HP (no Focus Sash), two different moves without switching (no Choice item), hit and stayed in (no Eject Button or Red Card). A Z-move gives away the exact Z-Crystal.
+
+Each filled item, Tera type and move is marked `sure`, `likely` or `toss-up` with two backups, in the evidence column and the paste's notes (on held-out sample teams "sure" items were right 95% of the time, "toss-up" about 40%).
+
+**Posted teams:** `python posted_teams.py` fetches the pokepast.es teams players linked in cached forum posts (once each, 1 per second; never from usage or replay-dump threads) into `posted_teams/` (not committed). When a scouted team has the same six as a posted one that fits the replays, its sets fill the gaps and the sheet links it; the player's own posts come first. Run it again after a crawl to pick up new links.
+
+**Choice Scarf** is inferred when a Pokemon moves before something it could not outrun without one (gens 6-9).
 
 **Heavy-Duty Boots** are inferred when a Pokemon switches into Stealth Rock (or Spikes, if it is certainly grounded) and takes no damage. If it can have Magic Guard, only once a different ability has been seen.
 

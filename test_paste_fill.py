@@ -83,6 +83,36 @@ class PasteFillTests(unittest.TestCase):
         text, _ = paste_fill.fill_set(mine, None, 9, "gen9ou")
         self.assertTrue(text.startswith("Great Tusk @ Shuca Berry"), text)
 
+    def test_guesses_are_labelled_with_backups(self):
+        _, note = paste_fill.team_export([member("Dragonite", ["Extreme Speed"])], None, 9, "gen9ou")
+        self.assertRegex(note, r"\n  - [^\n]+: (sure|likely|toss-up)")
+        self.assertRegex(note, r"(likely|toss-up), or \S")
+        self.assertEqual((paste_fill.label(0.9), paste_fill.label(0.6), paste_fill.label(0.2)),
+                         ("sure", "likely", "toss-up"))
+
+    def test_a_form_that_needs_its_item_gets_it(self):
+        for species, item in (("Silvally-Steel", "Steel Memory"), ("Genesect-Douse", "Douse Drive")):
+            text, _ = paste_fill.fill_set(member(species), None, 7, "gen7ru")
+            self.assertTrue(text.startswith(f"{species} @ {item}"), text)
+
+    def test_the_players_usual_moves_move_up(self):
+        usage = {"m": {"Knock Off": 30, "Close Combat": 20}}
+        self.assertEqual(paste_fill.ranked([], usage, "slots", "m")[0], "Knock Off")
+        self.assertEqual(paste_fill.ranked([], usage, "slots", "m", habits={"Close Combat": 1.0})[0], "Close Combat")
+
+    def test_national_dex_sets_are_used_there_and_nowhere_else(self):
+        def only_national_dex(formats):
+            return all(f.startswith("nationaldex") for f in formats)
+        rows = paste_fill._table(paste_fill.PATH)["9"]
+        species = next(k for k, v in sorted(rows.items()) if all(only_national_dex(r[1]) for r in v))
+        self.assertTrue(paste_fill.ranked_sets(9, member(species), "gen9nationaldex"))
+        self.assertEqual(paste_fill.ranked_sets(9, member(species), "gen9ou"), [])
+
+    def test_the_players_usual_ability(self):
+        mine = dict(member("Dragonite"), habit_abilities={"Inner Focus": 1.0})
+        text, _ = paste_fill.fill_set(mine, None, 9, "gen9ou")
+        self.assertIn("Ability: Inner Focus", text)
+
     def test_team_note_lists_the_filled_parts(self):
         text, note = paste_fill.team_export([member("Dragonite"), member("Toxapex")], None, 9, "gen9ou")
         self.assertEqual(text.count("Ability: "), 2)

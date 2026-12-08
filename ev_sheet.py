@@ -76,7 +76,7 @@ def build_ev_sheet(ws, report: R.EvReport) -> None:
         r += 1
     if report.unsupported_gen:
         r += 1
-        ws.cell(row=r, column=1, value=f"Format {report.format} is not supported by the calculator (gens 6-9 only): no inference was attempted.").font = _BOLD
+        ws.cell(row=r, column=1, value=f"Format {report.format} is not supported by the calculator (gens 6-9 only, not Pokemon Champions): no inference was attempted.").font = _BOLD
         return
     r += 1
     for sr in report.species:
@@ -177,7 +177,7 @@ def build_paste_sheet(ws, report: R.EvReport) -> None:
         r += 1
 
     if report.unsupported_gen:
-        put("Not supported", f"Format {report.format} is not supported (gens 6-9 only).")
+        put("Not supported", f"Format {report.format} is not supported (gens 6-9 only, not Pokemon Champions).")
         return
     names, counts, exact = R.most_used_team(report)
     by = {s.species: s for s in report.species}

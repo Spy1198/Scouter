@@ -12,17 +12,19 @@ from team_reveals import family, strip_battle_forme, to_id
 
 _SLOT = re.compile(r"^(p[12])([a-d])?: (.*)$")
 CHOICE = ("Choice Band", "Choice Specs", "Choice Scarf")
+_STINT_ITEMS = frozenset(("airballoon", "booster", "ejectbutton", "redcard"))     # not moves
 _ACTION_OVER = frozenset(("", "move", "cant", "turn", "upkeep", "win", "tie", "switch"))
 
 
 class _Mon:
     def __init__(self, species: str):
         self.species = strip_battle_forme(species)
+        self.side = "p1"
         self.not_items: Set[str] = set()
         self.ability: Optional[str] = None
         self.touched = False            # its item moved or was used up: later silence says nothing
         self.hp = 1.0
-        self.stint: Set[str] = set()    # moves picked since it came in
+        self.stint: Set[str] = set()    # moves picked since it came in, and items it showed
         self.hurt_at_turn = False
         self.leftovers = False          # healed by Leftovers / Black Sludge this turn
         self.blocked = False            # Heal Block or Embargo
@@ -71,6 +73,7 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
     mons: Dict[str, Dict[str, _Mon]] = {"p1": {}, "p2": {}}
     active: Dict[str, _Mon] = {}
     gen, magic_room, sun, electric, gas = 0, False, False, False, False
+    fainted = {"p1": 0, "p2": 0}
     entered: list = []                  # switched in, entry effects still to be printed
     action: Optional[dict] = None       # the damaging move being resolved
 
@@ -93,6 +96,14 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
         if not action or not action["hit"] or magic_room:
             return
         user = action["user"]
+        if gen >= 5 and not _could_have(gen, user, "Sheer Force"):     # it stops both of these
+            for target in action["targets"]:
+                if target.hp <= 0 or target.blocked or _could_have(gen, target, "Klutz"):
+                    continue
+                if "ejectbutton" not in target.stint and fainted[target.side] < 5:     # someone to switch to
+                    target.rule_out("Eject Button")
+                if "redcard" not in target.stint and user.hp > 0 and fainted[user.side] < 5:
+                    target.rule_out("Red Card")
         if gen >= 4 and not action["orb"] and user.hp > 0 and not _could_have(gen, user, "Magic Guard", "Sheer Force"):
             user.rule_out("Life Orb")
         if gen >= 4 and action["contact"] and not action["helmet"] and user.hp > 0 \
@@ -128,6 +139,7 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
                 action = None            # forced out before the move's recoil (Red Card)
             species = args[1].split(",")[0].strip()
             mon = mons[slot[:2]].setdefault(family(species), _Mon(species))
+            mon.side = slot[:2]
             active[slot] = mon
             hp = _hp(args[2]) if len(args) > 2 else None
             mon.hp, mon.stint, mon.hurt_at_turn, mon.blocked = hp if hp is not None else mon.hp, set(), False, False
@@ -143,13 +155,14 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
             continue
         elif cmd == "faint":
             mon.hp = 0.0
+            fainted[slot[:2]] += 1
         elif cmd == "move" and len(args) >= 2:
             name = args[1].strip()
             called = source and source != "lockedmove" and from_id != to_id(name)
             info = _move(gen, name)
             if not called and name != "Struggle" and not name.startswith(("Max ", "G-Max ")):
                 mon.stint.add(to_id(name))
-                if len([m for m in mon.stint if m not in ("airballoon", "booster")]) > 1 and not magic_room:
+                if len(mon.stint - _STINT_ITEMS) > 1 and not magic_room:
                     mon.rule_out(*CHOICE)
                 if info and info["cat"] == "N" and to_id(name) != "mefirst":
                     mon.rule_out("Assault Vest")
@@ -186,6 +199,8 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
                 mon.stint.add("airballoon")
             if to_id(args[1]) == "boosterenergy":
                 mon.stint.add("booster")
+            if to_id(args[1]) in ("ejectbutton", "redcard"):
+                mon.stint.add(to_id(args[1]))
             if not (cmd == "-item" and to_id(args[1]) == "airballoon" and not source):
                 mon.touched = True
         elif cmd == "-start" and len(args) >= 2 and to_id(args[1].split(":")[-1]) in ("healblock", "embargo"):
@@ -194,3 +209,50 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
     # on a side with an Illusion user, what was seen may belong to another Pokemon
     return {side: {fam: m.not_items for fam, m in table.items() if m.not_items}
             if not any(fam.startswith(("zoroark", "zorua")) for fam in table) else {} for side, table in mons.items()}
+
+
+def _outran(gen: int, me: dict, other: dict, snap: dict, side: str, foe: str, event: dict) -> bool:
+    """Did `me` move first although even its fastest self is slower than an uninvested `other`?"""
+    import ev_infer as E
+    if event["first_side"] != side or snap.get("trick_room") or snap.get("weather_unknown"):
+        return False
+    mine, theirs = E.move_info(gen, event["moves"][side]), E.move_info(gen, event["moves"][foe])
+    if mine["priority"] != theirs["priority"] or "prio" in mine["flags"] or "prio" in theirs["flags"]:
+        return False
+    my_options = E._speed_options(gen, me, snap, side, mine["cat"], mine["type"], False)
+    their_options = E._speed_options(gen, other, snap, foe, theirs["cat"], theirs["type"], False)
+    fastest = E._raw_speed_range(gen, me["species"], me.get("level", 100))[1]
+    plain = E.calc_stat(E.species_info(gen, other["species"])[0][5], 0, 31, other.get("level", 100), 1.0)
+    return max(E._eff_speed(fastest, me["boosts"].get("spe", 0), m) for m, _ in my_options) < \
+        min(E._eff_speed(plain, other["boosts"].get("spe", 0), m) for m, _ in their_options)
+
+
+def scarf_seen(log_text: str, reveals: dict) -> Dict[str, Set[str]]:
+    """{"p1": {families that can only have moved that early with a Choice Scarf}, "p2": ...}. reveals: what
+    team_reveals.extract_reveals read from the same log. Gens 6-9; every other source of Speed rules a turn out."""
+    import ev_infer
+    import ev_log
+    found: Dict[str, Set[str]] = {"p1": set(), "p2": set()}
+    mons = {(side, family(m["species"])): m for side in found for m in reveals[side]}
+    for event in ev_log.parse_game(log_text).speed_events:
+        if event["gen"] not in ev_infer.SUPPORTED_GENS:
+            break
+        for side, foe in (("p1", "p2"), ("p2", "p1")):
+            snap = event["snap"]
+            me, other = snap[side], snap[foe]
+            key = family(me["species"])
+            known = mons.get((side, key)) or {}
+            theirs = mons.get((foe, family(other["species"]))) or {}
+            if me.get("item") or me.get("item_gone") or known.get("item") not in (None, "Choice Scarf") \
+                    or any(f.startswith(("zoroark", "zorua", "ditto")) for s, f in mons if s == side):
+                continue
+            me = dict(me, item=None, item_gone=True, ability=me.get("ability") or known.get("ability"))
+            item = other.get("item") or theirs.get("item")
+            other = dict(other, item=item, item_gone=other.get("item_gone") or not item,
+                         ability=other.get("ability") or theirs.get("ability"))
+            try:
+                if _outran(event["gen"], me, other, snap, side, foe, event):
+                    found[side].add(key)
+            except ev_infer.Unsupported:
+                continue
+    return found
