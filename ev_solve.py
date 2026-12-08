@@ -33,7 +33,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 6
+VERSION = 8
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -42,15 +42,15 @@ MULTS = E.NATURE_MULTS
 MAX_TOTAL = 508
 LOCKED_WIDTH = 36
 FLOOR = 1e-3
+GUESS_SHARE = 0.9      # published spreads that fit must agree this far before a nature is guessed
 # Likelihoods (ranking only, never the feasible ranges) are computed on a coarser grid and shared with neighbours.
 _HP_GRID = 4          # every 4th HP EV step
 _OFF_GRID = 4         # every 4th attack value
-_IRON_FIST = frozenset("""thunderpunch icepunch firepunch drainpunch machpunch bulletpunch focuspunch meteormash
-shadowpunch skyuppercut hammerarm dynamicpunch megapunch cometpunch dizzypunch poweruppunch plasmafists
-doubleironbash wickedblow surgingstrikes icehammer headlongrush jetpunch ragefist""".split())
 # damaging moves also run by sets that put nothing into the stat, 0 IVs included
 _LOW_IV_MOVES = frozenset(("knockoff", "uturn", "rapidspin", "seismictoss", "nightshade", "bodypress", "foulplay",
                            "dragontail", "circlethrow"))
+_HP_TYPES = ("Bug", "Dark", "Dragon", "Electric", "Fighting", "Fire", "Flying", "Ghost", "Grass", "Ground", "Ice",
+             "Poison", "Psychic", "Rock", "Steel", "Water")
 _CHOICE_OFFENCE = ("Choice Band", "Choice Specs", "Life Orb")
 _BULKY_ITEMS = ("Leftovers", "Rocky Helmet", "Black Sludge")
 _UTILITY = frozenset(("stealthrock", "defog", "spikes", "toxic", "recover", "roost", "softboiled", "slackoff", "wish",
@@ -159,11 +159,8 @@ def _base(prep, a_raw: int, d_raw: int) -> int:
     return (((2 * prep.level // 5 + 2) * prep.bp * attack) // defense) // 50 + 2
 
 
-def prepare(gen: int, atk: "E.Mon", dfn: "E.Mon", move: str, field_: "E.Field_", crit: bool, iron_fist: bool = False):
-    prep = E._prepare(gen, atk, dfn, move, field_, crit, all_orders=False, allow_flags=frozenset(("multi",)))
-    if iron_fist:
-        prep = dataclasses.replace(prep, bp=E._modify(prep.bp, 4915))
-    return prep
+def prepare(gen: int, atk: "E.Mon", dfn: "E.Mon", move: str, field_: "E.Field_", crit: bool):
+    return E._prepare(gen, atk, dfn, move, field_, crit, all_orders=False, allow_flags=frozenset(("multi",)))
 
 
 def damage_values(prep, a_raw: int, d_raw: int) -> List[int]:
@@ -189,14 +186,6 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
     if "Mimicry" in (att.get("ability"), dfn.get("ability")):
         raise E.Unsupported("Mimicry changes types with the terrain")
     att["repeat"] = 0                      # Metronome is assumed not held unless the log shows it
-    iron = False
-    abilities = [att["ability"]] if att.get("ability") else E.species_abilities(gen, att["species"])
-    if "Iron Fist" in abilities:
-        if to_id(name) in _IRON_FIST:
-            if abilities != ["Iron Fist"]:
-                raise E.Unsupported("attacker may or may not have Iron Fist")
-            iron = True
-        att["ability"] = "Illuminate"      # harmless stand-in; Iron Fist is applied as a power modifier
     if name == "Knock Off":
         if obs.get("sticky_hold"):
             raise E.Unsupported("Knock Off against Sticky Hold")
@@ -210,23 +199,34 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
                 raise E.Unsupported("Knock Off KO: whether the target held an item is not shown")
         dfn["item"], dfn["item_gone"] = knocked, not knocked
         obs = dict(obs, knock_off_item=knocked)
+    att["attacking"], att["hit_no"] = True, obs.get("hit_no", 1)
     work = dict(obs, att=att, dfn=dfn)
-    a_opts, d_opts = E._variants(gen, work, move, physical)
     field_ = E._field_of(work)
     full = obs["hp_before"] >= obs["maxhp"]
-    preps = []
-    for a_item, a_abil, wa in a_opts:
-        a = E._mon_of(att, gen, a_item, a_abil)
-        for d_item, d_abil, wd in d_opts:
-            d = E._mon_of(dfn, gen, d_item, d_abil, full)
-            prep = prepare(gen, a, d, name, field_, bool(obs["crit"]), iron)
-            if prep.steps is None:
-                raise E.Unsupported("the calculator thinks the target is immune")
-            preps.append((prep, wa * wd))
-    return preps, physical
+    hidden = name == "Hidden Power"
+    found: Dict[str, List[Any]] = {}                  # options that calculate the same are tried once
+    for hp_type in (_HP_TYPES if hidden else (None,)):
+        att["hp_type"] = hp_type
+        a_opts, d_opts = E._variants(gen, work, dict(move, type=hp_type) if hp_type else move, physical)
+        for a_item, a_abil, wa in a_opts:
+            a = E._mon_of(att, gen, a_item, a_abil)
+            for d_item, d_abil, wd in d_opts:
+                d = E._mon_of(dfn, gen, d_item, d_abil, full)
+                prep = prepare(gen, a, d, name, field_, bool(obs["crit"]))
+                if prep.steps is None:
+                    continue                          # the hit landed, so the target did not have this option
+                if hidden and (prep.steps > 0) - (prep.steps < 0) != obs.get("eff", 0):
+                    continue                          # not what the log said about effectiveness
+                weight = wa * wd / (len(_HP_TYPES) if hidden else 1)
+                found.setdefault(repr(prep), [prep, 0.0])[1] += weight
+    if not found:
+        raise E.Unsupported("the calculator thinks the target is immune")
+    return [(prep, weight) for prep, weight in found.values()], physical
 
 
 def make_hit(obs: dict, taken: bool) -> Hit:
+    if obs["move"] == "Hidden Power" and not taken:
+        raise E.Unsupported("Hidden Power dealt: its user may not run 31 IVs")
     preps, _ = _setup(obs)
     stat = preps[0][0].d_stat if taken else preps[0][0].a_stat
     return Hit(stat, preps, obs)
@@ -405,6 +405,7 @@ class Solver:
         self.like_off = {s: [0.0] * len(self.values[s]) for s in ("atk", "spa", "spe")}
         self.seen = collections.Counter()               # evidence used, per stat
         self.counts = collections.Counter()             # taken / dealt / speed / passive / conflict / skipped
+        self.guess: Optional[str] = None                # a nature the published spreads agree on, after pick()
 
     # ---- evidence
     def add_fixed(self, obs: dict) -> None:
@@ -638,7 +639,8 @@ class Solver:
 
     def _published(self) -> Optional[Dict[str, int]]:
         """The likeliest published spread that fits every piece of evidence, or None."""
-        best = None
+        best, self.guess = None, None
+        fitting: List[Tuple[float, str]] = []
         for nature, evs, weight in self.known:
             plus, minus = E.nature_effect(nature)
             mult = {s: 1.0 if plus == minus else 1.1 if s == plus else 0.9 if s == minus else 1.0 for s in STATS}
@@ -653,9 +655,17 @@ class Solver:
                     break
                 score += self.hp_like[stat][h][i] if stat in self.masks else self.like_off[stat][i]
             else:
+                fitting.append((score, nature))
                 if best is None or score > best[0]:
-                    best = (score, evs)
-        return best[1] if best else None
+                    best = (score, evs, nature)
+        if best is None:
+            return None
+        # how much of the weight of all fitting published spreads goes with the chosen spread's nature
+        shares = [(math.exp(score - best[0]), E.nature_effect(nature)) for score, nature in fitting]
+        mine = E.nature_effect(best[2])
+        if mine[0] != mine[1] and sum(w for w, effect in shares if effect == mine) >= GUESS_SHARE * sum(w for w, _ in shares):
+            self.guess = best[2]
+        return best[1]
 
     def _flat_like(self, stat: str):
         if stat in self.masks:
@@ -793,6 +803,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
         known = [s for s in STATS if ranges[s]["label"] != "no evidence"]
         out[fam] = {"species": species, "ranges": ranges, "counts": dict(solver.counts), "allowed": solver.allowed(),
                     "nature": picked[0] if picked else None,
+                    "nature_guess": solver.guess if picked and not picked[0] else None,
                     "evs": {s: picked[1][s] for s in known} if picked else {}}
     return out
 
@@ -813,7 +824,8 @@ def range_text(solution: dict) -> str:
         shown.append(f"{LABEL[stat]} {span} {r['label']}")
     lines = []
     if solution["evs"] and not solution["nature"]:
-        lines.append("// nature: not settled by the evidence")
+        lines.append("// nature: a guess from published sets, not shown by the replays" if solution.get("nature_guess")
+                     else "// nature: not settled by the evidence")
     if shown:
         lines.append("// feasible: " + ", ".join(shown))
     if blank:
@@ -852,8 +864,9 @@ def set_text(member: dict, solution: Optional[dict], gen: Optional[int] = None) 
     lines = head_lines(member, gen)
     if solution and solution["evs"]:
         lines.append("EVs: " + " / ".join(f"{solution['evs'][s]} {LABEL[s]}" for s in STATS if s in solution["evs"]))
-        if solution["nature"]:
-            lines.append(f"{solution['nature']} Nature")
+        nature = solution["nature"] or solution.get("nature_guess")
+        if nature:
+            lines.append(f"{nature} Nature")
     lines += move_lines(member)
     lines.append(range_text(solution) if solution else "// EVs: left blank")
     return "\n".join(lines)

@@ -193,6 +193,11 @@ class Mon:
     paradox: Optional[str] = None      # stat raised by Protosynthesis / Quark Drive
     flash_fire: bool = False           # Flash Fire has been triggered
     fallen: int = 0                    # Supreme Overlord
+    pinch: Optional[bool] = False      # at 1/3 HP or less; None when the percentage shown cannot say
+    moved_last: bool = False           # Analytic
+    pursuit: bool = False              # Pursuit catching a switch
+    hp_type: Optional[str] = None      # Hidden Power's type, tried one at a time
+    hit_no: int = 1                    # Triple Axel
 
     def stat(self, gen: int, name: str) -> int:
         base = species_info(gen, self.species)[0][STATS.index(name)]
@@ -250,14 +255,18 @@ SUPPORTED_ABILITIES = {"Huge Power", "Pure Power", "Guts", "Technician", "Adapta
                        "Fur Coat", "Marvel Scale", "Multiscale", "Shadow Shield", "Solid Rock", "Filter",
                        "Prism Armor", "Tinted Lens", "Unaware", "Fairy Aura", "Dark Aura", "Aura Break",
                        "Tough Claws", "Sharpness", "Strong Jaw", "Mega Launcher", "Reckless", "Mold Breaker", "Teravolt",
-                       "Turboblaze", "Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin"}
+                       "Turboblaze", "Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin",
+                       "Pixilate", "Aerilate", "Refrigerate", "Galvanize", "Liquid Voice", "Punk Rock", "Water Bubble",
+                       "Heatproof", "Purifying Salt", "Ice Scales", "Blaze", "Torrent", "Overgrow", "Swarm",
+                       "Sand Force", "Sheer Force", "Analytic", "Iron Fist"}
 # only act after the log says so; the calculator reads that state from the Pokemon, not from the ability
 STATE_ABILITIES = {"Protosynthesis", "Quark Drive", "Flash Fire", "Supreme Overlord"}
 # a Pokemon with one of these says so as it enters: not announced means it does not have it
 _MOLD_BREAKERS = ("Mold Breaker", "Teravolt", "Turboblaze")
 _ANNOUNCED = _MOLD_BREAKERS + ("Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin")
 _POWER_BY_FLAG = {"Tough Claws": ("contact", 5325), "Sharpness": ("slicing", 6144), "Strong Jaw": ("bite", 6144),
-                  "Mega Launcher": ("pulse", 6144), "Reckless": ("recoil", 4915)}
+                  "Mega Launcher": ("pulse", 6144), "Reckless": ("recoil", 4915),
+                  "Iron Fist": ("punch", 4915)}
 _HITS_DEF = ("Psyshock", "Psystrike", "Secret Sword")
 _IVY_CUDGEL = {"Wellspring": "Water", "Hearthflame": "Fire", "Cornerstone": "Rock"}
 _FALLEN = (4096, 4506, 4915, 5325, 5734, 6144)
@@ -269,7 +278,15 @@ HARMLESS_ABILITIES = {"Scrappy", "Keen Eye", "Mind's Eye", "Illuminate", "Long R
                       "Steely Spirit", "Aura Guard"}
 _WEATHER_CANCEL = ("Cloud Nine", "Air Lock")
 # moves Showdown tags as special only for accuracy / item handling; their damage is the plain formula (+ Knock Off's boost)
-_SPECIAL_BUT_PLAIN = {"Hurricane", "Thunder", "Blizzard", "Knock Off"}
+_SPECIAL_BUT_PLAIN = {"Hurricane", "Thunder", "Blizzard", "Knock Off", "Bleakwind Storm", "Wildbolt Storm",
+                      "Sandsear Storm", "Fusion Bolt", "Fusion Flare"}
+# moves whose power, type or boost handling is worked out in _power_and_type
+_WORKED_OUT = {"Hex", "Venoshock", "Sacred Sword", "Darkest Lariat", "Freeze-Dry", "Hidden Power", "Pursuit", "Return",
+               "Frustration", "Low Kick", "Grass Knot", "Heavy Slam", "Heat Crash", "Triple Axel", "Water Shuriken",
+               "Stored Power", "Power Trip", "Eruption", "Water Spout", "Acrobatics", "Weather Ball"}
+_ATE = {"Pixilate": "Fairy", "Aerilate": "Flying", "Refrigerate": "Ice", "Galvanize": "Electric"}
+_WEATHER_BALL = {"sun": "Fire", "rain": "Water", "sand": "Rock", "hail": "Ice", "snow": "Ice"}
+_WEIGHT_MOVES = ("Low Kick", "Grass Knot", "Heavy Slam", "Heat Crash")
 _GRASSY_WEAK = ("Earthquake", "Bulldoze", "Magnitude")
 
 
@@ -337,6 +354,50 @@ class _Prep:
     fin_orders: List[List[int]]        # final-modifier chains (several only when the order is ambiguous)
 
 
+def _weight(species: str) -> int:
+    weight = _raw()["weights"].get(species)
+    if not weight:
+        raise Unsupported(f"no weight for {species}")
+    return weight
+
+
+def _power_and_type(move: str, mv: dict, atk: Mon, dfn: Mon, weather: Optional[str]) -> Tuple[int, str]:
+    """The move's own power and type for this hit, before items and abilities."""
+    bp, mtype = mv["bp"], mv["type"]
+    if move == "Hex" and dfn.status:
+        bp *= 2
+    elif move == "Pursuit" and atk.pursuit:
+        bp *= 2
+    elif move in ("Return", "Frustration"):
+        bp = 102                           # sets run the happiness that gives full power
+    elif move in ("Low Kick", "Grass Knot"):
+        heavy = _weight(dfn.species)
+        bp = next((p for limit, p in ((2000, 120), (1000, 100), (500, 80), (250, 60), (100, 40)) if heavy >= limit), 20)
+    elif move in ("Heavy Slam", "Heat Crash"):
+        mine, theirs = _weight(atk.species), _weight(dfn.species)
+        bp = next((p for times, p in ((5, 120), (4, 100), (3, 80), (2, 60)) if mine >= theirs * times), 40)
+    elif move == "Triple Axel":
+        bp = 20 * atk.hit_no
+    elif move == "Water Shuriken":
+        bp = 20 if atk.species == "Greninja-Ash" else 15
+    elif move in ("Stored Power", "Power Trip"):
+        bp += 20 * sum(v for v in atk.boosts.values() if v > 0)
+    elif move in ("Eruption", "Water Spout"):
+        if not atk.full_hp:
+            raise Unsupported(f"{move} below full HP: the power depends on the exact HP")
+    elif move == "Acrobatics" and not atk.item:
+        bp *= 2
+    elif move == "Weather Ball" and weather in _WEATHER_BALL:
+        bp, mtype = 100, _WEATHER_BALL[weather]
+    elif move == "Hidden Power":
+        if not atk.hp_type:
+            raise Unsupported("Hidden Power: type unknown")
+        mtype = atk.hp_type
+    elif move == "Ivy Cudgel":
+        mtype = next((t for form, t in _IVY_CUDGEL.items() if form in atk.species), "Grass")
+    return bp, mtype
+
+
 def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all_orders: bool,
              allow_flags: frozenset = frozenset()) -> _Prep:
     if gen not in SUPPORTED_GENS:
@@ -353,11 +414,13 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         if mon.species.startswith(("Arceus", "Silvally")):
             raise Unsupported(f"{mon.species}: type depends on a plate/memory not visible here")
     mv = move_info(gen, move)
-    if mv["cat"] == "N" or mv["bp"] <= 0:
+    if mv["cat"] == "N" or (mv["bp"] <= 0 and move not in _WORKED_OUT):
         raise Unsupported(f"{move} is not a plain damaging move")
     bad = (mv["flags"] & _UNSUPPORTED_FLAGS) - allow_flags      # ev_solve reads multi-hit moves one hit at a time
     if move in _SPECIAL_BUT_PLAIN or move in ("Facade", "Ivy Cudgel"):
         bad = bad - {"special"}
+    if move in _WORKED_OUT:
+        bad = bad - {"cb", "special", "ignoredef"}
     if move in _HITS_DEF:
         bad = bad - {"defstat"}
     if move == "Body Press":
@@ -366,9 +429,17 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         raise Unsupported(f"{move} has variable damage ({','.join(sorted(bad))})")
     # always-crit moves (Frost Breath...) still do not crit through Battle Armor / Shell Armor: the log's own crit flag decides
 
-    mtype = mv["type"]
-    if move == "Ivy Cudgel":
-        mtype = next((t for form, t in _IVY_CUDGEL.items() if form in atk.species), "Grass")
+    weather = f.weather
+    if atk.ability in _WEATHER_CANCEL or dfn.ability in _WEATHER_CANCEL:
+        weather = None
+    power, mtype = _power_and_type(move, mv, atk, dfn, weather)
+    converted = False
+    if atk.ability in _ATE and mtype == "Normal" and move != "Weather Ball":
+        mtype, converted = _ATE[atk.ability], True
+    elif atk.ability == "Liquid Voice" and "sound" in mv["flags"]:
+        mtype = "Water"
+    if atk.pinch is None and _PINCH.get(atk.ability) == mtype:
+        raise Unsupported(f"{atk.ability}: the HP shown cannot say whether it is active")
     physical = mv["cat"] == "P"
     if atk.tera == "Stellar":
         raise Unsupported("Stellar Tera attacker")
@@ -377,20 +448,20 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     d_stat = "def" if physical or move in _HITS_DEF else "spd"
     atk_types, def_types = atk.types(gen), dfn.types(gen)
     steps, chart_immune = type_steps(gen, mtype, def_types)
+    if move == "Freeze-Dry" and "Water" in def_types:
+        steps += 1 - type_steps(gen, mtype, ("Water",))[0]          # super effective on Water instead of resisted
     immune = (not dfn.is_grounded(gen, f.gravity)) if mtype == "Ground" else chart_immune
     if immune:
         steps = None
     elif mtype == "Ground" and dfn.item == "Iron Ball" and "Flying" in def_types and not f.gravity:
         steps = 0                          # Iron Ball sets every type's effectiveness to neutral for a Flying holder
 
-    weather = f.weather
-    if atk.ability in _WEATHER_CANCEL or dfn.ability in _WEATHER_CANCEL:
-        weather = None
-
     a_boost = atk.boosts.get(a_stat, 0)
     d_boost = dfn.boosts.get(d_stat, 0)
     if dfn.ability == "Unaware":
         a_boost = 0                        # the target ignores the attacker's Attack / Sp. Atk changes
+    if move in ("Sacred Sword", "Darkest Lariat"):
+        d_boost = 0
     if atk.ability == "Unaware":
         d_boost = 0                        # the attacker ignores the target's Defense / Sp. Def changes
     if crit:
@@ -402,6 +473,14 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         a_mods.append(5325)
     if atk.flash_fire and mtype == "Fire":
         a_mods.append(_frac(1.5))
+    if atk.pinch and _PINCH.get(atk.ability) == mtype:
+        a_mods.append(_frac(1.5))
+    if atk.ability == "Water Bubble" and mtype == "Water":
+        a_mods.append(_frac(2))
+    if mtype == "Fire" and (dfn.ability == "Water Bubble" or dfn.ability == "Heatproof" and gen >= 9):
+        a_mods.append(_frac(0.5))
+    if mtype == "Ghost" and dfn.ability == "Purifying Salt":
+        a_mods.append(_frac(0.5))
     ruin = "Tablets of Ruin" if physical else "Vessel of Ruin"
     if dfn.ability == ruin and atk.ability != ruin:
         a_mods.append(3072)
@@ -439,7 +518,21 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         d_mods.append(_frac(1.5))
 
     bp_mods: List[int] = []
-    if atk.ability == "Technician" and mv["bp"] <= 60:
+    if mtype == "Fire" and dfn.ability == "Heatproof" and gen < 9:
+        bp_mods.append(2048)
+    if converted:
+        bp_mods.append(4915 if gen >= 7 else 5325)
+    if atk.ability == "Punk Rock" and "sound" in mv["flags"]:
+        bp_mods.append(5325)
+    if atk.ability == "Sand Force" and weather == "sand" and mtype in ("Rock", "Ground", "Steel"):
+        bp_mods.append(5325)
+    if atk.ability == "Sheer Force" and "secondary" in mv["flags"]:
+        bp_mods.append(5325)
+    if atk.ability == "Analytic" and atk.moved_last:
+        bp_mods.append(5325)
+    if move == "Venoshock" and dfn.status in ("psn", "tox"):
+        bp_mods.append(8192)
+    if atk.ability == "Technician" and power <= 60:
         bp_mods.append(_frac(1.5))
     if atk.item in _TYPE_ITEMS and _TYPE_ITEMS[atk.item] == mtype:
         bp_mods.append(4915)
@@ -483,8 +576,9 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         bp_mods.append(6144)
     if len(a_mods) > 2 or len(d_mods) > 2 or len(bp_mods) > 2:
         raise Unsupported("three or more stacked stat/power modifiers: rounding depends on handler order")
-    bp = max(1, _modify(mv["bp"], _chain(bp_mods)))
-    if atk.tera == mtype and bp < 60 and mv["priority"] <= 0 and "multi" not in mv["flags"]:
+    bp = max(1, _modify(power, _chain(bp_mods)))
+    set_by_situation = mv["bp"] in (0, 150) and "cb" in mv["flags"]       # such moves get no Tera floor
+    if atk.tera == mtype and bp < 60 and mv["priority"] <= 0 and "multi" not in mv["flags"] and not set_by_situation:
         bp = 60
     stab = 1.5
     if atk.tera == mtype and mtype in atk.base_types(gen):
@@ -514,6 +608,10 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
             fin.append(_frac(2))
         if dfn.ability in ("Solid Rock", "Filter", "Prism Armor") and steps > 0:
             fin.append(_frac(0.75))
+        if dfn.ability == "Punk Rock" and "sound" in mv["flags"]:
+            fin.append(_frac(0.5))
+        if dfn.ability == "Ice Scales" and not physical:
+            fin.append(_frac(0.5))
         if dfn.ability in ("Multiscale", "Shadow Shield") and dfn.full_hp:
             fin.append(_frac(0.5))
     orders = [fin]
@@ -685,6 +783,12 @@ def _variants(gen: int, obs: dict, move: dict, physical: bool):
     Weights are a rough prior used only by the "likely" ranking; the possible set uses every option."""
     att, dfn = obs["att"], obs["dfn"]
     a_abils, d_abils = _abilities_of(gen, att), _abilities_of(gen, dfn)
+    name = obs.get("move")
+    if name == "Acrobatics" and not att.get("item") and not att.get("item_gone"):
+        raise Unsupported("Acrobatics: whether the attacker holds an item is not shown")
+    if name in _WEIGHT_MOVES and (att.get("autotomized") or dfn.get("autotomized") or "Float Stone" in (att.get("item"), dfn.get("item"))
+                                  or {"Heavy Metal", "Light Metal"} & set(a_abils + d_abils)):
+        raise Unsupported(f"{name}: a weight may have been changed")
     if not a_abils or not d_abils:
         raise Unsupported(f"no ability data for {att['species'] if not a_abils else dfn['species']}")
     if len(a_abils) == 1 and a_abils[0] in _MOLD_BREAKERS:
@@ -715,9 +819,10 @@ def _variants(gen: int, obs: dict, move: dict, physical: bool):
         opts = [None, _CHOICE_BY_CAT[physical][0], _CHOICE_BY_CAT[physical][1], "Expert Belt"]
         if not obs.get("att_recoil_life_orb") and magic:
             opts.append("Life Orb")          # no recoil seen, but Magic Guard / Sheer Force would hide it
-        ti = _type_item(move["type"])
-        if ti:
-            opts.append(ti)
+        kinds = {move["type"]} | {_ATE[a] for a in a_abils if a in _ATE and move["type"] == "Normal"}
+        if "Liquid Voice" in a_abils:
+            kinds.add("Water")
+        opts += [ti for ti in map(_type_item, sorted(kinds)) if ti]
         if obs.get("terrain"):                          # who is grounded changes what the terrain does
             opts += ["Air Balloon", "Iron Ball"]
         for item, users in species_bound_items(gen).items():     # species-bound items (Light Ball, Thick Club, orbs...)
@@ -773,6 +878,15 @@ def _field_of(obs: dict) -> Field_:
                   knock_boost=bool(obs.get("knock_off_item")))
 
 
+def _pinch_of(side: dict) -> Optional[bool]:
+    hp, mx = side.get("hp"), side.get("maxhp")
+    if hp is None or not mx:
+        return None
+    if mx != 100:                          # exact HP
+        return hp * 3 <= mx
+    return True if hp <= 33 else False if hp >= 35 else None
+
+
 def _mon_of(side: dict, gen: int, item: Optional[str], ability: Optional[str], full_hp: bool = False) -> Mon:
     types = tuple(side["types"]) if side.get("types") else None
     if side.get("roost") and side.get("tera_type") in (None, "Stellar"):   # Roost: no Flying type until the end of the turn
@@ -780,10 +894,13 @@ def _mon_of(side: dict, gen: int, item: Optional[str], ability: Optional[str], f
         types = tuple(t for t in base if t != "Flying")
         if not types:
             raise Unsupported("a pure Flying-type used Roost this turn (typeless)")
+    full_hp = full_hp or bool(side.get("maxhp")) and side.get("hp") == side.get("maxhp") and side.get("attacking", False)
     return Mon(side["species"], side.get("level", 100), item=item, ability=ability, boosts=dict(side.get("boosts") or {}),
                status=side.get("status"), full_hp=full_hp, types_override=types,
                forced_grounded=bool(side.get("forced_grounded")), lifted=bool(side.get("lifted")), tera=side.get("tera_type"),
-               paradox=side.get("paradox"), flash_fire=bool(side.get("flash_fire")), fallen=side.get("fallen") or 0)
+               paradox=side.get("paradox"), flash_fire=bool(side.get("flash_fire")), fallen=side.get("fallen") or 0, pinch=_pinch_of(side),
+               moved_last=bool(side.get("moved_last")), pursuit=bool(side.get("pursuit")), hp_type=side.get("hp_type"),
+               hit_no=side.get("hit_no") or 1)
 
 
 def _first_index(n: int, pred) -> int:

@@ -34,8 +34,9 @@ const movesFor = (d) => {
     if (m.overrideDefensiveStat) x.push('defstat');
     if (m.ignoreDefensive) x.push('ignoredef');
     if (m.critRatio && m.critRatio > 1) x.push('highcrit');
-    for (const k of ['contact', 'slicing', 'bite', 'pulse']) if (m.flags && m.flags[k]) x.push(k);
+    for (const k of ['contact', 'slicing', 'bite', 'pulse', 'sound', 'punch']) if (m.flags && m.flags[k]) x.push(k);
     if (m.recoil || m.hasCrashDamage) x.push('recoil');
+    if (m.secondaries || m.hasSheerForceBoost) x.push('secondary');
     o[m.name] = [m.basePower, m.type, CAT[m.category], m.priority, x.join(',')];
   }
   return o;
@@ -89,8 +90,10 @@ const diff = (base, cur) => {
   return out;
 };
 const breakable = Dex.abilities.all().filter(a => a.flags && a.flags.breakable).map(a => a.name).sort();
+const weights = Object.fromEntries(Dex.species.all().filter(s => s.num > 0 && s.weighthg).map(s => [s.name, s.weighthg]));
 const data = {
   breakable,
+  weights,
   meta: {source: 'pokemon-showdown ' + require(psDir + '/package.json').version, gens: GENS,
          note: 'gen9 stored in full; other gens are differences from gen9 (null = absent in that gen)'},
   natures: Object.fromEntries(Dex.mod('gen9').natures.all().map(n => [n.name, [n.plus || null, n.minus || null]])),

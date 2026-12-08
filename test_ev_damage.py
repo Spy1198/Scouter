@@ -135,8 +135,8 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
                 E.damage_rolls(gen, self.atk, self.dfn, "Earthquake")
 
     def test_variable_power_and_fixed_damage_moves(self):
-        for mv in ("Gyro Ball", "Seismic Toss", "Low Kick", "Fissure", "Foul Play", "Hidden Power Fire",
-                   "Weather Ball", "Future Sight", "Freeze-Dry", "Bullet Seed", "Heavy Slam"):
+        for mv in ("Gyro Ball", "Seismic Toss", "Fissure", "Foul Play", "Hidden Power Fire",
+                   "Future Sight", "Bullet Seed"):
             with self.assertRaises(E.Unsupported, msg=mv):
                 E.damage_rolls(8, self.atk, self.dfn, mv)
 
@@ -147,7 +147,7 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
 
     def test_unmodelled_damage_items_and_abilities(self):
         with self.assertRaises(E.Unsupported):
-            E.damage_rolls(8, E.Mon("Garchomp", ability="Sheer Force"), self.dfn, "Earthquake")
+            E.damage_rolls(8, E.Mon("Garchomp", ability="Rivalry"), self.dfn, "Earthquake")
         with self.assertRaises(E.Unsupported):
             E.damage_rolls(8, self.atk, E.Mon("Heatran", item="Occa Berry"), "Earthquake")
         with self.assertRaises(E.Unsupported):

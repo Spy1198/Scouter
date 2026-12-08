@@ -28,20 +28,18 @@ class AgainstSmogonCalc(unittest.TestCase):
             for who, boosts in (("a", case["boosts"]), ("d", case["dboosts"])):
                 spec = case["aset" if who == "a" else "dset"]
                 ability = spec.get("ability")
-                iron = ability == "Iron Fist"
-                if ability in ("Infiltrator", "Flash Fire", "Iron Fist"):   # no effect on this case's damage
+                if ability in ("Infiltrator", "Flash Fire"):   # no effect on this case's damage
                     ability = "Illuminate"
-                sides.append((E.Mon(species=case["att" if who == "a" else "dfn"], level=100, evs=spec.get("evs") or {},
-                                    ivs={}, nature=spec.get("nature") or "Hardy", item=spec.get("item"),
-                                    ability=ability, boosts=boosts or {}, full_hp=True), iron))
-            (att, iron), (dfn, _) = sides
+                sides.append(E.Mon(species=case["att" if who == "a" else "dfn"], level=100, evs=spec.get("evs") or {},
+                                   ivs={}, nature=spec.get("nature") or "Hardy", item=spec.get("item"),
+                                   ability=ability, boosts=boosts or {}, full_hp=True))
+            att, dfn = sides
             field_ = E.Field_(weather=(case["weather"] or "").lower() or None,
                               terrain=(case["terrain"] or "").lower() or None, reflect=case["screen"] == "def",
                               light_screen=case["screen"] == "spd", knock_boost=case["move"] == "Knock Off"
                               and bool(case["dset"].get("item")))
             with self.subTest(att=case["att"], move=case["move"], dfn=case["dfn"]):
-                prep = ev_solve.prepare(gen, att, dfn, case["move"], field_, case["crit"],
-                                        iron and ev_solve.to_id(case["move"]) in ev_solve._IRON_FIST)
+                prep = ev_solve.prepare(gen, att, dfn, case["move"], field_, case["crit"])
                 got = ev_solve.damage_values(prep, att.stat(gen, prep.a_stat), dfn.stat(gen, prep.d_stat))
                 self.assertEqual(sorted(got), case["damage"])
 

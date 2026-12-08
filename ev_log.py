@@ -81,6 +81,7 @@ class _Mon:
         self.paradox_spe = False         # Protosynthesis / Quark Drive is raising Speed (the log names the stat)
         self.paradox: Optional[str] = None   # the stat Protosynthesis / Quark Drive is raising
         self.flash_fire = False
+        self.autotomized = False         # weight no longer the species' own
         self.fallen = 0                  # Supreme Overlord's count, fixed on switch-in
         self.last_move: Optional[str] = None
         self.repeat = 0                            # consecutive uses of last_move
@@ -119,6 +120,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     tailwind = {"p1": False, "p2": False}
     turn_snap: Optional[dict] = None         # both active Pokemon + field when the turn began
     turn_actions: List[dict] = []
+    acted: set = set()                       # sides that have moved, switched or lost their go this turn
+    pursued: set = set()                     # sides whose switch Pursuit is catching
     turn_dirty = False                       # something happened that makes the move order unreadable
     stolen_eaters: set = set()               # mons that just ate a berry they stole (Bug Bite / Pluck): not their own item
     turn = 0
@@ -144,7 +147,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
                 "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
                 "forced_grounded": m.forced_grounded, "lifted": m.lifted, "paradox_spe": m.paradox_spe,
-                "paradox": m.paradox, "flash_fire": m.flash_fire, "fallen": m.fallen, "tera_type": m.tera_type,
+                "paradox": m.paradox, "flash_fire": m.flash_fire, "fallen": m.fallen, "autotomized": m.autotomized, "tera_type": m.tera_type,
                 "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}
 
     def close_ctx():
@@ -227,12 +230,13 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 or not dfn.boosts_known or att.transformed or dfn.transformed or att.dynamaxed or dfn.dynamaxed
                 or att.tera_type == "Stellar" or "Terapagos" in att.species + dfn.species):
             return
-        for h in c["each"]:
+        for number, h in enumerate(c["each"], 1):
             if h["hp0"] is None or h["maxhp"] is None or h["hp1"] == 1:
                 continue
             g.hits.append({
                 "gen": g.gen, "game": game_id, "turn": turn, "att_side": att.side, "def_side": dfn.side,
                 "att": c["att_view"], "dfn": c["dfn_view"], "move": c["move"], "crit": h["crit"],
+                "hit_no": number, "eff": c.get("eff", 0),
                 "weather": fld["weather"], "terrain": fld["terrain"], "gravity": fld["gravity"],
                 "screens_def": fld["screens_def"], "hp_before": h["hp0"], "hp_after": h["hp1"], "maxhp": h["maxhp"],
                 "exact": g.exact_hp, "att_recoil_life_orb": c["life_orb_recoil"], "knock_off_item": c["knocked"],
@@ -284,6 +288,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             for m in mons.values():
                 m.roost = False
             turn_actions, turn_dirty = [], False
+            acted, pursued = set(), set()
             if active["p1"] is not None and active["p2"] is not None:
                 turn_snap = {"p1": view(active["p1"]), "p2": view(active["p2"]), "tailwind": dict(tailwind),
                              "trick_room": "Trick Room" in pseudo, "weather": weather, "weather_unknown": weather_unknown,
@@ -310,6 +315,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 old.reset_volatile() if False else None
             active[side] = m
             m.reset_volatile()
+            acted.add(side)
             if ", tera:" in details:           # a terastallized Pokemon switching back in, maybe under a new forme name
                 m.tera, m.tera_type = True, details.split(", tera:")[1].split(",")[0].strip()
             hm = _HP.match(parts[4].strip())
@@ -337,6 +343,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             if m is not None:
                 m.tera = True
                 m.tera_type = parts[3].strip() if len(parts) > 3 else None
+        elif cmd == "cant" and len(parts) > 2 and _slot(parts[2]):
+            acted.add(_slot(parts[2])[0])
         elif cmd == "move" and len(parts) > 4:
             stolen_eaters.clear()
             s = _slot(parts[2])
@@ -365,6 +373,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     att.repeat += 1
                 else:
                     att.last_move, att.repeat = move, 0
+            moved_last = dfn is not None and dfn.side in acted
+            if s:
+                acted.add(s[0])
             if att is None or dfn is None or att is dfn or "miss" in tags:
                 ctx = None
                 continue
@@ -378,10 +389,15 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                              "screens_def": sorted(screens[dfn.side])},
                    "wonder": "Wonder Room" in pseudo,
                    "zoroark": any(t.startswith(("Zoroark", "Zorua")) for t in g.teams["p1"] + g.teams["p2"])}
+            ctx["att_view"].update(moved_last=moved_last, pursuit=move == "Pursuit" and dfn.side in pursued)
+        elif cmd in ("-supereffective", "-resisted") and ctx is not None:
+            ctx["eff"] = 1 if cmd == "-supereffective" else -1
         elif cmd == "-crit" and ctx is not None:
             ctx["crit"] = ctx["crit_next"] = True
         elif cmd == "-hitcount" and ctx is not None:
             ctx["hitcount"] = True
+        elif cmd == "-activate" and len(parts) > 3 and parts[3] == "move: Pursuit" and _slot(parts[2]):
+            pursued.add(_slot(parts[2])[0])
         elif cmd == "-activate" and ctx is not None and len(parts) > 3:
             what = parts[3]
             if "Substitute" in what:
@@ -428,7 +444,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 name = from_tag.split(":", 1)[1].strip()
                 if h is not None:
                     if from_tag.startswith("item:"):
-                        if h not in stolen_eaters:
+                        # a berry's own heal line follows the line that says it was eaten: it is not held any more
+                        if h not in stolen_eaters and not name.endswith("Berry"):
                             h.item, h.item_gone = name, False
                     else:
                         h.ability = name
@@ -537,6 +554,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 elif what.startswith(("protosynthesis", "quarkdrive")):
                     m.paradox = what[-3:]
                     m.paradox_spe = what.endswith("spe")
+                elif what == "Autotomize":
+                    m.autotomized = True
                 elif what == "ability: Flash Fire":
                     m.flash_fire = True
                 elif what.startswith("fallen") and what[6:].isdigit():

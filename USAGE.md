@@ -65,11 +65,11 @@ The EVs in that paste are worked out from all of the team's games: HP lost to hi
 - `// feasible:` the EV range per stat that fits everything seen. "locked" means narrow, "constrained" means limited but wide. The `EVs:` line is the most likely choice inside those ranges, not a fact.
 - `// no evidence (left blank):` stats nothing limits. No template spread is filled in.
 - The most likely EVs prefer a published Smogon spread of that Pokemon (`ev_spreads.json`, from the public sets and sample teams at pkmn.github.io/smogon) that fits all the evidence; otherwise common EV values. This never changes a feasible range or fills a blank stat. To refresh it: download `sets/gen6..9.json` and `teams/<format>.json` into a folder with `sets/` and `teams/`, then `.venv/bin/python tools/build_ev_spreads.py FOLDER`.
-- A nature is printed only when the evidence allows no other.
+- A nature is printed when the evidence allows no other. Otherwise, when the published spreads that fit the evidence agree on one (at least 90% of their weight), it is printed and marked `// nature: a guess from published sets`; on held-out sample teams in simulator battles about 9 in 10 such guesses were right. Else no nature line.
 
 **pokepaste column:** reports from the bot and `scout-cli` upload each team that has an inferred paste to pokepast.es and link it next to the team. **Those pastes are public to anyone with the link**; they carry no player name, and nothing from the team library is ever uploaded. An unchanged paste keeps its link (`solver_cache/pokepaste_links.json`). If pokepast.es cannot be reached the report is written without links. `scout.py` run directly uploads only with `--pokepaste`.
 
-The solver reads hits with Tera, Protosynthesis / Quark Drive, Flash Fire, Supreme Overlord, the Ruin abilities, Ogerpon's masks and Mold Breaker as the replay shows them (Stellar Tera attackers are left out).
+The solver reads hits with Tera, Protosynthesis / Quark Drive, Flash Fire, Supreme Overlord, the Ruin abilities, Ogerpon's masks and Mold Breaker as the replay shows them (Stellar Tera attackers are left out), and works out moves whose power or type depends on the situation (Low Kick, Heavy Slam, Hex, Pursuit, Hidden Power on the receiving end, and others).
 
 Gens 6-9 only. Solving adds at most about 8 s to a report; solved teams are cached in `solver_cache/` (safe to delete), so a team skipped for time is picked up by a later run. To score the solver on simulator battles with known spreads: `.venv/bin/python tools/ev_solve_eval.py`.
 

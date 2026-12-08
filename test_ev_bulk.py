@@ -124,8 +124,8 @@ class TestEdges(unittest.TestCase):
         self.assertTrue(any("Light Ball" in k for k in r.skipped))
         r = E.infer_bulk([obs(att="Garchomp", move="Earthquake", dmg=100, repeat=1)])  # might be Metronome
         self.assertTrue(any("Metronome" in k for k in r.skipped))
-        r = E.infer_bulk([obs(att="Garchomp", move="Knock Off", dmg=100, att_ability="Sheer Force")])
-        self.assertTrue(any("Sheer Force" in k for k in r.skipped))
+        r = E.infer_bulk([obs(att="Garchomp", move="Knock Off", dmg=100, att_ability="Rivalry")])
+        self.assertTrue(any("Rivalry" in k for k in r.skipped))
 
     def test_impossible_damage_is_reported_as_a_broken_assumption(self):
         r = E.infer_bulk([obs(att="Magikarp", move="Tackle", dmg=380, hp_before=386, dfn_species="Shuckle", maxhp=386)])

@@ -76,5 +76,20 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(rows[0][3], ["roost", "spikes", "whirlwind"])
 
 
+class TestNatureGuess(unittest.TestCase):
+    def solution(self, known):
+        solver = ev_solve.Solver(8, "Toxapex", known=known)
+        solver.add_passive({"kind": "item: Black Sludge", "heal": True, "gen": 8, "hp_before": 50, "hp_after": 56,
+                            "maxhp": 100, "exact": False}, ("Poison", "Water"))
+        solver.pick()
+        return solver.guess
+
+    def test_agreement_gives_a_guess_and_disagreement_does_not(self):
+        evs = {"hp": 252, "atk": 0, "def": 252, "spa": 0, "spd": 4, "spe": 0}
+        self.assertEqual(self.solution([("Bold", evs, 0.0)]), "Bold")
+        self.assertIsNone(self.solution([("Bold", evs, 0.0), ("Calm", evs, 0.0)]))
+        self.assertIsNone(self.solution([]))
+
+
 if __name__ == "__main__":
     unittest.main()
