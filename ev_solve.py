@@ -125,34 +125,47 @@ def fixed_fits(obs: dict, max_hp: int) -> bool:
 
 
 # ----------------------------------------------------------------------------- one hit
-def _rolls(prep, base: int) -> List[int]:
+def _rolls(prep, base: int) -> Tuple[int, ...]:
     """ev_infer._roll_values after the base damage, all 16 rolls (first modifier order)."""
     if prep.steps is None:
-        return [0] * 16
-    if prep.weather_mod is not None:
-        base = E._modify(base, prep.weather_mod)
-    if prep.crit:
+        return (0,) * 16
+    shared = getattr(prep, "_after_base", None)
+    if shared is None:
+        chain = E._chain(prep.fin_orders[0]) if prep.fin_orders[0] else None
+        shared = prep._after_base = (prep.weather_mod, prep.crit, prep.stab_mod if prep.has_stab else None, prep.steps,
+                                     prep.burn, chain)
+    return _finish(base, shared)
+
+
+@lru_cache(maxsize=1 << 17)
+def _finish(base: int, after: tuple) -> Tuple[int, ...]:
+    """The same few modifiers meet the same base damage over and over, so each pair is worked out once."""
+    weather_mod, crit, stab_mod, steps, burn, chain = after
+    if weather_mod is not None:
+        base = E._modify(base, weather_mod)
+    if crit:
         base = int(base * 1.5)
-    chain = E._chain(prep.fin_orders[0]) if prep.fin_orders[0] else None
     out = []
     for roll in range(16):
         d = base * (100 - roll) // 100
-        if prep.has_stab:
-            d = E._modify(d, prep.stab_mod)
-        if prep.steps > 0:
-            d *= 2 ** prep.steps
+        if stab_mod is not None:
+            d = E._modify(d, stab_mod)
+        if steps > 0:
+            d *= 2 ** steps
         else:
-            for _ in range(-prep.steps):
+            for _ in range(-steps):
                 d //= 2
-        if prep.burn:
-            d = E._modify(d, E._frac(0.5))
-        out.append(max(1, E._modify(d, chain) if chain else d))
-    return out
+        if burn:
+            d = E._modify(d, 2048)
+        if chain:
+            d = E._modify(d, chain)
+        out.append(d if d > 1 else 1)
+    return tuple(out)
 
 
 def _base(prep, a_raw: int, d_raw: int) -> int:
-    attack = E._modify(E.apply_boost(a_raw, prep.a_boost), prep.a_mod)
-    defense = E.apply_boost(d_raw, prep.d_boost)
+    attack = E._modify(E.apply_boost(a_raw, prep.a_boost) if prep.a_boost else a_raw, prep.a_mod)
+    defense = E.apply_boost(d_raw, prep.d_boost) if prep.d_boost else d_raw
     if prep.sand_spd or prep.snow_def:
         defense = E._modify(defense, E._frac(1.5))
     defense = E._modify(defense, prep.d_mod)
@@ -279,31 +292,44 @@ class Taken:
     """A hit on the scouted Pokemon: for each of its Def/SpD values, the damage the attacker could do."""
 
     def __init__(self, hit: Hit, d_values: List[int], attacker: Tuple[int, int, list]):
-        lo_a, hi_a, points = attacker
+        lo_a, hi_a, self._points = attacker
         self.obs = hit.obs
-        self.d_min, self.d_max, self.hist = [], [], []
-        cache: Dict[Tuple[int, int], List[int]] = {}
-
-        def rolls(i: int, prep, base: int) -> List[int]:
-            key = (i, base)
-            if key not in cache:
-                cache[key] = _rolls(prep, base)
-            return cache[key]
-
+        self._preps, self._d_values = hit.preps, d_values
+        self._by_bases: Dict[tuple, Dict[int, float]] = {}
+        self._hist: Dict[int, Dict[int, float]] = {}
+        self._spans: Dict[int, Tuple[int, int, int, int, bool]] = {}
+        self.d_min, self.d_max = [], []
         for d_raw in d_values:
-            hist: Dict[int, float] = collections.defaultdict(float)
             low, high = 10 ** 9, 0
-            for i, (prep, weight) in enumerate(hit.preps):
-                low = min(low, rolls(i, prep, _base(prep, lo_a, d_raw))[15])
-                high = max(high, rolls(i, prep, _base(prep, hi_a, d_raw))[0])
-                for a_raw, w in points:
-                    for dmg in rolls(i, prep, _base(prep, a_raw, d_raw)):
-                        hist[dmg] += weight * w / 16
+            for prep, _ in hit.preps:
+                least = _rolls(prep, _base(prep, lo_a, d_raw))[15]
+                most = _rolls(prep, _base(prep, hi_a, d_raw))[0]
+                if least < low:
+                    low = least
+                if most > high:
+                    high = most
             self.d_min.append(low)
             self.d_max.append(high)
-            self.hist.append(hist)
         self._neg_min = [-x for x in self.d_min]       # ascending, for bisect
         self._neg_max = [-x for x in self.d_max]
+
+    def hist(self, index: int) -> Dict[int, float]:
+        """How likely each damage value is against this Def / SpD value."""
+        found = self._hist.get(index)
+        if found is None:
+            d_raw = self._d_values[index]
+            bases = tuple(_base(prep, a_raw, d_raw) for prep, _ in self._preps for a_raw, _ in self._points)
+            found = self._by_bases.get(bases)           # neighbouring values often give the same damage
+            if found is None:
+                found = self._by_bases[bases] = {}
+                next_base = iter(bases)
+                for prep, weight in self._preps:
+                    for _, w in self._points:
+                        share = weight * w / 16
+                        for dmg in _rolls(prep, next(next_base)):
+                            found[dmg] = found.get(dmg, 0.0) + share
+            self._hist[index] = found
+        return found
 
     def span(self, max_hp: int) -> Tuple[int, int, int, int, bool]:
         obs = self.obs
@@ -325,13 +351,24 @@ class Taken:
         return first, max(first, last)
 
     def likelihood(self, max_hp: int, index: int) -> float:
-        a, b, c, e, ko = self.span(max_hp)
+        span = self._spans.get(max_hp)
+        if span is None:
+            span = self._spans[max_hp] = self.span(max_hp)
+        a, b, c, e, ko = span
+        hist = self.hist(index)
         total = 0.0
-        for dmg, weight in self.hist[index].items():
-            count = (min(b, dmg) - a + 1) if ko else (min(b, e + dmg) - max(a, c + dmg) + 1)
-            if count > 0:
-                total += weight * count / (b - a + 1)
-        return total
+        if ko:
+            for dmg, weight in hist.items():
+                if dmg >= a:
+                    total += weight * ((b if b < dmg else dmg) - a + 1)
+        else:
+            get = hist.get
+            for dmg in range(a - e, b - c + 1):          # outside this the two HP readings cannot both be met
+                weight = get(dmg)
+                if weight is not None:
+                    high, low = e + dmg, c + dmg
+                    total += weight * ((b if b < high else high) - (a if a > low else low) + 1)
+        return total / (b - a + 1)
 
 
 def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[float]]:
@@ -450,13 +487,16 @@ class Solver:
 
     def add_taken(self, taken: Taken, stat: str, of: Optional[List[List[int]]] = None) -> None:
         """of: for a hit in another forme, own value index -> indices into the values `taken` was built on."""
+        plain = of is None
         if of is None:
             of = [[i] for i in range(len(self.values[stat]))]
         fits, masks = [], []
         for h, max_hp in enumerate(self.hp_of):
             first, last = taken.fit(max_hp) if self.hp_ok[h] else (0, 0)
             fits.append((first, last))
-            masks.append(self.masks[stat][h] & sum(1 << i for i, js in enumerate(of) if any(first <= j < last for j in js)))
+            reach = ((1 << last) - 1) ^ ((1 << first) - 1) if plain else \
+                sum(1 << i for i, js in enumerate(of) if any(first <= j < last for j in js))
+            masks.append(self.masks[stat][h] & reach)
         other = "spd" if stat == "def" else "def"
         new_hp = [ok and bool(m) for ok, m in zip(self.hp_ok, masks)]
         pair = (masks, self.masks[other]) if stat == "def" else (self.masks[other], masks)
@@ -470,6 +510,15 @@ class Solver:
                 continue
             mask = masks[h]
             near = self.hp_of[h - h % _HP_GRID]
+            if plain:
+                row = self.hp_like[stat][h]
+                for i in range(*fits[h]):
+                    if mask >> i & 1:
+                        value = memo.get((near, i))
+                        if value is None:
+                            value = memo[(near, i)] = math.log(max(taken.likelihood(near, i), FLOOR))
+                        row[i] += value
+                continue
             for i, js in enumerate(of):
                 if mask >> i & 1:
                     best = -math.inf

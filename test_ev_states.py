@@ -100,5 +100,25 @@ class TestLogStates(unittest.TestCase):
         self.assertEqual([h for h in (300, 394, 400, 403, 450) if V.fixed_fits(obs, h)], [394, 400])
 
 
+class TestLikelihoodShortcut(unittest.TestCase):
+    """Taken.likelihood only looks at the damage values that can match; it must equal looking at all of them."""
+
+    def test_same_as_the_long_way(self):
+        hit = V.make_hit(ev_log.parse_game(LOG, game_id="x").hits[1], True)
+        d_values = list(range(180, 320, 7))
+        for before, after in ((100, 30), (45, 1), (30, 0), (99, 98), (60, 59)):
+            hit.obs.update(hp_before=before, hp_after=after)
+            taken = V.Taken(hit, d_values, (200, 400, [(250, .5), (370, .5)]))
+            for max_hp in (260, 289, 341):
+                a, b, c, e, ko = taken.span(max_hp)
+                for i in range(len(d_values)):
+                    full = 0.0
+                    for dmg, weight in taken.hist(i).items():
+                        count = (min(b, dmg) - a + 1) if ko else (min(b, e + dmg) - max(a, c + dmg) + 1)
+                        if count > 0:
+                            full += weight * count / (b - a + 1)
+                    self.assertAlmostEqual(taken.likelihood(max_hp, i), full, places=12)
+
+
 if __name__ == "__main__":
     unittest.main()
