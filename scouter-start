@@ -7,8 +7,10 @@ cd "$(dirname "$(readlink -f "$0")")" || exit 1
 # 1. refuse to start a second copy (exit 3: the systemd unit does not retry this)
 # Only a Python process running bot.py counts, not an editor or a test file with that name in its command line.
 running='^([^ ]*/)?python[0-9.]*( -[^ ]+)* ([^ ]*/)?bot\.py( |$)'
-if pgrep -f "$running" > /dev/null 2>&1; then
-    echo "scouter-start: bot.py is already running (pid $(pgrep -f "$running" | tr '\n' ' ')). Not starting another." >&2
+# practice/bot.py is the local practice opponent, a different program.
+others="$(pgrep -af "$running" 2>/dev/null | grep -v -E '[ /]practice/bot\.py( |$)' | cut -d' ' -f1 | tr '\n' ' ')"
+if [ -n "$others" ]; then
+    echo "scouter-start: bot.py is already running (pid $others). Not starting another." >&2
     exit 3
 fi
 

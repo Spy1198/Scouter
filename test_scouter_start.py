@@ -12,10 +12,10 @@ SCRIPT = os.path.join(HERE, "scouter-start")
 
 
 class ScouterStart(unittest.TestCase):
-    def dry_run(self, inhibit_body, pgrep_status=1):
+    def dry_run(self, inhibit_body, running=()):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(SCRIPT, os.path.join(tmp, "scouter-start"))
-            stubs = {"systemd-inhibit": inhibit_body, "pgrep": f"exit {pgrep_status}",
+            stubs = {"systemd-inhibit": inhibit_body, "pgrep": "".join(f"echo '{line}'\n" for line in running) + f"exit {0 if running else 1}",
                      "warp-cli": "echo 'Status update: Connected'"}
             for name, body in stubs.items():
                 path = os.path.join(tmp, name)
@@ -43,9 +43,17 @@ class ScouterStart(unittest.TestCase):
         self.assertRegex(out, r"would run: \S*python\S* bot\.py")
 
     def test_second_copy_is_refused_with_exit_3(self):
-        code, out = self.dry_run("exit 0", pgrep_status=0)
+        code, out = self.dry_run("exit 0", running=["4242 .venv/bin/python bot.py"])
         self.assertEqual(code, 3, out)
         self.assertNotIn("would run", out)
+
+    def test_the_practice_opponent_is_not_the_discord_bot(self):
+        practice = ["4243 /x/practice/engines/gen9/.venv/bin/python /x/Scouter/practice/bot.py", "4244 python practice/bot.py"]
+        code, out = self.dry_run("exit 0", running=practice)
+        self.assertEqual(code, 0, out)
+        code, out = self.dry_run("exit 0", running=practice + ["4242 python bot.py"])
+        self.assertEqual(code, 3, out)
+        self.assertIn("pid 4242 ", out)
 
     def test_only_a_python_process_running_bot_py_counts(self):
         with open(SCRIPT) as f:
