@@ -21,7 +21,8 @@ USER_AGENT = "team-importer/1.0"     # deliberately anonymous
 CACHE_NAME = "pokepaste_links.json"
 GAP_SECONDS = 1.0
 BUDGET_SECONDS = 40.0                # per report; the rest get their links in a later run
-UNFINISHED = "// EVs not worked out"  # such a paste changes next run: not worth a permanent upload
+# a paste with either of these changes next run: not worth a permanent upload
+UNFINISHED = ("// EVs not worked out", "; time limit reached")
 _ID = re.compile(r"^(?:https://pokepast\.es)?/([0-9a-f]+)/?$")
 
 
@@ -53,7 +54,7 @@ def add_links(rows: List[Dict[str, Any]], cache_dir: Optional[str], post: Option
     deadline = time.monotonic() + BUDGET_SECONDS
     for row in rows:
         paste = row.get("paste")
-        if not paste or UNFINISHED in paste:
+        if not paste or any(mark in paste for mark in UNFINISHED):
             continue
         key = hashlib.sha256(paste.encode()).hexdigest()
         if key not in links:

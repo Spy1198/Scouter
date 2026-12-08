@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import ev_infer as E
 import ev_solve
@@ -130,6 +131,34 @@ class SimBattles(unittest.TestCase):
                     inside += r["lo"] <= min(252, ev) // 4 * 4 <= r["hi"]
         self.assertGreater(shown, 20)
         self.assertGreaterEqual(inside / shown, 0.95)
+
+
+class SideBySide(unittest.TestCase):
+    def jobs(self, count):
+        with gzip.open(os.path.join(HERE, "fixtures", "ev_truth_battles.json.gz")) as fh:
+            players = json.load(fh)["players"][:count]
+        jobs, logs = [], {}
+        for n, player in enumerate(players):
+            members, matches, own = sim_team(player)
+            logs.update({f"{n}-{rid}": text for rid, text in own.items()})
+            jobs.append((player["gen"], members, [dict(m, replay_id=f"{n}-{m['replay_id']}") for m in matches]))
+        return jobs, logs
+
+    def test_same_answers_as_one_at_a_time_and_cached(self):
+        jobs, logs = self.jobs(3)
+        with tempfile.TemporaryDirectory() as cache, mock.patch.object(ev_solve, "WORKERS", 3):
+            done = ev_solve.solve_together(jobs, logs.get, cache)
+            self.assertEqual(sorted(done), [0, 1, 2])
+            for i, (gen, members, matches) in enumerate(jobs):
+                self.assertEqual(done[i], ev_solve.solve_team(gen, members, matches, logs.get))
+            self.assertEqual(len(os.listdir(cache)), 3)
+            self.assertEqual(ev_solve.solve_together(jobs, logs.get, cache), {})     # nothing left to solve
+
+    def test_out_of_time_or_broken_is_left_to_the_caller(self):
+        jobs, logs = self.jobs(2)
+        with mock.patch.object(ev_solve, "WORKERS", 2):
+            self.assertEqual(ev_solve.solve_together(jobs, logs.get, None, deadline=0.0), {})
+            self.assertEqual(ev_solve.solve_together(jobs, mock.Mock(side_effect=OSError), None), {})
 
 
 if __name__ == "__main__":

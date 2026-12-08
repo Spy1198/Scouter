@@ -18,11 +18,15 @@ attacking IVs may be 0 when no attack of theirs says otherwise). A hit made or t
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import dataclasses
 import hashlib
 import json
+import logging
 import math
+import multiprocessing
 import os
+import threading
 import time
 from bisect import bisect_left
 from functools import lru_cache
@@ -37,11 +41,14 @@ VERSION = 9
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
+logger = logging.getLogger("scout.ev_solve")
+
 EVS = E.EV_VALUES
 MULTS = E.NATURE_MULTS
 MAX_TOTAL = 508
 LOCKED_WIDTH = 36
 FLOOR = 1e-3
+WORKERS = max(1, min(8, (os.cpu_count() or 1) // 2))      # teams solved at the same time
 GUESS_SHARE = 0.9      # published spreads that fit must agree this far before a nature is guessed
 # Likelihoods (ranking only, never the feasible ranges) are computed on a coarser grid and shared with neighbours.
 _HP_GRID = 4          # every 4th HP EV step
@@ -950,6 +957,46 @@ def team_solution(gen: int, members: List[dict], matches: List[dict], fetch_log:
         except OSError:
             pass
     return solution
+
+
+def _leave_with_parent() -> None:
+    """Runs in each worker. The bot kills a scout that takes too long; its workers must not stay behind."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(target=lambda: (parent.join(), os._exit(0)), daemon=True).start()
+
+
+def solve_together(jobs: List[Tuple[int, List[dict], List[dict]]], fetch_log: Callable[[str], Optional[str]],
+                   cache_dir: Optional[str] = None, deadline: Optional[float] = None) -> Dict[int, Dict[str, Any]]:
+    """team_solution for the (gen, members, matches) jobs that need solving, several processes at once, first jobs first.
+    Returns {job index: solution}. Whatever is missing (cached, out of time, or anything went wrong) is left to the
+    caller, so this can only add speed."""
+    waiting = collections.deque(
+        i for i, (gen, members, matches) in enumerate(jobs) if gen in E.SUPPORTED_GENS and not (
+            cache_dir and os.path.exists(os.path.join(cache_dir, _cache_key(gen, members, matches) + ".json"))))
+    workers = min(len(waiting), WORKERS)
+    done: Dict[int, Dict[str, Any]] = {}
+    if workers < 2:
+        return done
+    try:
+        with concurrent.futures.ProcessPoolExecutor(workers, initializer=_leave_with_parent) as pool:
+            running: Dict[Any, int] = {}
+            while waiting or running:
+                while waiting and len(running) < workers and (deadline is None or time.monotonic() <= deadline):
+                    i = waiting.popleft()
+                    gen, members, matches = jobs[i]
+                    logs = {m["replay_id"]: fetch_log(m["replay_id"]) for m in matches if m.get("replay_id")}
+                    running[pool.submit(team_solution, gen, members, matches, logs.get, cache_dir, deadline)] = i
+                if not running:
+                    break
+                finished, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in finished:
+                    i = running.pop(future)
+                    if future.exception() is None and future.result() is not None:
+                        done[i] = future.result()
+    except Exception as exc:
+        logger.warning("solving teams side by side failed: %s", type(exc).__name__)
+    return done
 
 
 def team_paste(members: List[dict], solution: Dict[str, Any], gen: Optional[int] = None) -> str:

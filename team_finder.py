@@ -110,13 +110,15 @@ def revealed_set(m: Dict[str, Any]) -> str:
 
 
 def inferred_paste(row: Dict[str, Any], matches: List[Dict[str, Any]], fetch_log: Callable[[str], Optional[str]],
-                   cache_dir: Optional[str] = None, deadline: Optional[float] = None) -> str:
+                   cache_dir: Optional[str] = None, deadline: Optional[float] = None,
+                   solution: Optional[Dict[str, Any]] = None) -> str:
     """The full paste with EVs solved from the team's games (ev_solve), or "" for a generation the calculator lacks."""
     import ev_infer
     import ev_solve
     if row["gen"] not in ev_infer.SUPPORTED_GENS:
         return ""
-    solution = ev_solve.team_solution(row["gen"], row["members"], matches, fetch_log, cache_dir, deadline)
+    if solution is None:
+        solution = ev_solve.team_solution(row["gen"], row["members"], matches, fetch_log, cache_dir, deadline)
     if solution is None:                        # out of time before this team: the sets, with no EVs at all
         return "\n\n".join([ev_solve.HEADER, "// EVs not worked out (time limit); a later run will add them"]
                              + [ev_solve.set_text(m, None, row["gen"]) for m in row["members"]])
@@ -162,9 +164,17 @@ def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]],
     rows.sort(key=lambda r: r["last"], reverse=True)
     rows.sort(key=lambda r: r["games"], reverse=True)      # stable: most recent first among equals
     deadline = time.monotonic() + SOLVE_SECONDS            # one budget for the report; most used teams go first
-    for row, matches in sorted(to_solve, key=lambda item: -item[0]["games"]):
+    to_solve.sort(key=lambda item: -item[0]["games"])
+    ready: Dict[int, Dict[str, Any]] = {}
+    try:
+        import ev_solve
+        ready = ev_solve.solve_together([(row["gen"], row["members"], matches) for row, matches in to_solve],
+                                        fetch_log, cache_dir, deadline)
+    except Exception as exc:
+        logger.warning("EV inference failed side by side: %s", type(exc).__name__)
+    for index, (row, matches) in enumerate(to_solve):
         try:
-            row["paste"] = inferred_paste(row, matches, fetch_log, cache_dir, deadline)
+            row["paste"] = inferred_paste(row, matches, fetch_log, cache_dir, deadline, ready.get(index))
             if not row["paste"]:
                 row["paste_note"] = f"EV inference does not support gen {row['gen']}"
         except Exception as exc:   # inference is an extra: it must never cost the sheet
