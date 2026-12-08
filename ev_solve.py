@@ -33,7 +33,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 5
+VERSION = 6
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -110,6 +110,18 @@ def passive_fits(event: dict, max_hp: int, types: Tuple[str, ...]) -> Optional[b
     sign = 1 if event["heal"] else -1
     lo, hi = (min(max_hp, max(0, x + sign * amount)) for x in (a, b))
     return max(lo, c) <= min(hi, d)
+
+
+def fixed_fits(obs: dict, max_hp: int) -> bool:
+    exact = obs.get("exact", False)
+    if exact and obs["maxhp"] != max_hp:
+        return False
+    damage = obs["att"].get("level", 100)
+    a, b = hp_window(obs["hp_before"], max_hp, exact)
+    if obs["hp_after"] <= 0:
+        return a <= damage
+    c, d = hp_window(obs["hp_after"], max_hp, exact)
+    return max(a - damage, c) <= min(b - damage, d)
 
 
 # ----------------------------------------------------------------------------- one hit
@@ -215,8 +227,8 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
 
 
 def make_hit(obs: dict, taken: bool) -> Hit:
-    preps, physical = _setup(obs)
-    stat = ("def" if physical else "spd") if taken else ("atk" if physical else "spa")
+    preps, _ = _setup(obs)
+    stat = preps[0][0].d_stat if taken else preps[0][0].a_stat
     return Hit(stat, preps, obs)
 
 
@@ -238,6 +250,9 @@ def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Option
     offensive = opp_item in _CHOICE_OFFENCE or (not bulky and own >= 100 and own >= other
                                                 and own >= max(base[2], base[4]))
     value = lambda ev, mult: _stat_value(gen, species, stat, ev, mult, level)
+    if stat == "def":                      # Body Press
+        points = [(value(252, 1.1), .35), (value(252, 1.0), .35), (value(0, 1.0), .3)]
+        return E.calc_stat(base[2], 0, 31, level, 0.9), value(252, 1.1), points
     if offensive:
         points = [(value(252, 1.1), .45), (value(252, 1.0), .45), (value(128, 1.0), .1)]
     else:
@@ -325,7 +340,7 @@ def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[fl
     obs = hit.obs
     gen, side = obs["gen"], obs["dfn"]
     species, level = side["species"], side.get("level", 100)
-    d_stat = "def" if hit.stat == "atk" else "spd"
+    d_stat = hit.preps[0][0].d_stat
     value = lambda stat, ev, mult: _stat_value(gen, species, stat, ev, mult, level)
     d_lo, d_hi = value(d_stat, 0, 0.9), value(d_stat, 252, 1.1)
     d_points = [(value(d_stat, 0, 1.0), .45), (value(d_stat, 252, 1.0), .3), (value(d_stat, 252, 1.1), .25)]
@@ -392,8 +407,11 @@ class Solver:
         self.counts = collections.Counter()             # taken / dealt / speed / passive / conflict / skipped
 
     # ---- evidence
-    def add_passive(self, event: dict, types: Tuple[str, ...]) -> None:
-        fits = [passive_fits(event, h, types) if ok else False for h, ok in zip(self.hp_of, self.hp_ok)]
+    def add_fixed(self, obs: dict) -> None:
+        """Seismic Toss / Night Shade take exactly the attacker's level, so the HP shown bounds this Pokemon's HP."""
+        self._add_hp([fixed_fits(obs, h) for h in self.hp_of], "taken")
+
+    def _add_hp(self, fits: List[Optional[bool]], kind: str) -> None:
         if all(f is None for f, ok in zip(fits, self.hp_ok) if ok):
             return
         new = [ok and f is not False for f, ok in zip(fits, self.hp_ok)]
@@ -402,7 +420,11 @@ class Solver:
             return
         self.hp_ok = new
         self.seen["hp"] += 1
-        self.counts["passive"] += 1
+        self.counts[kind] += 1
+
+    def add_passive(self, event: dict, types: Tuple[str, ...]) -> None:
+        fits = [passive_fits(event, h, types) if ok else False for h, ok in zip(self.hp_of, self.hp_ok)]
+        self._add_hp(fits, "passive")
 
     @staticmethod
     def _alive(hp_ok, def_masks, spd_masks) -> bool:
@@ -742,6 +764,9 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
             if deadline is not None and time.monotonic() > deadline:
                 solver.counts["out of time"] += 1
                 continue
+            if is_taken and obs["move"] in ("Seismic Toss", "Night Shade"):
+                solver.add_fixed(obs)
+                continue
             try:
                 hit = make_hit(obs, is_taken)
                 if not is_taken and hit.stat not in used:
@@ -751,7 +776,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                 values, of = forme if forme else (solver.values[hit.stat], None)
                 if is_taken:
                     other = opponents.get((obs["game"], family(obs["att"]["species"]))) or {}
-                    stat = "atk" if hit.stat == "def" else "spa"
+                    stat = hit.preps[0][0].a_stat
                     points = attacker_points(obs, stat, other.get("moves") or [], obs["att"].get("item"))
                     solver.add_taken(Taken(hit, values, points), hit.stat, of)
                 else:

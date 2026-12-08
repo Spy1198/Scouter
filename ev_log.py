@@ -68,6 +68,7 @@ class _Mon:
         self.transformed = False
         self.dynamaxed = False
         self.tera = False
+        self.tera_type: Optional[str] = None
 
     def reset_volatile(self):
         self.boosts = {k: 0 for k in STAT_KEYS}
@@ -78,6 +79,9 @@ class _Mon:
         self.forced_grounded = False     # Ingrain / Smack Down
         self.lifted = False              # Magnet Rise / Telekinesis
         self.paradox_spe = False         # Protosynthesis / Quark Drive is raising Speed (the log names the stat)
+        self.paradox: Optional[str] = None   # the stat Protosynthesis / Quark Drive is raising
+        self.flash_fire = False
+        self.fallen = 0                  # Supreme Overlord's count, fixed on switch-in
         self.last_move: Optional[str] = None
         self.repeat = 0                            # consecutive uses of last_move
 
@@ -140,6 +144,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
                 "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
                 "forced_grounded": m.forced_grounded, "lifted": m.lifted, "paradox_spe": m.paradox_spe,
+                "paradox": m.paradox, "flash_fire": m.flash_fire, "fallen": m.fallen, "tera_type": m.tera_type,
                 "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}
 
     def close_ctx():
@@ -220,7 +225,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         if (c["substitute"] or c["endure"] or c["weaken_berry"] or c["disguise"] or c["glaive"] or c["wonder"]
                 or c["zoroark"] or fld["weather_unknown"] or fld["magic_room"] or not att.boosts_known
                 or not dfn.boosts_known or att.transformed or dfn.transformed or att.dynamaxed or dfn.dynamaxed
-                or att.tera or dfn.tera):
+                or att.tera_type == "Stellar" or "Terapagos" in att.species + dfn.species):
             return
         for h in c["each"]:
             if h["hp0"] is None or h["maxhp"] is None or h["hp1"] == 1:
@@ -305,6 +310,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 old.reset_volatile() if False else None
             active[side] = m
             m.reset_volatile()
+            if ", tera:" in details:           # a terastallized Pokemon switching back in, maybe under a new forme name
+                m.tera, m.tera_type = True, details.split(", tera:")[1].split(",")[0].strip()
             hm = _HP.match(parts[4].strip())
             if hm:
                 m.hp, m.maxhp = int(hm.group(1)), int(hm.group(2))
@@ -329,6 +336,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             m = get_mon(*s) if s else None
             if m is not None:
                 m.tera = True
+                m.tera_type = parts[3].strip() if len(parts) > 3 else None
         elif cmd == "move" and len(parts) > 4:
             stolen_eaters.clear()
             s = _slot(parts[2])
@@ -390,7 +398,12 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None
             if m is not None:
-                m.paradox_spe = False
+                m.paradox_spe, m.paradox = False, None
+        elif cmd == "-end" and len(parts) > 3 and parts[3] == "ability: Flash Fire":
+            s = _slot(parts[2])
+            m = get_mon(*s) if s else None
+            if m is not None:
+                m.flash_fire = False
         elif cmd == "-end" and len(parts) > 3 and ("Magnet Rise" in parts[3] or "Telekinesis" in parts[3]):
             s_ = _slot(parts[2])
             m_ = get_mon(*s_) if s_ else None
@@ -426,7 +439,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if kind:
                     g.passive.append({"gen": g.gen, "side": m.side, "species": m.species, "kind": kind,
                                       "heal": cmd == "-heal", "hp_before": m.hp, "hp_after": hp, "maxhp": m.maxhp,
-                                      "exact": g.exact_hp, "types": list(m.types) if m.types else None,
+                                      "exact": g.exact_hp,
+                                      "types": [m.tera_type] if m.tera_type not in (None, "Stellar")
+                                      else list(m.types) if m.types else None,
                                       "status": m.status})
             if cmd == "-damage" and ctx is not None:
                 if from_tag is None and m is not None and m is ctx["dfn"]:
@@ -519,8 +534,13 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if what.lower() in ("dynamax",):
                     m.dynamaxed = True
                     turn_dirty = True
-                elif what in ("protosynthesisspe", "quarkdrivespe"):
-                    m.paradox_spe = True
+                elif what.startswith(("protosynthesis", "quarkdrive")):
+                    m.paradox = what[-3:]
+                    m.paradox_spe = what.endswith("spe")
+                elif what == "ability: Flash Fire":
+                    m.flash_fire = True
+                elif what.startswith("fallen") and what[6:].isdigit():
+                    m.fallen = int(what[6:])
                 elif what == "typechange" and len(parts) > 4:
                     m.types = [t.strip() for t in parts[4].split("/")]
                     if ctx is not None and ctx["att"] is m:      # Protean / Libero: the new type counts for this very hit

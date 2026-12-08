@@ -69,6 +69,8 @@ The EVs in that paste are worked out from all of the team's games: HP lost to hi
 
 **pokepaste column:** reports from the bot and `scout-cli` upload each team that has an inferred paste to pokepast.es and link it next to the team. **Those pastes are public to anyone with the link**; they carry no player name, and nothing from the team library is ever uploaded. An unchanged paste keeps its link (`solver_cache/pokepaste_links.json`). If pokepast.es cannot be reached the report is written without links. `scout.py` run directly uploads only with `--pokepaste`.
 
+The solver reads hits with Tera, Protosynthesis / Quark Drive, Flash Fire, Supreme Overlord, the Ruin abilities, Ogerpon's masks and Mold Breaker as the replay shows them (Stellar Tera attackers are left out).
+
 Gens 6-9 only. Solving adds at most about 8 s to a report; solved teams are cached in `solver_cache/` (safe to delete), so a team skipped for time is picked up by a later run. To score the solver on simulator battles with known spreads: `.venv/bin/python tools/ev_solve_eval.py`.
 
 The library is your own teams, in `teams_library/` (never committed; the bot cannot read it):

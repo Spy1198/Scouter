@@ -135,7 +135,7 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
                 E.damage_rolls(gen, self.atk, self.dfn, "Earthquake")
 
     def test_variable_power_and_fixed_damage_moves(self):
-        for mv in ("Gyro Ball", "Seismic Toss", "Low Kick", "Fissure", "Foul Play", "Psyshock", "Hidden Power Fire",
+        for mv in ("Gyro Ball", "Seismic Toss", "Low Kick", "Fissure", "Foul Play", "Hidden Power Fire",
                    "Weather Ball", "Future Sight", "Freeze-Dry", "Bullet Seed", "Heavy Slam"):
             with self.assertRaises(E.Unsupported, msg=mv):
                 E.damage_rolls(8, self.atk, self.dfn, mv)

@@ -13,6 +13,7 @@ import itertools
 import json
 import math
 import os
+import dataclasses
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
@@ -188,6 +189,10 @@ class Mon:
     types_override: Optional[Tuple[str, ...]] = None   # Soak, Protean, Roost... (from the log)
     forced_grounded: bool = False      # Ingrain / Smack Down (shown in the log)
     lifted: bool = False               # Magnet Rise / Telekinesis (shown in the log)
+    tera: Optional[str] = None         # Tera type once terastallized
+    paradox: Optional[str] = None      # stat raised by Protosynthesis / Quark Drive
+    flash_fire: bool = False           # Flash Fire has been triggered
+    fallen: int = 0                    # Supreme Overlord
 
     def stat(self, gen: int, name: str) -> int:
         base = species_info(gen, self.species)[0][STATS.index(name)]
@@ -197,8 +202,11 @@ class Mon:
             return calc_hp(base, ev, iv, self.level)
         return calc_stat(base, ev, iv, self.level, nature_mult(self.nature, name))
 
-    def types(self, gen: int) -> Tuple[str, ...]:
+    def base_types(self, gen: int) -> Tuple[str, ...]:
         return self.types_override or species_info(gen, self.species)[1]
+
+    def types(self, gen: int) -> Tuple[str, ...]:
+        return (self.tera,) if self.tera and self.tera != "Stellar" else self.base_types(gen)
 
     def is_grounded(self, gen: int, gravity: bool = False) -> bool:
         """Showdown's Pokemon.isGrounded for what the log can show (no Magnet Rise / Telekinesis / Ingrain)."""
@@ -236,10 +244,23 @@ _TYPE_ITEMS = {
 }
 # Items/abilities whose damage effect is implemented here (and verified by the sim fixtures).
 SUPPORTED_ITEMS = set(_TYPE_ITEMS) | {"Choice Band", "Choice Specs", "Life Orb", "Expert Belt",
-                                      "Muscle Band", "Wise Glasses", "Assault Vest", "Eviolite", "Iron Ball", "Soul Dew"}
+                                      "Muscle Band", "Wise Glasses", "Assault Vest", "Eviolite", "Iron Ball", "Soul Dew",
+                                      "Wellspring Mask", "Hearthflame Mask", "Cornerstone Mask"}
 SUPPORTED_ABILITIES = {"Huge Power", "Pure Power", "Guts", "Technician", "Adaptability", "Thick Fat",
                        "Fur Coat", "Marvel Scale", "Multiscale", "Shadow Shield", "Solid Rock", "Filter",
-                       "Prism Armor", "Tinted Lens", "Unaware", "Fairy Aura", "Dark Aura", "Aura Break"}
+                       "Prism Armor", "Tinted Lens", "Unaware", "Fairy Aura", "Dark Aura", "Aura Break",
+                       "Tough Claws", "Sharpness", "Strong Jaw", "Mega Launcher", "Reckless", "Mold Breaker", "Teravolt",
+                       "Turboblaze", "Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin"}
+# only act after the log says so; the calculator reads that state from the Pokemon, not from the ability
+STATE_ABILITIES = {"Protosynthesis", "Quark Drive", "Flash Fire", "Supreme Overlord"}
+# a Pokemon with one of these says so as it enters: not announced means it does not have it
+_MOLD_BREAKERS = ("Mold Breaker", "Teravolt", "Turboblaze")
+_ANNOUNCED = _MOLD_BREAKERS + ("Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin")
+_POWER_BY_FLAG = {"Tough Claws": ("contact", 5325), "Sharpness": ("slicing", 6144), "Strong Jaw": ("bite", 6144),
+                  "Mega Launcher": ("pulse", 6144), "Reckless": ("recoil", 4915)}
+_HITS_DEF = ("Psyshock", "Psystrike", "Secret Sword")
+_IVY_CUDGEL = {"Wellspring": "Water", "Hearthflame": "Fire", "Cornerstone": "Rock"}
+_FALLEN = (4096, 4506, 4915, 5325, 5734, 6144)
 # Tagged by Showdown, but they never change the damage of a hit that landed in gens 6-8 (accuracy, ordering, doubles only...)
 HARMLESS_ITEMS = {"Choice Scarf", "King's Rock", "Razor Fang", "Pink Bow", "Polkadot Bow", "Loaded Dice", "Punching Glove"}
 HARMLESS_ABILITIES = {"Scrappy", "Keen Eye", "Mind's Eye", "Illuminate", "Long Reach", "Stench", "Serene Grace",
@@ -286,7 +307,7 @@ def _check_supported(mon: Mon, role: str) -> None:
     if tag and role in tag and mon.item not in SUPPORTED_ITEMS and mon.item not in HARMLESS_ITEMS:
         raise Unsupported(f"{'attacker' if role == 'a' else 'defender'} item {mon.item} affects damage and is not modelled")
     tag = ability_roles().get(mon.ability or "")
-    if tag and role in tag and mon.ability not in SUPPORTED_ABILITIES and mon.ability not in HARMLESS_ABILITIES:
+    if tag and role in tag and mon.ability not in SUPPORTED_ABILITIES | HARMLESS_ABILITIES | STATE_ABILITIES:
         raise Unsupported(f"{'attacker' if role == 'a' else 'defender'} ability {mon.ability} affects damage and is not modelled")
 
 
@@ -324,6 +345,8 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         raise Unsupported(f"weather {f.weather}")
     if f.terrain not in (None, "electric", "grassy", "misty", "psychic") or (f.terrain == "psychic" and gen < 7):
         raise Unsupported(f"terrain {f.terrain} in gen{gen}")
+    if atk.ability in _MOLD_BREAKERS and dfn.ability in _raw()["breakable"]:
+        dfn = dataclasses.replace(dfn, ability=None)
     _check_supported(atk, "a")
     _check_supported(dfn, "d")
     for mon in (atk, dfn):
@@ -333,15 +356,25 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     if mv["cat"] == "N" or mv["bp"] <= 0:
         raise Unsupported(f"{move} is not a plain damaging move")
     bad = (mv["flags"] & _UNSUPPORTED_FLAGS) - allow_flags      # ev_solve reads multi-hit moves one hit at a time
-    if move in _SPECIAL_BUT_PLAIN:
+    if move in _SPECIAL_BUT_PLAIN or move in ("Facade", "Ivy Cudgel"):
         bad = bad - {"special"}
+    if move in _HITS_DEF:
+        bad = bad - {"defstat"}
+    if move == "Body Press":
+        bad = bad - {"offstat"}
     if bad:
         raise Unsupported(f"{move} has variable damage ({','.join(sorted(bad))})")
     # always-crit moves (Frost Breath...) still do not crit through Battle Armor / Shell Armor: the log's own crit flag decides
 
     mtype = mv["type"]
+    if move == "Ivy Cudgel":
+        mtype = next((t for form, t in _IVY_CUDGEL.items() if form in atk.species), "Grass")
     physical = mv["cat"] == "P"
-    a_stat, d_stat = ("atk", "def") if physical else ("spa", "spd")
+    if atk.tera == "Stellar":
+        raise Unsupported("Stellar Tera attacker")
+    category_stat = "atk" if physical else "spa"          # what boosting items and abilities act on
+    a_stat = "def" if move == "Body Press" else category_stat
+    d_stat = "def" if physical or move in _HITS_DEF else "spd"
     atk_types, def_types = atk.types(gen), dfn.types(gen)
     steps, chart_immune = type_steps(gen, mtype, def_types)
     immune = (not dfn.is_grounded(gen, f.gravity)) if mtype == "Ground" else chart_immune
@@ -365,6 +398,13 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         d_boost = min(d_boost, 0)
 
     a_mods: List[int] = []
+    if atk.paradox == category_stat:
+        a_mods.append(5325)
+    if atk.flash_fire and mtype == "Fire":
+        a_mods.append(_frac(1.5))
+    ruin = "Tablets of Ruin" if physical else "Vessel of Ruin"
+    if dfn.ability == ruin and atk.ability != ruin:
+        a_mods.append(3072)
     if atk.ability in ("Huge Power", "Pure Power") and physical:
         a_mods.append(_frac(2))
     if atk.ability == "Guts" and atk.status and physical:
@@ -380,17 +420,22 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         a_mods.append(_frac(1.5))                      # up to gen 6 Soul Dew raises Sp. Atk and Sp. Def by half
 
     d_mods: List[int] = []
-    if dfn.ability == "Fur Coat" and physical:
+    if dfn.paradox == d_stat:
+        d_mods.append(5325)
+    ruin = "Sword of Ruin" if d_stat == "def" else "Beads of Ruin"
+    if atk.ability == ruin and dfn.ability != ruin:
+        d_mods.append(3072)
+    if dfn.ability == "Fur Coat" and d_stat == "def":
         d_mods.append(_frac(2))
-    if dfn.ability == "Marvel Scale" and dfn.status and physical:
+    if dfn.ability == "Marvel Scale" and dfn.status and d_stat == "def":
         d_mods.append(_frac(1.5))
-    sand_spd = weather == "sand" and "Rock" in def_types and not physical   # rounded on its own, before the chain
-    snow_def = weather == "snow" and "Ice" in def_types and physical        # gen 9: Ice types get the same in snow
+    sand_spd = weather == "sand" and "Rock" in def_types and d_stat == "spd"  # rounded on its own, before the chain
+    snow_def = weather == "snow" and "Ice" in def_types and d_stat == "def"        # gen 9: Ice types get the same in snow
     if dfn.item == "Eviolite" and dfn.species in _nfe(gen):
         d_mods.append(_frac(1.5))
-    if dfn.item == "Assault Vest" and not physical:
+    if dfn.item == "Assault Vest" and d_stat == "spd":
         d_mods.append(_frac(1.5))
-    if dfn.item == "Soul Dew" and dfn.species.startswith(("Latios", "Latias")) and gen <= 6 and not physical:
+    if dfn.item == "Soul Dew" and dfn.species.startswith(("Latios", "Latias")) and gen <= 6 and d_stat == "spd":
         d_mods.append(_frac(1.5))
 
     bp_mods: List[int] = []
@@ -398,6 +443,14 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         bp_mods.append(_frac(1.5))
     if atk.item in _TYPE_ITEMS and _TYPE_ITEMS[atk.item] == mtype:
         bp_mods.append(4915)
+    if atk.item and atk.item.endswith(" Mask") and atk.species.startswith("Ogerpon"):
+        bp_mods.append(4915)
+    if atk.ability in _POWER_BY_FLAG and _POWER_BY_FLAG[atk.ability][0] in mv["flags"]:
+        bp_mods.append(_POWER_BY_FLAG[atk.ability][1])
+    if atk.fallen:
+        bp_mods.append(_FALLEN[min(atk.fallen, 5)])
+    if move == "Facade" and atk.status and atk.status != "slp":
+        bp_mods.append(8192)
     if atk.item == "Muscle Band" and physical:
         bp_mods.append(4505)
     if atk.item == "Wise Glasses" and not physical:
@@ -431,6 +484,13 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     if len(a_mods) > 2 or len(d_mods) > 2 or len(bp_mods) > 2:
         raise Unsupported("three or more stacked stat/power modifiers: rounding depends on handler order")
     bp = max(1, _modify(mv["bp"], _chain(bp_mods)))
+    if atk.tera == mtype and bp < 60 and mv["priority"] <= 0 and "multi" not in mv["flags"]:
+        bp = 60
+    stab = 1.5
+    if atk.tera == mtype and mtype in atk.base_types(gen):
+        stab = 2
+    if atk.ability == "Adaptability" and mtype in atk_types:
+        stab = 2.25 if stab == 2 else 2
 
     weather_mod = None
     if weather == "sun" and not (dfn.item == "Utility Umbrella"):
@@ -463,8 +523,8 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     return _Prep(
         level=atk.level, a_stat=a_stat, d_stat=d_stat, steps=steps, a_boost=a_boost, d_boost=d_boost,
         a_mod=_chain(a_mods), d_mod=_chain(d_mods), sand_spd=sand_spd, snow_def=snow_def, bp=bp, weather_mod=weather_mod, crit=crit,
-        has_stab=mtype in atk_types, stab_mod=_frac(2 if atk.ability == "Adaptability" else 1.5),
-        burn=bool(atk.status == "brn" and physical and atk.ability != "Guts"),
+        has_stab=mtype in atk_types or mtype in atk.base_types(gen), stab_mod=_frac(stab),
+        burn=bool(atk.status == "brn" and physical and atk.ability != "Guts" and move != "Facade"),
         fin_orders=orders)
 
 
@@ -532,6 +592,11 @@ _DEF_ABILITY_ONLY_FOR = {"Dry Skin": lambda t, ph: t == "Fire", "Heatproof": lam
 _CHOICE_BY_CAT = {True: ("Choice Band", "Muscle Band"), False: ("Choice Specs", "Wise Glasses")}
 
 
+def _mask_of(species: str) -> Optional[str]:
+    """Ogerpon's other formes cannot exist without their mask."""
+    return next((f"{f} Mask" for f in _IVY_CUDGEL if species.startswith(f"Ogerpon-{f}")), None)
+
+
 def _type_item(move_type: str) -> Optional[str]:
     for name, t in _TYPE_ITEMS.items():
         if t == move_type:
@@ -583,7 +648,7 @@ def _unmodelled(kind: str, name: str, role: str, move: dict, physical: bool, obs
         return False
     if kind == "item":
         return name not in SUPPORTED_ITEMS and name not in HARMLESS_ITEMS
-    if name in SUPPORTED_ABILITIES or name in HARMLESS_ABILITIES:
+    if name in SUPPORTED_ABILITIES or name in HARMLESS_ABILITIES or name in STATE_ABILITIES:
         return False
     if role == "d":
         cond = _DEF_ABILITY_ONLY_FOR.get(name)
@@ -592,7 +657,14 @@ def _unmodelled(kind: str, name: str, role: str, move: dict, physical: bool, obs
 
 
 def _abilities_of(gen: int, side: dict) -> List[str]:
-    return [side["ability"]] if side.get("ability") else species_abilities(gen, side["species"])
+    shown = side.get("ability")
+    forme = side["species"]
+    if ("-Mega" in forme or "-Primal" in forme) and shown != "(suppressed)":
+        return species_abilities(gen, forme) or ([shown] if shown else [])    # the old ability is gone
+    if shown:
+        return [shown]
+    options = species_abilities(gen, forme)
+    return [a for a in options if a not in _ANNOUNCED] or options
 
 
 _ATT_ITEM_PRIOR = {"Soul Dew": 0.30, "Air Balloon": 0.02, "Iron Ball": 0.01, None: 0.50, "Choice Band": 0.15, "Choice Specs": 0.15, "Life Orb": 0.08, "Expert Belt": 0.03,
@@ -615,6 +687,9 @@ def _variants(gen: int, obs: dict, move: dict, physical: bool):
     a_abils, d_abils = _abilities_of(gen, att), _abilities_of(gen, dfn)
     if not a_abils or not d_abils:
         raise Unsupported(f"no ability data for {att['species'] if not a_abils else dfn['species']}")
+    if len(a_abils) == 1 and a_abils[0] in _MOLD_BREAKERS:
+        broken = set(_raw()["breakable"])
+        d_abils = ["(ignored)" if a in broken else a for a in d_abils]
     for ab in a_abils:
         if _unmodelled("ability", ab, "a", move, physical, obs):
             raise Unsupported(f"attacker may have {ab}")
@@ -632,6 +707,8 @@ def _variants(gen: int, obs: dict, move: dict, physical: bool):
     magic = {"Magic Guard", "Sheer Force"} & set(a_abils)
     if att.get("item"):
         a_items = [(att["item"], 1.0)]
+    elif _mask_of(att["species"]) and not att.get("item_gone"):
+        a_items = [(_mask_of(att["species"]), 1.0)]
     elif att.get("item_gone"):
         a_items = [(None, 1.0)]
     else:
@@ -698,14 +775,15 @@ def _field_of(obs: dict) -> Field_:
 
 def _mon_of(side: dict, gen: int, item: Optional[str], ability: Optional[str], full_hp: bool = False) -> Mon:
     types = tuple(side["types"]) if side.get("types") else None
-    if side.get("roost"):                  # Roost: no Flying type until the end of the turn
+    if side.get("roost") and side.get("tera_type") in (None, "Stellar"):   # Roost: no Flying type until the end of the turn
         base = types or species_info(gen, side["species"])[1]
         types = tuple(t for t in base if t != "Flying")
         if not types:
             raise Unsupported("a pure Flying-type used Roost this turn (typeless)")
     return Mon(side["species"], side.get("level", 100), item=item, ability=ability, boosts=dict(side.get("boosts") or {}),
                status=side.get("status"), full_hp=full_hp, types_override=types,
-               forced_grounded=bool(side.get("forced_grounded")), lifted=bool(side.get("lifted")))
+               forced_grounded=bool(side.get("forced_grounded")), lifted=bool(side.get("lifted")), tera=side.get("tera_type"),
+               paradox=side.get("paradox"), flash_fire=bool(side.get("flash_fire")), fallen=side.get("fallen") or 0)
 
 
 def _first_index(n: int, pred) -> int:
@@ -728,8 +806,8 @@ def analyse_hit(obs: dict) -> HitConstraint:
     exact = obs.get("exact", True)
     move = move_info(gen, obs["move"])
     physical = move["cat"] == "P"
-    stat = "def" if physical else "spd"
-    a_stat = "atk" if physical else "spa"
+    stat = "def" if physical or obs["move"] in _HITS_DEF else "spd"          # Psyshock and the like
+    a_stat = "def" if obs["move"] == "Body Press" else "atk" if physical else "spa"
     att, dfn = obs["att"], obs["dfn"]
     if exact:
         d_lo_hp = d_hi_hp = obs["dmg"]
