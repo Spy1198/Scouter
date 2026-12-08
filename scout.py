@@ -186,6 +186,11 @@ def parse_args():
         help="Generate Excel scouting report workbook in ./output",
     )
     parser.add_argument(
+        "--pokepaste",
+        action="store_true",
+        help="Upload each Team Finder paste to pokepast.es (public) and link it in the workbook",
+    )
+    parser.add_argument(
         "--db",
         type=str,
         default=DEFAULT_DB_PATH,
@@ -761,7 +766,8 @@ def main():
     if args.excel and not args.dry_run:
         try:
             _t_excel = time.monotonic()
-            excel_path = build_workbook(team_finder.attach(results, args.db), out_dir="./output")
+            excel_path = build_workbook(team_finder.attach(results, args.db, links=args.pokepaste),
+                                        out_dir="./output")
             logging.getLogger("scout").info("[TIMING] phase=excel seconds=%.1f", time.monotonic() - _t_excel)
             print(f"Excel workbook written to: {excel_path}")
         except Exception as e:

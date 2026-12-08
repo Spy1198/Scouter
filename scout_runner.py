@@ -282,6 +282,7 @@ def build_argv(
         f"--max-replay-fetches={max_fetches}",
         "--yes",
         "--excel",
+        "--pokepaste",
         f"--output={json_path}",
         f"--db={db}",
     ]

@@ -178,14 +178,22 @@ def cache_dir_for(db_path: str) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(db_path)), "solver_cache")
 
 
-def attach(results: Dict[str, Any], db_path: str) -> Dict[str, Any]:
-    """results plus "team_finder", read from the cached logs (read-only). On any failure: results unchanged."""
+def attach(results: Dict[str, Any], db_path: str, links: bool = False) -> Dict[str, Any]:
+    """results plus "team_finder", read from the cached logs (read-only). On any failure: results unchanged.
+    links: also upload each inferred paste to pokepast.es (public) and put its link in the sheet."""
     try:
         import ev_report
-        return dict(results, team_finder=build(results, ev_report.db_log_fetcher(db_path), cache_dir_for(db_path)))
+        data = build(results, ev_report.db_log_fetcher(db_path), cache_dir_for(db_path))
     except Exception as exc:
         logger.warning("Team Finder skipped: %s: %s", type(exc).__name__, exc)
         return results
+    if links and not results.get("replay_fetch_truncated"):      # more games are coming: the pastes would change
+        try:
+            import pokepaste
+            pokepaste.add_links(data["rows"], cache_dir_for(db_path))
+        except Exception as exc:
+            logger.warning("pokepaste links skipped: %s", type(exc).__name__)
+    return dict(results, team_finder=data)
 
 
 def add_sheet(wb, data: Dict[str, Any]) -> None:
@@ -194,9 +202,12 @@ def add_sheet(wb, data: Dict[str, Any]) -> None:
                               WIN_FILL, apply_borders, embed_sprite, style_header_row)
     ws = wb.create_sheet(title=SHEET)
     library = bool(data.get("library"))
-    heads = ["players", "alts", "games", "W-L"] + [f"mon {i}" for i in range(1, SLOTS + 1)] + [
-        "paste (inferred)", "revealed only", "variants"] + (["library match"] if library else [])
-    widths = [16, 18, 8, 9] + [SPRITE_COL_WIDTH] * SLOTS + [48, 40, 30] + ([44] if library else [])
+    linked = any(row.get("link") for row in data.get("rows") or [])
+    heads = ["players", "alts", "games", "W-L"] + [f"mon {i}" for i in range(1, SLOTS + 1)] + (
+        ["pokepaste"] if linked else []) + ["paste (inferred)", "revealed only", "variants"] + (
+        ["library match"] if library else [])
+    widths = [16, 18, 8, 9] + [SPRITE_COL_WIDTH] * SLOTS + ([30] if linked else []) + [48, 40, 30] + (
+        [44] if library else [])
     for col, (head, width) in enumerate(zip(heads, widths), 1):
         ws.cell(row=1, column=col, value=head)
         ws.column_dimensions[get_column_letter(col)].width = width
@@ -207,8 +218,8 @@ def add_sheet(wb, data: Dict[str, Any]) -> None:
         fill = WIN_FILL if row["wins"] > row["losses"] else LOSS_FILL if row["losses"] > row["wins"] else GREY_FILL
         record = f"{row['wins']}-{row['losses']}" + (f" (+{row['other']} other)" if row["other"] else "")
         paste = row.get("paste") or f"({row.get('paste_note') or 'not enough revealed'})"
-        values = [row["players"], ", ".join(row["alts"]), row["games"], record] + [None] * SLOTS + [
-            paste, row["revealed"], "\n".join(row["variants"])]
+        values = [row["players"], ", ".join(row["alts"]), row["games"], record] + [None] * SLOTS + (
+            [row.get("link")] if linked else []) + [paste, row["revealed"], "\n".join(row["variants"])]
         if library:
             values.append(row.get("library") or "no match")
         for col, value in enumerate(values, 1):
@@ -217,7 +228,11 @@ def add_sheet(wb, data: Dict[str, Any]) -> None:
             cell.fill = fill if col <= 4 + SLOTS else PatternFill()
             cell.alignment = CENTER_ALIGN if 3 <= col <= 4 + SLOTS else wrap
         if row.get("paste"):
-            ws.cell(row=r, column=5 + SLOTS).fill = inferred
+            ws.cell(row=r, column=5 + SLOTS + linked).fill = inferred
+        if row.get("link"):
+            cell = ws.cell(row=r, column=5 + SLOTS)
+            cell.hyperlink = row["link"]
+            cell.font = Font(name="Calibri", size=11, color="FF0563C1", underline="single")
         # tall enough for the species names plus part of the sets; the cell itself holds the whole paste
         ws.row_dimensions[r].height = max(BODY_HEIGHT * 6, 180.0)
         for slot, member in enumerate(row["members"][:SLOTS]):
