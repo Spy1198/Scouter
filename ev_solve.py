@@ -10,6 +10,8 @@ engine, which is tested against the real Showdown simulator and cross-checked ag
 
 Two answers per stat: the FEASIBLE range (every EV value that fits all evidence under the stated assumptions) and
 the most likely value inside it (a ranking under usual competitive spreads). A stat nothing limits is left blank.
+For the most likely value, a published Smogon spread of that Pokemon that fits all the evidence is preferred
+(ev_spreads); without one, a general preference for common EV values decides. Neither changes a feasible range.
 Assumed: IVs 31, EVs in steps of 4, at most 508; opponents' own spreads are unknown within usual limits.
 """
 from __future__ import annotations
@@ -27,9 +29,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import ev_infer as E
 import ev_log
+import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 3
+VERSION = 4
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -350,9 +353,11 @@ def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[fl
 
 # ----------------------------------------------------------------------------- one Pokemon
 class Solver:
-    def __init__(self, gen: int, species: str, level: int = 100, used: Optional[set] = None):
+    def __init__(self, gen: int, species: str, level: int = 100, used: Optional[set] = None,
+                 known: Optional[list] = None):
         self.gen, self.species, self.level = gen, species, level
         self.used = used or set()                       # {"atk", "spa"}: offence stats its moves use
+        self.known = known or []                        # [(nature, EVs, log weight)] from ev_spreads
         self.hp_of = [_stat_value(gen, species, "hp", ev, 1.0, level) for ev in EVS]
         self.hp_ok = [True] * len(EVS)
         self.values = {s: sorted({_stat_value(gen, species, s, ev, m, level) for ev in EVS for m in MULTS})
@@ -510,6 +515,7 @@ class Solver:
     def pick(self) -> Optional[Tuple[Optional[str], Dict[str, int]]]:
         """The most likely (nature, EVs) inside the feasible ranges, total at most 508. The nature is None unless it is
         the only one the evidence still allows: ranking natures by likelihood was right too rarely to print."""
+        published = self._published()
         ranges = self.ranges()
         cands: Dict[str, List[int]] = {}
         for stat in STATS:
@@ -562,7 +568,28 @@ class Solver:
                         best = (total, name, dict(evs, hp=EVS[h]))
         if best is None:
             return None
-        return (best[1] if len(by_nature) == 1 else None), best[2]
+        return (best[1] if len(by_nature) == 1 else None), (published or best[2])
+
+    def _published(self) -> Optional[Dict[str, int]]:
+        """The likeliest published spread that fits every piece of evidence, or None."""
+        best = None
+        for nature, evs, weight in self.known:
+            plus, minus = E.nature_effect(nature)
+            mult = {s: 1.0 if plus == minus else 1.1 if s == plus else 0.9 if s == minus else 1.0 for s in STATS}
+            h = EVS.index(evs["hp"])
+            if not self.hp_ok[h]:
+                continue
+            score = weight
+            for stat in ("atk", "def", "spa", "spd", "spe"):
+                i = self._index(stat, evs[stat], mult[stat])
+                mask = self.masks[stat][h] if stat in self.masks else self.masks_off[stat]
+                if not mask >> i & 1:
+                    break
+                score += self.hp_like[stat][h][i] if stat in self.masks else self.like_off[stat][i]
+            else:
+                if best is None or score > best[0]:
+                    best = (score, evs)
+        return best[1] if best else None
 
     def _flat_like(self, stat: str):
         if stat in self.masks:
@@ -657,7 +684,8 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                     continue
                 if cat != "N" and to_id(move) not in ("knockoff", "uturn", "rapidspin", "seismictoss", "bodypress"):
                     used.add("atk" if cat == "P" else "spa")
-            solver = Solver(gen, ev_log.base_species(species), used=used)
+            solver = Solver(gen, ev_log.base_species(species), used=used,
+                            known=ev_spreads.lookup(gen, species, info["moves"], info["item"]))
         except E.Unsupported:
             continue
         try:

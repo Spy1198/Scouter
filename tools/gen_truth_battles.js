@@ -1,6 +1,8 @@
 // Dev tool: plays real battles in the local Pokemon Showdown sim between players with KNOWN spreads and writes
 // the omniscient logs (exact HP for both sides, like the cached tournament replays) plus the truth.
-// Usage: node tools/gen_truth_battles.js /path/to/pokemon-showdown out.json [players=6] [battlesPerPlayer=6] [seed=1] [gens=6,7,8]
+// Usage: node tools/gen_truth_battles.js /path/to/pokemon-showdown out.json [players=6] [battlesPerPlayer=6] [seed=1] [gens=6,7,8] [teamsDir]
+// With teamsDir (downloaded Smogon sample teams), players and opponents use every second team of each file: the
+// ones tools/build_ev_spreads.py --holdout leaves out. Real spreads, which the random teams do not have.
 const fs = require('fs');
 const psDir = process.argv[2] || require('path').join(require('os').homedir(), 'pokemon-showdown');
 const outPath = process.argv[3] || 'fixtures/ev_truth_battles.json';
@@ -8,6 +10,7 @@ const nPlayers = parseInt(process.argv[4] || '6', 10);
 const perPlayer = parseInt(process.argv[5] || '6', 10);
 let seed = parseInt(process.argv[6] || '1', 10);
 const gens = (process.argv[7] || '6,7,8').split(',').map(Number);
+const teamsDir = process.argv[8] || '';
 const {BattleStream, getPlayerStreams} = require(psDir + '/dist/sim/battle-stream');
 const {RandomPlayerAI} = require(psDir + '/dist/sim/tools/random-player-ai');
 const {Teams} = require(psDir + '/dist/sim/teams');
@@ -49,6 +52,23 @@ function randomTeam(d, gen, sp, mv) {
   return team;
 }
 
+// Held-out sample teams of one generation, singles formats only
+function sampleTeams(gen) {
+  const out = [];
+  for (const file of fs.readdirSync(teamsDir).sort()) {
+    if (!file.startsWith('gen' + gen) || /lc|doubles|vgc|1v1|nationaldex/.test(file)) continue;
+    JSON.parse(fs.readFileSync(teamsDir + '/' + file)).forEach((team, i) => {
+      if (!(i % 2) || team.data.length !== 6) return;
+      const first = (v) => Array.isArray(v) ? v[0] : v;
+      out.push(team.data.map(m => ({name: m.species, species: m.species, item: first(m.item) || '', ability: first(m.ability) || '',
+        moves: m.moves.map(first), nature: first(m.nature) || 'Serious', level: 100, gender: m.gender || '',
+        evs: Object.assign({hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0}, first(m.evs)),
+        ivs: Object.assign({hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31}, first(m.ivs))})));
+    });
+  }
+  return out;
+}
+
 async function play(gen, t1, t2, battleSeed) {
   const streams = getPlayerStreams(new BattleStream());
   const p1 = new RandomPlayerAI(streams.p1, {seed: [battleSeed, 1, 2, 3]});
@@ -72,11 +92,12 @@ async function play(gen, t1, t2, battleSeed) {
     const species = d.species.all().filter(s => s.num > 0 && !s.isNonstandard && s.baseStats.hp > 1 && !s.battleOnly && !s.requiredItem
       && !s.requiredItems && !s.requiredMove && !/^(Arceus|Silvally|Zoroark|Zorua)/.test(s.name));
     const moves = d.moves.all().filter(m => m.exists && !m.isMax && !m.isZ && !m.isNonstandard && m.category !== 'Status' || ['swordsdance', 'recover', 'toxic', 'stealthrock', 'trickroom', 'tailwind', 'thunderwave', 'agility', 'icywind', 'willowisp', 'protect', 'roost', 'substitute', 'calmmind', 'quickattack', 'extremespeed', 'suckerpunch', 'bulletpunch', 'aquajet', 'machpunch', 'shadowsneak', 'icebeam', 'surf'].includes(m.id));
+    const samples = teamsDir ? sampleTeams(gen) : [];
     for (let p = 0; p < nPlayers; p++) {
-      const team = randomTeam(d, gen, species, moves);
+      const team = teamsDir ? samples[p % samples.length] : randomTeam(d, gen, species, moves);
       const player = {gen, team, battles: []};
       for (let b = 0; b < perPlayer; b++) {
-        const opp = randomTeam(d, gen, species, moves);
+        const opp = teamsDir ? pick(samples) : randomTeam(d, gen, species, moves);
         const log = await play(gen, team, opp, Math.floor(rnd() * 1e9));
         player.battles.push({log, opp: opp.map(m => m.species)});
       }

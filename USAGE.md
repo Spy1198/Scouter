@@ -64,6 +64,7 @@ The EVs in that paste are worked out from all of the team's games: HP lost to hi
 
 - `// feasible:` the EV range per stat that fits everything seen. "locked" means narrow, "constrained" means limited but wide. The `EVs:` line is the most likely choice inside those ranges, not a fact.
 - `// no evidence (left blank):` stats nothing limits. No template spread is filled in.
+- The most likely EVs prefer a published Smogon spread of that Pokemon (`ev_spreads.json`, from the public sets and sample teams at pkmn.github.io/smogon) that fits all the evidence; otherwise common EV values. This never changes a feasible range or fills a blank stat. To refresh it: download `sets/gen6..9.json` and `teams/<format>.json` into a folder with `sets/` and `teams/`, then `.venv/bin/python tools/build_ev_spreads.py FOLDER`.
 - A nature is printed only when the evidence allows no other.
 
 Gens 6-9 only. Solving adds at most about 8 s to a report; solved teams are cached in `solver_cache/` (safe to delete), so a team skipped for time is picked up by a later run. To score the solver on simulator battles with known spreads: `.venv/bin/python tools/ev_solve_eval.py`.

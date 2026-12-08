@@ -1,8 +1,9 @@
 """Scores ev_solve on real Showdown-sim battles with KNOWN spreads (fixtures/ev_truth_battles.json.gz), shown as
-public replays show them (HP in percent). Usage: .venv/bin/python tools/ev_solve_eval.py [players]
+public replays show them (HP in percent). Usage: .venv/bin/python tools/ev_solve_eval.py [players] [fixture]
 
 The fixture teams have random EVs, so "most likely" is not expected to be close there; "inside the feasible
-range" is the claim being tested.
+range" is the claim being tested. fixtures/ev_truth_meta_battles.json.gz uses real sample-team spreads, so there the
+"most likely" error is meaningful (rebuild ev_spreads.json with --holdout first, or it has seen those teams).
 """
 import collections
 import gzip
@@ -42,6 +43,7 @@ def score(solutions, truths, tally):
             t["width"] += r["hi"] - r["lo"]
             if stat in sol["evs"]:
                 t["errors"].append(abs(sol["evs"][stat] - ev))
+                t["exact"] += sol["evs"][stat] == ev
 
 
 class _Tally(collections.Counter):
@@ -67,11 +69,12 @@ def report(tally, title):
         errors = t["errors"]
         print(f"  {stat:4} {t['total']:5} {t['blank']:6} {shown:6}  {t['inside']:4} ({t['inside'] / max(1, shown):.0%})"
               f"      {t['locked']:3} ({t['locked inside']})      {t['width'] / max(1, shown):6.0f}"
-              + (f"      {statistics.median(errors):.0f} / {statistics.mean(errors):.0f}" if errors else ""))
+              + (f"      {statistics.median(errors):.0f} / {statistics.mean(errors):.0f}"
+                 f"   exact {t['exact'] / len(errors):.0%}" if errors else ""))
 
 
-def main(players: int) -> None:
-    with gzip.open(os.path.join(HERE, "fixtures", "ev_truth_battles.json.gz")) as fh:
+def main(players: int, name: str = "ev_truth_battles.json.gz") -> None:
+    with gzip.open(os.path.join(HERE, "fixtures", name)) as fh:
         fixture = json.load(fh)
     tally = collections.defaultdict(_Tally)
     start = time.time()
@@ -94,4 +97,4 @@ def main(players: int) -> None:
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]) if len(sys.argv) > 1 else 24)
+    main(int(sys.argv[1]) if len(sys.argv) > 1 else 24, *sys.argv[2:3])
