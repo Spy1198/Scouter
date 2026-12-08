@@ -12,7 +12,8 @@ Two answers per stat: the FEASIBLE range (every EV value that fits all evidence 
 the most likely value inside it (a ranking under usual competitive spreads). A stat nothing limits is left blank.
 For the most likely value, a published Smogon spread of that Pokemon that fits all the evidence is preferred
 (ev_spreads); without one, a general preference for common EV values decides. Neither changes a feasible range.
-Assumed: IVs 31, EVs in steps of 4, at most 508; opponents' own spreads are unknown within usual limits.
+Assumed: IVs 31, EVs in steps of 4, at most 508; opponents' own spreads are unknown within usual limits (their
+attacking IVs may be 0 when no attack of theirs says otherwise). A hit made or taken in another forme (Mega, Aegislash-Blade) uses that forme's stats.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 4
+VERSION = 5
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -47,6 +48,9 @@ _OFF_GRID = 4         # every 4th attack value
 _IRON_FIST = frozenset("""thunderpunch icepunch firepunch drainpunch machpunch bulletpunch focuspunch meteormash
 shadowpunch skyuppercut hammerarm dynamicpunch megapunch cometpunch dizzypunch poweruppunch plasmafists
 doubleironbash wickedblow surgingstrikes icehammer headlongrush jetpunch ragefist""".split())
+# damaging moves also run by sets that put nothing into the stat, 0 IVs included
+_LOW_IV_MOVES = frozenset(("knockoff", "uturn", "rapidspin", "seismictoss", "nightshade", "bodypress", "foulplay",
+                           "dragontail", "circlethrow"))
 _CHOICE_OFFENCE = ("Choice Band", "Choice Specs", "Life Orb")
 _BULKY_ITEMS = ("Leftovers", "Rocky Helmet", "Black Sludge")
 _UTILITY = frozenset(("stealthrock", "defog", "spikes", "toxic", "recover", "roost", "softboiled", "slackoff", "wish",
@@ -170,6 +174,8 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
         raise E.Unsupported(f"{name} is not a damaging move")
     physical = move["cat"] == "P"
     att, dfn = dict(obs["att"]), dict(obs["dfn"])
+    if "Mimicry" in (att.get("ability"), dfn.get("ability")):
+        raise E.Unsupported("Mimicry changes types with the terrain")
     att["repeat"] = 0                      # Metronome is assumed not held unless the log shows it
     iron = False
     abilities = [att["ability"]] if att.get("ability") else E.species_abilities(gen, att["species"])
@@ -221,8 +227,9 @@ def _stat_value(gen: int, species: str, stat: str, ev: int, mult: float, level: 
 
 
 def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Optional[str]):
-    """(lowest, highest, [(value, weight)]) for an opponent's offence stat. The limits always cover every legal value
-    (an assumed minimum investment gave wrong ranges in testing); signs of attacking only change the weights."""
+    """(lowest, highest, [(value, weight)]) for an opponent's offence stat. The limits cover every EV and nature (an
+    assumed minimum investment gave wrong ranges in testing); signs of attacking only change the weights. IVs of 0
+    are allowed unless it shows an attack that a 0 IV set would not run."""
     gen, side = obs["gen"], obs["att"]
     species, level = side["species"], side.get("level", 100)
     base = E.species_info(gen, species)[0]
@@ -236,7 +243,21 @@ def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Option
     else:
         points = [(value(0, 1.0), .5), (value(0, 0.9), .1), (value(128, 1.0), .1), (value(252, 1.0), .2),
                   (value(252, 1.1), .1)]
-    return value(0, 0.9), value(252, 1.1), points
+    iv = 31 if _attacks_with(gen, stat, list(opp_moves) + [obs.get("move")]) else 0
+    return E.calc_stat(own, 0, iv, level, 0.9), value(252, 1.1), points
+
+
+def _attacks_with(gen: int, stat: str, moves: List[Optional[str]]) -> bool:
+    """Does any of these moves show that the set relies on this stat?"""
+    for move in moves:
+        if not move or to_id(move) in _LOW_IV_MOVES:
+            continue
+        try:
+            if E.move_info(gen, move)["cat"] == ("P" if stat == "atk" else "S"):
+                return True
+        except E.Unsupported:
+            continue
+    return False
 
 
 class Taken:
@@ -387,12 +408,32 @@ class Solver:
     def _alive(hp_ok, def_masks, spd_masks) -> bool:
         return any(ok and d and s for ok, d, s in zip(hp_ok, def_masks, spd_masks))
 
-    def add_taken(self, taken: Taken, stat: str) -> None:
+    def forme_values(self, forme: str, stat: str) -> Optional[Tuple[List[int], List[List[int]]]]:
+        """For a hit in another forme: (that forme's possible stat values, per own value index the indices into them
+        that the same EVs and nature give). None when the stat is the same as the base forme's."""
+        if forme == self.species:
+            return None
+        mine, theirs = E.species_info(self.gen, self.species)[0], E.species_info(self.gen, forme)[0]
+        if mine[0] != theirs[0]:
+            raise E.Unsupported(f"{forme} has a different HP stat")
+        if mine[STATS.index(stat)] == theirs[STATS.index(stat)]:
+            return None
+        found: List[set] = [set() for _ in self.values[stat]]
+        for ev in EVS:
+            for m in MULTS:
+                found[self._index(stat, ev, m)].add(_stat_value(self.gen, forme, stat, ev, m, self.level))
+        values = sorted(set().union(*found))
+        return values, [sorted(bisect_left(values, v) for v in group) for group in found]
+
+    def add_taken(self, taken: Taken, stat: str, of: Optional[List[List[int]]] = None) -> None:
+        """of: for a hit in another forme, own value index -> indices into the values `taken` was built on."""
+        if of is None:
+            of = [[i] for i in range(len(self.values[stat]))]
         fits, masks = [], []
         for h, max_hp in enumerate(self.hp_of):
             first, last = taken.fit(max_hp) if self.hp_ok[h] else (0, 0)
             fits.append((first, last))
-            masks.append(self.masks[stat][h] & (((1 << (last - first)) - 1) << first))
+            masks.append(self.masks[stat][h] & sum(1 << i for i, js in enumerate(of) if any(first <= j < last for j in js)))
         other = "spd" if stat == "def" else "def"
         new_hp = [ok and bool(m) for ok, m in zip(self.hp_ok, masks)]
         pair = (masks, self.masks[other]) if stat == "def" else (self.masks[other], masks)
@@ -406,12 +447,15 @@ class Solver:
                 continue
             mask = masks[h]
             near = self.hp_of[h - h % _HP_GRID]
-            for i in range(*fits[h]):
+            for i, js in enumerate(of):
                 if mask >> i & 1:
-                    key = (near, i)
-                    if key not in memo:
-                        memo[key] = math.log(max(taken.likelihood(near, i), FLOOR))
-                    self.hp_like[stat][h][i] += memo[key]
+                    best = -math.inf
+                    for j in js:
+                        if fits[h][0] <= j < fits[h][1]:
+                            if (near, j) not in memo:
+                                memo[(near, j)] = math.log(max(taken.likelihood(near, j), FLOOR))
+                            best = max(best, memo[(near, j)])
+                    self.hp_like[stat][h][i] += best
         self.seen[stat] += 1
         self.counts["taken"] += 1
 
@@ -682,7 +726,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                     cat = E.move_info(gen, move)["cat"]
                 except E.Unsupported:
                     continue
-                if cat != "N" and to_id(move) not in ("knockoff", "uturn", "rapidspin", "seismictoss", "bodypress"):
+                if cat != "N" and to_id(move) not in _LOW_IV_MOVES:
                     used.add("atk" if cat == "P" else "spa")
             solver = Solver(gen, ev_log.base_species(species), used=used,
                             known=ev_spreads.lookup(gen, species, info["moves"], info["item"]))
@@ -700,13 +744,21 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                 continue
             try:
                 hit = make_hit(obs, is_taken)
+                if not is_taken and hit.stat not in used:
+                    solver.counts["skipped"] += 1    # only Knock Off, U-turn and the like: the set may run 0 IVs
+                    continue
+                forme = solver.forme_values(obs["dfn" if is_taken else "att"]["species"], hit.stat)
+                values, of = forme if forme else (solver.values[hit.stat], None)
                 if is_taken:
                     other = opponents.get((obs["game"], family(obs["att"]["species"]))) or {}
                     stat = "atk" if hit.stat == "def" else "spa"
                     points = attacker_points(obs, stat, other.get("moves") or [], obs["att"].get("item"))
-                    solver.add_taken(Taken(hit, solver.values[hit.stat], points), hit.stat)
+                    solver.add_taken(Taken(hit, values, points), hit.stat, of)
                 else:
-                    solver.add_offence(hit.stat, *dealt_constraint(hit, solver.values[hit.stat]))
+                    ok, like = dealt_constraint(hit, values)
+                    if of:
+                        ok, like = [any(ok[j] for j in js) for js in of], [max(like[j] for j in js) for js in of]
+                    solver.add_offence(hit.stat, ok, like)
             except E.Unsupported:
                 solver.counts["skipped"] += 1
         if speed[fam]:

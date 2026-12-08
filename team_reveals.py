@@ -196,7 +196,7 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
         # "[from] ability: X" / "[from] item: Y" on any line names a holder
         if source.startswith(("ability:", "item:")) and cmd not in ("-item", "-ability", "move"):
             kind, value = source.split(":", 1)
-            if of is not None and (cmd in _OF_HOLDS):
+            if of is not None and (cmd in _OF_HOLDS or cmd == "-start"):   # -start: Cursed Body disables the foe
                 see(of, kind, value, of_key)
             elif member is not None:
                 see(member, kind, value, key)
