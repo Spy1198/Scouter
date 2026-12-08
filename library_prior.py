@@ -189,6 +189,7 @@ def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any
     rows = []
     for row in data["rows"]:
         row = dict(row)
+        row.pop("importable", None)      # the private report shows the library paste below, not the public fill
         if row.get("paste") and row.get("solution") and row.get("library_matches") != 1:
             fmt = row["format"]
             if fmt not in indexes:

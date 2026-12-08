@@ -53,6 +53,25 @@ def game_team(match: Dict[str, Any], fetch_log: Callable[[str], Optional[str]]) 
     return [_entry_to_member(e) for e in match.get("target_team") or [] if isinstance(e, dict) and e.get("species")]
 
 
+BOOTS = "Heavy-Duty Boots"
+
+
+def _boots(mon: Dict[str, Any], shown: collections.Counter) -> bool:
+    """This game it switched into hazards unhurt. That means Boots unless Magic Guard explains it: for a species that
+    can have Magic Guard, a different ability must have been seen first (in this game, or in every game that showed
+    one)."""
+    if not mon.get("dodged_hazards"):
+        return False
+    import ev_infer
+    possible = ev_infer.species_abilities(9, mon["species"]) or ev_infer.species_abilities(8, mon["species"])
+    if not possible:
+        return False                     # unknown species: nothing can be ruled out
+    if "Magic Guard" not in possible:
+        return True
+    seen = [mon["ability"]] if mon.get("ability") else list(shown)
+    return bool(seen) and "Magic Guard" not in seen
+
+
 def aggregate(games: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """Per Pokemon: every value any game of this team showed, with how often. Order of first appearance."""
     members: Dict[str, Dict[str, Any]] = {}
@@ -62,15 +81,21 @@ def aggregate(games: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
             agg = members.setdefault(key, {"species": mon["species"], "family": key, "seen_in": 0,
                                            "moves": collections.Counter(), "items": collections.Counter(),
                                            "abilities": collections.Counter(), "teras": collections.Counter(),
-                                           "formes": set()})
+                                           "formes": set(), "hurt_by_hazards": False})
             if mon.get("brought"):
                 agg["seen_in"] += 1
                 agg["formes"].add(mon["species"])
                 agg["species"] = mon["species"]
+            agg["hurt_by_hazards"] |= bool(mon.get("hurt_by_hazards"))
             agg["moves"].update(mon.get("moves") or [])
             for field_, counter in (("item", "items"), ("ability", "abilities"), ("tera", "teras")):
                 if mon.get(field_):
                     agg[counter][mon[field_]] += 1
+    for team in games:                   # after the loop above: an ability from any game can rule Magic Guard out
+        for mon in team:
+            agg = members[family(mon["species"])]
+            if not mon.get("item") and _boots(mon, agg["abilities"]):
+                agg["items"][BOOTS] += 1
     return list(members.values())
 
 
@@ -112,13 +137,16 @@ def revealed_set(m: Dict[str, Any]) -> str:
 def inferred_paste(row: Dict[str, Any], matches: List[Dict[str, Any]], fetch_log: Callable[[str], Optional[str]],
                    cache_dir: Optional[str] = None, deadline: Optional[float] = None,
                    solution: Optional[Dict[str, Any]] = None) -> str:
-    """The full paste with EVs solved from the team's games (ev_solve), or "" for a generation the calculator lacks."""
+    """The paste with its evidence notes, EVs solved from the team's games (ev_solve), or "" for a generation the
+    calculator lacks. Also sets row["importable"] (the complete team, gaps filled) and row["import_note"]."""
     import ev_infer
     import ev_solve
     if row["gen"] not in ev_infer.SUPPORTED_GENS:
         return ""
     if solution is None:
         solution = ev_solve.team_solution(row["gen"], row["members"], matches, fetch_log, cache_dir, deadline)
+    import paste_fill
+    row["importable"], row["import_note"] = paste_fill.team_export(row["members"], solution, row["gen"], row["format"])
     if solution is None:                        # out of time before this team: the sets, with no EVs at all
         return "\n\n".join([ev_solve.HEADER, "// EVs not worked out (time limit); a later run will add them"]
                              + [ev_solve.set_text(m, None, row["gen"]) for m in row["members"]])
@@ -213,10 +241,12 @@ def add_sheet(wb, data: Dict[str, Any]) -> None:
     ws = wb.create_sheet(title=SHEET)
     library = bool(data.get("library"))
     linked = any(row.get("link") for row in data.get("rows") or [])
+    importable = any(row.get("importable") for row in data.get("rows") or [])
     heads = ["players", "alts", "games", "W-L"] + [f"mon {i}" for i in range(1, SLOTS + 1)] + (
-        ["pokepaste"] if linked else []) + ["paste (inferred)", "revealed only", "variants"] + (
+        ["pokepaste"] if linked else []) + (["paste (importable)", "filled in / EV evidence"] if importable else
+                                            ["paste (inferred)"]) + ["revealed only", "variants"] + (
         ["library match"] if library else [])
-    widths = [16, 18, 8, 9] + [SPRITE_COL_WIDTH] * SLOTS + ([30] if linked else []) + [48, 40, 30] + (
+    widths = [16, 18, 8, 9] + [SPRITE_COL_WIDTH] * SLOTS + ([30] if linked else []) + ([48, 48] if importable else [48]) + [40, 30] + (
         [44] if library else [])
     for col, (head, width) in enumerate(zip(heads, widths), 1):
         ws.cell(row=1, column=col, value=head)
@@ -227,9 +257,11 @@ def add_sheet(wb, data: Dict[str, Any]) -> None:
     for r, row in enumerate(data.get("rows") or [], 2):
         fill = WIN_FILL if row["wins"] > row["losses"] else LOSS_FILL if row["losses"] > row["wins"] else GREY_FILL
         record = f"{row['wins']}-{row['losses']}" + (f" (+{row['other']} other)" if row["other"] else "")
-        paste = row.get("paste") or f"({row.get('paste_note') or 'not enough revealed'})"
+        paste = row.get("importable") or row.get("paste") or f"({row.get('paste_note') or 'not enough revealed'})"
+        evidence = f"{row['import_note']}\n\n{row['paste']}" if row.get("importable") else None
         values = [row["players"], ", ".join(row["alts"]), row["games"], record] + [None] * SLOTS + (
-            [row.get("link")] if linked else []) + [paste, row["revealed"], "\n".join(row["variants"])]
+            [row.get("link")] if linked else []) + [paste] + ([evidence] if importable else []) + [
+                row["revealed"], "\n".join(row["variants"])]
         if library:
             values.append(row.get("library") or "no match")
         for col, value in enumerate(values, 1):

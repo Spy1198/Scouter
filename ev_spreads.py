@@ -1,7 +1,8 @@
 """Known competitive spreads per Pokemon, used only to RANK the "most likely" answer of ev_solve.
 
 ev_spreads.json is built by tools/build_ev_spreads.py from Smogon's public sets and sample teams (pkmn.github.io/smogon).
-It is not the private team library. Nothing here narrows a feasible range or fills a stat that has no evidence.
+It is not the private team library. Nothing here narrows a feasible range. (Gaps of the importable paste are filled by
+paste_fill, from the same public data.)
 """
 from __future__ import annotations
 

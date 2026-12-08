@@ -49,6 +49,14 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("link", rows[0])
 
+    def test_the_importable_team_is_what_gets_uploaded(self):
+        calls = []
+        pokepaste.add_links([_row("// INFERRED\nSkarmory", importable="Skarmory @ Leftovers", import_note="filled: item")],
+                            None, _poster(calls))
+        self.assertEqual((calls[0][1]["paste"], calls[0][1]["notes"]), ("Skarmory @ Leftovers", "filled: item"))
+        pokepaste.add_links([_row("// EVs not worked out", importable="Skarmory")], None, _poster(calls))
+        self.assertEqual(len(calls), 1)
+
     def test_unfinished_paste_is_not_uploaded(self):
         calls = []
         pokepaste.add_links([_row("// EVs not worked out (time limit)")], None, _poster(calls))
@@ -80,6 +88,17 @@ class WiringTests(unittest.TestCase):
         cell = ws.cell(row=2, column=heads.index("pokepaste") + 1)
         self.assertEqual(cell.hyperlink.target, row["link"])
         self.assertEqual(ws.cell(row=2, column=heads.index("paste (inferred)") + 1).value, "Skarmory")
+
+    def test_sheet_shows_the_importable_team_and_its_evidence(self):
+        row = {"players": "Alice", "alts": ["Alice"], "games": 1, "wins": 1, "losses": 0, "other": 0,
+               "paste": "// evidence", "importable": "Skarmory @ Leftovers", "import_note": "filled: item",
+               "revealed": "", "variants": [], "members": []}
+        wb = Workbook()
+        team_finder.add_sheet(wb, {"rows": [row]})
+        ws = wb[team_finder.SHEET]
+        heads = [c.value for c in ws[1]]
+        self.assertEqual(ws.cell(row=2, column=heads.index("paste (importable)") + 1).value, row["importable"])
+        self.assertIn("// evidence", ws.cell(row=2, column=heads.index("filled in / EV evidence") + 1).value)
 
     def test_runner_asks_for_links(self):
         with open(scout_runner.__file__, encoding="utf-8") as fh:

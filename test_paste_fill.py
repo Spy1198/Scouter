@@ -1,0 +1,69 @@
+"""The importable paste: what the replays showed is kept, every gap is filled and listed."""
+import collections
+import unittest
+
+import paste_fill
+import test_support  # noqa: F401  (stdin guard)
+
+
+def member(species, moves=(), item=None, ability=None, tera=None, hurt=False):
+    count = lambda *values: collections.Counter(v for v in values if v)
+    return {"species": species, "family": species.lower(), "moves": count(*moves), "items": count(item),
+            "abilities": count(ability), "teras": count(tera), "hurt_by_hazards": hurt}
+
+
+def parts(text):
+    lines = text.split("\n")
+    return lines, [x[2:] for x in lines if x.startswith("- ")]
+
+
+class PasteFillTests(unittest.TestCase):
+    def test_seen_things_are_kept_and_the_rest_is_filled(self):
+        text, filled = paste_fill.fill_set(member("Dragonite", ["Extreme Speed"], item="Lum Berry"), None, 9, "gen9ou")
+        lines, moves = parts(text)
+        self.assertEqual(lines[0], "Dragonite @ Lum Berry")
+        self.assertEqual((moves[0], len(set(moves))), ("Extreme Speed", 4))
+        for start in ("Ability: ", "Tera Type: ", "EVs: "):
+            self.assertTrue(any(x.startswith(start) for x in lines), start)
+        self.assertTrue(any(x.endswith(" Nature") for x in lines))
+        self.assertIn("3 moves", filled)
+        self.assertIn("EVs and nature", filled)
+        self.assertNotIn("item", filled)
+        self.assertNotIn("//", text)
+
+    def test_the_solvers_spread_is_used(self):
+        solution = {"spread": {"hp": 248, "atk": 0, "def": 252, "spa": 0, "spd": 8, "spe": 0}, "spread_nature": "Bold"}
+        text, filled = paste_fill.fill_set(member("Toxapex"), solution, 9, "gen9ou")
+        self.assertIn("EVs: 248 HP / 252 Def / 8 SpD\nBold Nature", text)
+        self.assertNotIn("EVs and nature", filled)
+
+    def test_items_the_replays_rule_out_are_not_filled(self):
+        text, _ = paste_fill.fill_set(member("Dragonite", hurt=True), None, 9, "gen9ou")
+        self.assertNotIn("Heavy-Duty Boots", text)
+        sets = [(0.0, {"items": ["Assault Vest", "Choice Band", "Leftovers"]})]
+        self.assertEqual(paste_fill._item(9, member("Dragonite"), sets, ["Dragon Dance"]), "Leftovers")
+
+    def test_battle_only_ability_is_not_written(self):
+        text, _ = paste_fill.fill_set(member("Ogerpon-Wellspring", ability="Embody Aspect (Wellspring)"), None, 9,
+                                      "gen9ou")
+        self.assertIn("Ability: Water Absorb", text)
+        self.assertIn("Tera Type: Water", text)
+
+    def test_hidden_power_gets_its_type_and_ivs(self):
+        text, _ = paste_fill.fill_set(member("Zapdos", ["Hidden Power"]), None, 7, "gen7ou")
+        self.assertRegex(text, r"- Hidden Power \w+")
+        self.assertRegex(text, r"IVs: ")
+
+    def test_unknown_species_still_imports(self):
+        text, filled = paste_fill.fill_set(member("Notamon", ["Tackle"]), None, 9, "gen9ou")
+        self.assertIn("- Tackle", text)
+        self.assertIn("only 1 moves known (no published set)", filled)
+
+    def test_team_note_lists_the_filled_parts(self):
+        text, note = paste_fill.team_export([member("Dragonite"), member("Toxapex")], None, 9, "gen9ou")
+        self.assertEqual(text.count("Ability: "), 2)
+        self.assertIn("Dragonite: item", note)
+
+
+if __name__ == "__main__":
+    unittest.main()

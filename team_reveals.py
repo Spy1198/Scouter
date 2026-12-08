@@ -53,6 +53,29 @@ _SLOT = re.compile(r"^(p[12])([a-d])?: (.*)$")
 _OF_HOLDS = ("-damage", "-status", "-weather", "-fieldstart")  # "[from] ability/item: X|[of] mon": that mon has it
 
 
+# Lines by which a switch-in is over: any entry-hazard damage it was going to take has been printed.
+_ENTRY_OVER = frozenset(("move", "cant", "turn", "upkeep", "win", "tie"))
+_BOOTS_GEN = 8
+
+
+def _hazard_must_hurt(hazards: set, member: "Member", gen: int) -> bool:
+    """Would one of these entry hazards certainly damage a switch-in without Heavy-Duty Boots or Magic Guard?"""
+    if "stealthrock" in hazards:
+        return True
+    if "spikes" not in hazards:
+        return False
+    import ev_infer                      # species types and abilities; only needed for Spikes
+    try:
+        types = ev_infer.species_info(gen, member.species)[1]
+    except ev_infer.Unsupported:
+        return False
+    if member.terastallized and member.terastallized != "Stellar":
+        types = (member.terastallized,)
+    levitates = ("Levitate" in ev_infer.species_abilities(gen, member.species)
+                 and to_id(member.ability) in ("", "levitate"))
+    return "Flying" not in types and not levitates
+
+
 def _tags(parts: List[str]) -> Dict[str, str]:
     out = {}
     for p in parts:
@@ -72,6 +95,9 @@ class Member:
         self.item: Optional[str] = None
         self.ability: Optional[str] = None
         self.tera: Optional[str] = None
+        self.terastallized: Optional[str] = None
+        self.dodged_hazards = False    # switched into hazards unhurt: Heavy-Duty Boots or Magic Guard
+        self.hurt_by_hazards = False   # took hazard damage holding its own item: not Heavy-Duty Boots
         self.item_changed = False      # from now on a seen item is not the one it was sent in with
         self.ability_changed = False
         self.mega = False
@@ -80,7 +106,8 @@ class Member:
 
     def to_dict(self) -> Dict[str, Any]:
         return {"species": self.species, "brought": self.brought, "moves": list(self.moves), "item": self.item,
-                "ability": self.ability, "tera": self.tera}
+                "ability": self.ability, "tera": self.tera, "dodged_hazards": self.dodged_hazards,
+                "hurt_by_hazards": self.hurt_by_hazards}
 
 
 class _Side:
@@ -88,6 +115,7 @@ class _Side:
         self.members: List[Member] = []
         self.nicks: Dict[str, Member] = {}
         self.active: Dict[str, Member] = {}
+        self.hazards: set = set()
 
     def member_for(self, species: str) -> Member:
         fam = family(species)
@@ -107,6 +135,8 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
     sides = {"p1": _Side(), "p2": _Side()}
     stint: Dict[str, Dict[str, Any]] = {}   # slot -> what was seen since it switched in (Illusion moves it)
     z_pending: set = set()
+    entering: Dict[str, Member] = {}        # slot -> switched into hazards that have not hurt it (yet)
+    gen, magic_room = 0, False
     swap_clean: set = set()                 # in the current Trick: members that still held their own item
 
     def mon(text: str) -> Optional[Member]:
@@ -142,6 +172,13 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
         other = sides["p2" if side_name == "p1" else "p1"]
         return next(iter(other.active.values()), None) if len(other.active) == 1 else None
 
+    def entry_over() -> None:
+        for slot_key, member in entering.items():
+            illusion = any(family(m.species).startswith(("zoroark", "zorua")) for m in sides[slot_key[:2]].members)
+            if member.item is None and not member.item_changed and not magic_room and not illusion:
+                member.dodged_hazards = True
+        entering.clear()
+
     for line in log_text.split("\n"):
         if not line.startswith("|"):
             continue
@@ -150,6 +187,17 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
         if cmd == "player" and len(args) >= 2 and args[0] in sides and args[1]:
             players[args[0]] = args[1]
             continue
+        if cmd in _ENTRY_OVER:
+            entry_over()
+        if cmd == "gen" and args and args[0].isdigit():
+            gen = int(args[0])
+        elif cmd in ("-fieldstart", "-fieldend") and args and to_id(args[0].split(":")[-1]) == "magicroom":
+            magic_room = cmd == "-fieldstart"
+        elif cmd == "-swapsideconditions":
+            sides["p1"].hazards, sides["p2"].hazards = sides["p2"].hazards, sides["p1"].hazards
+        elif cmd in ("-sidestart", "-sideend") and len(args) >= 2 and args[0][:2] in sides:
+            hazard = to_id(args[1].split(":")[-1])
+            (sides[args[0][:2]].hazards.add if cmd == "-sidestart" else sides[args[0][:2]].hazards.discard)(hazard)
         if cmd == "poke" and len(args) >= 2 and args[0] in sides:
             sides[args[0]].member_for(args[1].split(",")[0])
             continue
@@ -182,11 +230,19 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
                 member.species = strip_battle_forme(species)    # the log now shows the exact forme
             side.active[letter] = member
             side.nicks[nick] = member
+            if cmd != "replace":
+                entering.pop(side_name + letter, None)
+                if gen >= _BOOTS_GEN and _hazard_must_hurt(side.hazards, member, gen):
+                    entering[side_name + letter] = member
             continue
 
         tags = _tags(args)
         member = mon(args[0])
         source = tags.get("from", "")
+        if cmd == "-damage" and to_id(source) in ("stealthrock", "spikes"):
+            entering.pop((slot.group(1) + (slot.group(2) or "a")) if slot else "", None)
+            if member is not None and not member.item_changed and not magic_room:
+                member.hurt_by_hazards = True
         of = mon(tags.get("of", ""))
         of_key = ""
         of_slot = _SLOT.match(tags.get("of", ""))
@@ -194,7 +250,9 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
             of_key = of_slot.group(1) + (of_slot.group(2) or "")
 
         # "[from] ability: X" / "[from] item: Y" on any line names a holder
-        if source.startswith(("ability:", "item:")) and cmd not in ("-item", "-ability", "move"):
+        # (not a Pickpocket/Magician victim's "-enditem": the ability is the thief's, and the "-item" line names it)
+        stolen = cmd == "-enditem" and to_id(source.split(":")[-1]) in ("pickpocket", "magician")
+        if source.startswith(("ability:", "item:")) and cmd not in ("-item", "-ability", "move") and not stolen:
             kind, value = source.split(":", 1)
             if of is not None and (cmd in _OF_HOLDS or cmd == "-start"):   # -start: Cursed Body disables the foe
                 see(of, kind, value, of_key)
@@ -225,7 +283,7 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
         elif cmd == "-end" and member is not None and len(args) >= 2 and args[1] == "Dynamax":
             member.dynamaxed = False
         elif cmd == "-terastallize" and member is not None and len(args) >= 2:
-            member.tera = args[1].strip()
+            member.tera = member.terastallized = args[1].strip()
         elif cmd == "-mega" and member is not None and len(args) >= 3:
             see(member, "item", args[2], key)
             member.mega = True
@@ -283,5 +341,6 @@ def extract_reveals(log_text: str) -> Optional[Dict[str, Any]]:
                 if of is not None:
                     of.ability_changed = True
 
+    entry_over()
     return {"players": players, "p1": [m.to_dict() for m in sides["p1"].members],
             "p2": [m.to_dict() for m in sides["p2"].members]}

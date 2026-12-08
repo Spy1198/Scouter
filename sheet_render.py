@@ -149,11 +149,13 @@ def layout_team_finder(ws) -> None:
 
     head = {str(c.value): c.column for c in ws[1] if c.value}
     mons = [head[f"mon {i}"] for i in range(1, 7) if f"mon {i}" in head]
-    paste_col, revealed_col = head.get("paste (inferred)"), head.get("revealed only")
+    paste_col = head.get("paste (importable)") or head.get("paste (inferred)")
+    revealed_col = head.get("revealed only")
     if not mons or not paste_col or not revealed_col:
         return
     for name, column in head.items():
-        if name in ("players", "paste (inferred)", "revealed only", "library match"):
+        if name in ("players", "paste (importable)", "filled in / EV evidence", "paste (inferred)", "revealed only",
+                    "library match"):
             ws.column_dimensions[get_column_letter(column)].hidden = True
     for column in mons:
         ws.column_dimensions[get_column_letter(column)].width = _MON_WIDTH

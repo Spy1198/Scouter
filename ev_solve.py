@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 10
+VERSION = 11
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -704,6 +704,7 @@ class Solver:
                         best = (total, name, dict(evs, hp=EVS[h]))
         if best is None:
             return None
+        self.spread_nature = self.published_nature if published else best[1]   # goes with the whole spread
         return (best[1] if len(by_nature) == 1 else None), (published or best[2])
 
     def _published(self) -> Optional[Dict[str, int]]:
@@ -727,6 +728,7 @@ class Solver:
                 fitting.append((score, nature))
                 if best is None or score > best[0]:
                     best = (score, evs, nature)
+        self.published_nature = best[2] if best else None
         if best is None:
             return None
         # how much of the weight of all fitting published spreads goes with the chosen spread's nature
@@ -873,7 +875,9 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
         out[fam] = {"species": species, "ranges": ranges, "counts": dict(solver.counts), "allowed": solver.allowed(),
                     "nature": picked[0] if picked else None,
                     "nature_guess": solver.guess if picked and not picked[0] else None,
-                    "evs": {s: picked[1][s] for s in known} if picked else {}}
+                    "evs": {s: picked[1][s] for s in known} if picked else {},
+                    "spread": dict(picked[1]) if picked else None,       # all six, for the importable paste
+                    "spread_nature": solver.spread_nature if picked else None}
     return out
 
 

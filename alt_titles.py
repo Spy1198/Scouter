@@ -75,6 +75,9 @@ def former_name_candidates(html_pages: Iterable[str], target: str) -> Dict[str, 
     return counts
 
 
+_URL_THREAD_ID = re.compile(r"\.(\d+)(?=/)")   # ".../some-thread.3712345/page-2"
+
+
 def load_target_pages(db_path: str, target: str) -> List[str]:
     """Cached HTML of the threads the target posted in (read-only connection)."""
     target_id = to_id(strip_clan_tag(target or ""))
@@ -89,13 +92,18 @@ def load_target_pages(db_path: str, target: str) -> List[str]:
         except sqlite3.OperationalError:  # no threads table: no titles known, nothing to leave out
             rows = conn.execute("SELECT DISTINCT thread_id, author FROM posts").fetchall()
         thread_ids = {str(r[0]) for r in rows if r[0] is not None and to_id(strip_clan_tag(r[1] or "")) == target_id}
+        # One pass over the addresses (they come from the index), then only the matching pages are read. A LIKE per
+        # thread would read the whole multi-GB table once for every thread.
+        urls: Dict[str, List[str]] = {tid: [] for tid in thread_ids}
+        for (url,) in conn.execute("SELECT url FROM cached_pages ORDER BY url"):
+            for tid in thread_ids.intersection(_URL_THREAD_ID.findall(url)):
+                urls[tid].append(url)
         pages: List[str] = []
         for tid in sorted(thread_ids):
-            for (content,) in conn.execute(
-                "SELECT content FROM cached_pages WHERE url LIKE ? AND content IS NOT NULL",
-                (f"%.{tid}/%",),
-            ):
-                pages.append(content)
+            for url in urls[tid]:
+                row = conn.execute("SELECT content FROM cached_pages WHERE url = ?", (url,)).fetchone()
+                if row[0] is not None:
+                    pages.append(row[0])
         return pages
     finally:
         conn.close()

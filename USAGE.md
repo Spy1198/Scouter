@@ -58,16 +58,20 @@ Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SC
 
 ## Team Finder and the private team library
 
-Every Excel report has a **Team Finder** sheet: one row per distinct team (same six species), with games, W-L, sprites, what the replays revealed, and variants. "paste (inferred)" is filled only when at least 80% of the team's moves, items and Tera types were revealed.
+Every Excel report has a **Team Finder** sheet: one row per distinct team (same six species), with games, W-L, sprites, what the replays revealed, and variants. "paste (importable)" is filled only when at least 80% of the team's moves, items and Tera types were revealed.
 
-The EVs in that paste are worked out from all of the team's games: HP lost to hits (replays show HP in percent, so as ranges), damage dealt, who moved first, and recovery / chip damage. Under each set:
+That paste is a complete team you can import into Showdown. What the replays showed is kept; everything else is filled from the published Smogon set that best agrees with it (`paste_sets.json`, standard singles tiers; never your library). "filled in / EV evidence" lists what was filled, so treat those parts as guesses.
+
+**Heavy-Duty Boots** are inferred when a Pokemon switches into Stealth Rock (or Spikes, if it is certainly grounded) and takes no damage. If it can have Magic Guard, only once a different ability has been seen.
+
+The EVs are worked out from all of the team's games: HP lost to hits (replays show HP in percent, so as ranges), damage dealt, who moved first, and recovery / chip damage. In the evidence column, under each set:
 
 - `// feasible:` the EV range per stat that fits everything seen. "locked" means narrow, "constrained" means limited but wide. The `EVs:` line is the most likely choice inside those ranges, not a fact.
-- `// no evidence (left blank):` stats nothing limits. No template spread is filled in.
-- The most likely EVs prefer a published Smogon spread of that Pokemon (`ev_spreads.json`, from the public sets and sample teams at pkmn.github.io/smogon) that fits all the evidence; otherwise common EV values. This never changes a feasible range or fills a blank stat. To refresh it: download `sets/gen6..9.json` and `teams/<format>.json` into a folder with `sets/` and `teams/`, then `.venv/bin/python tools/build_ev_spreads.py FOLDER`.
+- `// no evidence (left blank):` stats nothing limits. The importable paste still gets a full spread (a published one that fits the evidence, where there is one).
+- The most likely EVs prefer a published Smogon spread of that Pokemon (`ev_spreads.json`, from the public sets and sample teams at pkmn.github.io/smogon) that fits all the evidence; otherwise common EV values. This never changes a feasible range. To refresh it and `paste_sets.json`: download `sets/gen6..9.json` and `teams/<format>.json` into a folder with `sets/` and `teams/`, then `.venv/bin/python tools/build_ev_spreads.py FOLDER`.
 - A nature is printed when the evidence allows no other. Otherwise, when the published spreads that fit the evidence agree on one (at least 90% of their weight), it is printed and marked `// nature: a guess from published sets`; on held-out sample teams in simulator battles about 9 in 10 such guesses were right. Else no nature line.
 
-**pokepaste column:** reports from the bot and `scout-cli` upload each team that has an inferred paste to pokepast.es and link it next to the team. **Those pastes are public to anyone with the link**; they carry no player name, and nothing from the team library is ever uploaded. An unchanged paste keeps its link (`solver_cache/pokepaste_links.json`). If pokepast.es cannot be reached the report is written without links. `scout.py` run directly uploads only with `--pokepaste`.
+**pokepaste column:** reports from the bot and `scout-cli` upload each team's importable paste to pokepast.es and link it next to the team (what was filled in goes in the paste's notes). **Those pastes are public to anyone with the link**; they carry no player name, and nothing from the team library is ever uploaded. An unchanged paste keeps its link (`solver_cache/pokepaste_links.json`). If pokepast.es cannot be reached the report is written without links. `scout.py` run directly uploads only with `--pokepaste`.
 
 The solver reads hits with Tera, Protosynthesis / Quark Drive, Flash Fire, Supreme Overlord, the Ruin abilities, Ogerpon's masks and Mold Breaker as the replay shows them (Stellar Tera attackers are left out), and works out moves whose power or type depends on the situation (Low Kick, Heavy Slam, Hex, Pursuit, Hidden Power on the receiving end, and others).
 

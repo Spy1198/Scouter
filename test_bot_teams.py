@@ -269,7 +269,8 @@ class Images(unittest.IsolatedAsyncioTestCase):
             ws = openpyxl.load_workbook(out)[TEAM_FINDER]
             self.assertIn("Garchomp\nLeftovers", ws["E2"].value)
             self.assertIn("- Earthquake", ws["E2"].value)
-            self.assertTrue(ws.column_dimensions["K"].hidden and ws.column_dimensions["L"].hidden)
+            for column in "KLM":                     # the paste, its evidence and the revealed-only text
+                self.assertTrue(ws.column_dimensions[column].hidden, column)
 
     @unittest.skipUnless(shutil.which("soffice") and shutil.which("pdftoppm"), "LibreOffice / poppler not installed")
     async def test_renders_to_png(self):
