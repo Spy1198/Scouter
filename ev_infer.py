@@ -833,6 +833,8 @@ def _variants(gen: int, obs: dict, move: dict, physical: bool):
                     opts.append(item)
         if att.get("repeat", 0) >= 1:
             raise Unsupported("attacker may hold Metronome (same move used twice in a row)")
+        if att.get("no_choice"):
+            opts = [o for o in opts if o not in ("Choice Band", "Choice Specs")]
         a_items = _weighted(opts, _ATT_ITEM_PRIOR)
     if dfn.get("item"):
         d_items = [(dfn["item"], 1.0)]
@@ -850,6 +852,8 @@ def _variants(gen: int, obs: dict, move: dict, physical: bool):
                     raise Unsupported(f"defender may hold {item}")
                 if item in SUPPORTED_ITEMS and item not in opts:
                     opts.append(item)
+        if dfn.get("no_vest"):
+            opts = [o for o in opts if o != "Assault Vest"]
         d_items = _weighted(opts, _DEF_ITEM_PRIOR)
     if att.get("item") and _unmodelled("item", att["item"], "a", move, physical):
         raise Unsupported(f"attacker holds {att['item']}")
@@ -1180,7 +1184,7 @@ def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, m
         raise Unsupported("speed boosts unknown or Dynamax")
     if view.get("transformed"):
         raise Unsupported("a transformed Pokemon (its Speed is the copied one)")
-    abilities = [view["ability"]] if view.get("ability") else species_abilities(gen, view["species"])
+    abilities = _abilities_of(gen, view)
     if not abilities:
         raise Unsupported(f"no ability data for {view['species']}")
     for ab in abilities:
@@ -1220,6 +1224,8 @@ def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, m
         item_opts = [([], 1.0)]
     else:
         item_opts = [([], 0.90), ([_frac(1.5)], 0.07), ([_frac(0.5)], 0.03)]
+        if view.get("no_choice"):
+            item_opts = [([], 0.97), ([_frac(0.5)], 0.03)]
     out = []
     for a in ab_opts:
         for it, w in item_opts:
@@ -1230,6 +1236,13 @@ def _speed_options(gen: int, view: dict, snap: dict, side: str, move_cat: str, m
 def _raw_speed_range(gen: int, species: str, level: int) -> Tuple[int, int]:
     base = species_info(gen, species)[0][5]
     return calc_stat(base, 0, 0, level, 0.9), calc_stat(base, 252, 31, level, 1.1)
+
+
+@functools.lru_cache(maxsize=None)
+def _same_spread(base_a: int, base_b: int, level: int) -> frozenset:
+    """(Speed with base_a, Speed with base_b) for every EV, IV and nature."""
+    return frozenset((calc_stat(base_a, ev, iv, level, m), calc_stat(base_b, ev, iv, level, m))
+                     for ev in EV_VALUES for iv in range(32) for m in NATURE_MULTS)
 
 
 def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[int, float]]]:
@@ -1244,8 +1257,7 @@ def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[
     if snap.get("weather_unknown"):
         raise Unsupported("unsupported weather")
     import ev_log
-    if ev_log.base_species(tgt["species"]) != tgt["species"]:
-        raise Unsupported(f"{tgt['species']} is in an alternate forme (its Speed differs from the base forme)")
+    home = ev_log.base_species(tgt["species"])       # the answer is wanted as the base forme's Speed
     tmove, omove = ev["moves"][target_side], ev["moves"][opp_side]
     tm, om = move_info(gen, tmove), move_info(gen, omove)
     if "prio" in tm["flags"] or "prio" in om["flags"]:
@@ -1288,6 +1300,15 @@ def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[
             eff = _eff_speed(raw, t_boost, m)
             total += wt * sum(w for e, w in o_effs if (eff >= e if need_high else eff <= e))
         like[raw] = total
+    if home != tgt["species"]:
+        theirs = species_info(gen, tgt["species"])[0][5]
+        mine = species_info(gen, home)[0][5]
+        if mine != theirs:                       # a Mega: the same EVs, IV and nature give another number
+            moved: Dict[int, float] = {}
+            for here, there in _same_spread(theirs, mine, tgt.get("level", 100)):
+                if here in like:
+                    moved[there] = max(moved.get(there, 0.0), like[here])
+            return frozenset(moved), moved
     return frozenset(ok), like
 
 

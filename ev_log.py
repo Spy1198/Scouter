@@ -69,6 +69,8 @@ class _Mon:
         self.dynamaxed = False
         self.tera = False
         self.tera_type: Optional[str] = None
+        self.no_choice = False        # picked two different moves in one stay: not holding a Choice item
+        self.no_vest = False          # picked a status move: not holding an Assault Vest
 
     def reset_volatile(self):
         self.boosts = {k: 0 for k in STAT_KEYS}
@@ -84,6 +86,7 @@ class _Mon:
         self.autotomized = False         # weight no longer the species' own
         self.fallen = 0                  # Supreme Overlord's count, fixed on switch-in
         self.last_move: Optional[str] = None
+        self.stay_moves: set = set()
         self.repeat = 0                            # consecutive uses of last_move
 
 
@@ -102,6 +105,21 @@ class GameParse:
         self.passive: List[dict] = []
         self.skips: Counter = Counter()
         self.game_skip_reason: Optional[str] = None
+
+
+def _is_status(gen: Optional[int], move: str) -> bool:
+    import ev_infer
+    if gen not in ev_infer.SUPPORTED_GENS:
+        return False
+    try:
+        return ev_infer.move_info(gen, move)["cat"] == "N"
+    except ev_infer.Unsupported:
+        return False
+
+
+# a game with any of these can move items around or hide who is who: nothing is deduced from the moves picked
+_ITEM_SWAPS = ("|Trick|", "|Switcheroo|", "|Embargo|", "|Mimic|", "|Thief|", "|Covet|", "|Bestow|",
+               "ability: Pickpocket", "ability: Magician", "Zoroark", "Zorua")
 
 
 def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
@@ -142,13 +160,17 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         s = _slot(src)
         return get_mon(*s) if s else None
 
+    views: List[Tuple[dict, _Mon]] = []
+
     def view(m: _Mon) -> dict:
-        return {"species": m.species, "level": m.level, "item": m.item, "item_gone": m.item_gone,
+        seen = {"species": m.species, "level": m.level, "item": m.item, "item_gone": m.item_gone,
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
                 "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
                 "forced_grounded": m.forced_grounded, "lifted": m.lifted, "paradox_spe": m.paradox_spe,
                 "paradox": m.paradox, "flash_fire": m.flash_fire, "fallen": m.fallen, "autotomized": m.autotomized, "tera_type": m.tera_type,
                 "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}
+        views.append((seen, m))
+        return seen
 
     def close_ctx():
         nonlocal ctx
@@ -365,6 +387,10 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                                 "game": game_id, "gen": g.gen, "turn": turn, "exact": g.exact_hp,
                                 "first_side": a1["side"], "second_side": a2["side"],
                                 "moves": {a1["side"]: a1["move"], a2["side"]: a2["move"]}, "snap": turn_snap})
+            if att is not None and "from" not in tags and not (att.dynamaxed or att.transformed or att.item_gone) and move != "Struggle" and "Magic Room" not in pseudo:
+                att.stay_moves.add(move)               # a move its player picked
+                att.no_choice = att.no_choice or len(att.stay_moves) > 1
+                att.no_vest = att.no_vest or _is_status(g.gen, move)
             if att is not None:
                 att.glaive = False
                 if move == "Glaive Rush":
@@ -626,6 +652,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     if illusion_seen and (g.observations or g.speed_events):
         g.skips["illusion (Zoroark/Zorua revealed)"] += len(g.observations)
         g.observations, g.speed_events, g.hits, g.passive = [], [], [], []
+    if not any(word in log_text for word in _ITEM_SWAPS):
+        for seen, m in views:
+            seen["no_choice"], seen["no_vest"] = m.no_choice, m.no_vest
     return g
 
 

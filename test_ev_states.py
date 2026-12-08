@@ -100,6 +100,40 @@ class TestLogStates(unittest.TestCase):
         self.assertEqual([h for h in (300, 394, 400, 403, 450) if V.fixed_fits(obs, h)], [394, 400])
 
 
+class TestMovesRuleOutItems(unittest.TestCase):
+    def later(self, *moves):
+        text = LOG.replace("|-enditem|p1a: Valiant|Booster Energy\n", "") + "".join(f"|turn|{n}\n|move|p1a: Valiant|{m}|p2a: Kingambit\n|-damage|p2a: Kingambit|{30 - n}/100\n|\n"
+                             for n, m in enumerate(moves, 2))
+        return ev_log.parse_game(text, game_id="x").hits[0]
+
+    def test_two_moves_in_a_stay_rule_out_choice_items_for_earlier_hits_too(self):
+        self.assertFalse(self.later("Close Combat")["att"]["no_choice"])
+        hit = self.later("Moonblast")
+        self.assertTrue(hit["att"]["no_choice"])
+        items = {i for i, _, _ in E._variants(9, hit, E.move_info(9, "Close Combat"), True)[0]}
+        self.assertNotIn("Choice Band", items)
+
+    def test_status_move_rules_out_assault_vest(self):
+        hit = self.later("Swords Dance")
+        self.assertTrue(hit["att"]["no_vest"])
+        self.assertFalse(hit["dfn"]["no_vest"])
+
+    def test_nothing_is_deduced_when_items_can_move(self):
+        self.assertNotIn("no_choice", self.later("Moonblast", "Trick")["att"])
+
+
+class TestMegaSpeed(unittest.TestCase):
+    def test_a_mega_turn_speaks_about_the_base_forme(self):
+        view = {"species": "Scizor-Mega", "level": 100, "boosts": {}, "item": "Scizorite", "ability": "Technician"}
+        other = {"species": "Snorlax", "level": 100, "boosts": {}, "item": "Leftovers", "ability": "Thick Fat"}
+        event = {"gen": 7, "snap": {"p1": view, "p2": other, "tailwind": {}}, "moves": {"p1": "U-turn", "p2": "Body Slam"},
+                 "first_side": "p2"}
+        possible, _ = E.analyse_order(event, "p1")
+        mega_top = E.calc_stat(30, 252, 31, 100, 1.1)               # Snorlax's fastest
+        for ev, iv, m in ((0, 31, 1.0), (252, 31, 1.1)):
+            self.assertEqual(E.calc_stat(65, ev, iv, 100, m) in possible, E.calc_stat(75, ev, iv, 100, m) <= mega_top)
+
+
 class TestLikelihoodShortcut(unittest.TestCase):
     """Taken.likelihood only looks at the damage values that can match; it must equal looking at all of them."""
 
