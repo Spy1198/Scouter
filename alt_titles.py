@@ -109,5 +109,26 @@ def load_target_pages(db_path: str, target: str) -> List[str]:
         conn.close()
 
 
+_candidates: Dict[tuple, Dict[str, int]] = {}
+
+
+def _stamp(db_path: str) -> Optional[tuple]:
+    """Changes whenever a page or post was added or fetched again (both give a new rowid)."""
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return tuple(conn.execute("SELECT (SELECT max(rowid) FROM cached_pages), (SELECT count(*) FROM posts), "
+                                      "(SELECT max(rowid) FROM posts)").fetchone())
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
 def title_candidates_for_target(db_path: str, target: str) -> Dict[str, int]:
-    return former_name_candidates(load_target_pages(db_path, target), target)
+    """A scout asks this several times for the same name; unchanged data is read once."""
+    stamp = _stamp(db_path)
+    key = (db_path, target, stamp)
+    if stamp is None or key not in _candidates:
+        _candidates[key] = former_name_candidates(load_target_pages(db_path, target), target)
+    return dict(_candidates[key])

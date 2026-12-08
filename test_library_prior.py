@@ -46,6 +46,19 @@ def paste(teams, sol, fmt="gen8ou"):
     return P.apply({"rows": [row]}, teams)["rows"][0]["paste"]
 
 
+class Importable(unittest.TestCase):
+    def test_gaps_come_from_the_library_and_the_report_is_marked_private(self):
+        sets = [mon("Melmetal", "Careful", BULKY, moves=("Protect", "Earthquake", "Toxic", "Body Press"))] * 6
+        row = {"format": "gen8ou", "gen": 8, "members": [member(items=())], "solution": {}, "paste": "solver paste",
+               "library_matches": 0}
+        row["solution"] = {family("Melmetal"): solution()}
+        out = P.apply({"rows": [row]}, lib(sets))["rows"][0]
+        self.assertIn("Melmetal @ Leftovers", out["importable"])
+        self.assertIn("- Body Press", out["importable"])
+        self.assertIn("Careful Nature", out["importable"])
+        self.assertTrue(out["import_note"].startswith("PRIVATE"))
+
+
 class Prior(unittest.TestCase):
     teams = lib([mon("Melmetal", "Careful", BULKY)] * 10 + [mon("Melmetal", "Jolly", FAST)] * 5
                 + [mon("Melmetal", "Adamant", FAST, item="Choice Band"), mon("Melmetal", "Bold", {})]

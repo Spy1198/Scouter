@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+import item_clues
 from team_reveals import extract_reveals, family, strip_battle_forme, to_id
 
 logger = logging.getLogger("scout.team_finder")
@@ -44,12 +45,14 @@ def _entry_to_member(entry: Dict[str, Any]) -> Dict[str, Any]:
 def game_team(match: Dict[str, Any], fetch_log: Callable[[str], Optional[str]]) -> List[Dict[str, Any]]:
     """The scouted side of one game, as the log showed it."""
     rid = match.get("replay_id")
-    reveals = extract_reveals(fetch_log(rid)) if rid else None
+    log = fetch_log(rid) if rid else None
+    reveals = extract_reveals(log) if log else None
     if reveals:
         wanted = to_id(match.get("player"))
         side = next((s for s, name in reveals["players"].items() if to_id(name) == wanted), None)
         if side:
-            return reveals[side]
+            ruled_out = item_clues.not_items(log)[side]
+            return [dict(m, not_items=ruled_out.get(family(m["species"]), set())) for m in reveals[side]]
     return [_entry_to_member(e) for e in match.get("target_team") or [] if isinstance(e, dict) and e.get("species")]
 
 
@@ -81,12 +84,13 @@ def aggregate(games: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
             agg = members.setdefault(key, {"species": mon["species"], "family": key, "seen_in": 0,
                                            "moves": collections.Counter(), "items": collections.Counter(),
                                            "abilities": collections.Counter(), "teras": collections.Counter(),
-                                           "formes": set(), "hurt_by_hazards": False})
+                                           "formes": set(), "hurt_by_hazards": False, "not_items": set()})
             if mon.get("brought"):
                 agg["seen_in"] += 1
                 agg["formes"].add(mon["species"])
                 agg["species"] = mon["species"]
             agg["hurt_by_hazards"] |= bool(mon.get("hurt_by_hazards"))
+            agg["not_items"] |= set(mon.get("not_items") or ())
             agg["moves"].update(mon.get("moves") or [])
             for field_, counter in (("item", "items"), ("ability", "abilities"), ("tera", "teras")):
                 if mon.get(field_):
@@ -137,21 +141,38 @@ def revealed_set(m: Dict[str, Any]) -> str:
 def inferred_paste(row: Dict[str, Any], matches: List[Dict[str, Any]], fetch_log: Callable[[str], Optional[str]],
                    cache_dir: Optional[str] = None, deadline: Optional[float] = None,
                    solution: Optional[Dict[str, Any]] = None) -> str:
-    """The paste with its evidence notes, EVs solved from the team's games (ev_solve), or "" for a generation the
-    calculator lacks. Also sets row["importable"] (the complete team, gaps filled) and row["import_note"]."""
+    """The paste with its evidence notes, EVs solved from the team's games (ev_solve; gens 1-5 are not solved), or ""
+    for an unknown generation. Also sets row["importable"] (the complete team, gaps filled) and row["import_note"]."""
     import ev_infer
     import ev_solve
+    import paste_fill
     if row["gen"] not in ev_infer.SUPPORTED_GENS:
-        return ""
+        if not 1 <= row["gen"] < min(ev_infer.SUPPORTED_GENS):
+            return ""
+        row["importable"], row["import_note"] = paste_fill.team_export(row["members"], None, row["gen"], row["format"])
+        return "\n\n".join([ev_solve.HEADER, f"// EVs are not calculated for gen {row['gen']}"]
+                             + [ev_solve.set_text(m, None) for m in row["members"]])
     if solution is None:
         solution = ev_solve.team_solution(row["gen"], row["members"], matches, fetch_log, cache_dir, deadline)
-    import paste_fill
     row["importable"], row["import_note"] = paste_fill.team_export(row["members"], solution, row["gen"], row["format"])
     if solution is None:                        # out of time before this team: the sets, with no EVs at all
         return "\n\n".join([ev_solve.HEADER, "// EVs not worked out (time limit); a later run will add them"]
                              + [ev_solve.set_text(m, None, row["gen"]) for m in row["members"]])
     row["solution"] = solution                  # not shown by itself; scout-cli's private report builds on it
     return ev_solve.team_paste(row["members"], solution, row["gen"])
+
+
+def add_habits(rows: List[Dict[str, Any]]) -> None:
+    """For each Pokemon: the items the same player's OTHER teams of the format showed on it (paste_fill uses them)."""
+    seen: Dict[Any, List[Any]] = collections.defaultdict(list)
+    for i, row in enumerate(rows):
+        for m in row["members"]:
+            seen[(row["format"], m["family"])].append((i, set(m["items"])))
+    for i, row in enumerate(rows):
+        for m in row["members"]:
+            others = [items for j, items in seen[(row["format"], m["family"])] if j != i]
+            counts = collections.Counter(item for items in others for item in items)
+            m["habit_items"] = {item: n / len(others) for item, n in counts.items()}
 
 
 def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]],
@@ -191,20 +212,24 @@ def build(results: Dict[str, Any], fetch_log: Callable[[str], Optional[str]],
         rows.append(row)
     rows.sort(key=lambda r: r["last"], reverse=True)
     rows.sort(key=lambda r: r["games"], reverse=True)      # stable: most recent first among equals
+    add_habits(rows)
     deadline = time.monotonic() + SOLVE_SECONDS            # one budget for the report; most used teams go first
     to_solve.sort(key=lambda item: -item[0]["games"])
     ready: Dict[int, Dict[str, Any]] = {}
     try:
+        import ev_infer
         import ev_solve
-        ready = ev_solve.solve_together([(row["gen"], row["members"], matches) for row, matches in to_solve],
-                                        fetch_log, cache_dir, deadline)
+        solvable = [i for i, (row, _) in enumerate(to_solve) if row["gen"] in ev_infer.SUPPORTED_GENS]
+        solved = ev_solve.solve_together([(to_solve[i][0]["gen"], to_solve[i][0]["members"], to_solve[i][1])
+                                          for i in solvable], fetch_log, cache_dir, deadline)
+        ready = {solvable[k]: value for k, value in solved.items()}
     except Exception as exc:
         logger.warning("EV inference failed side by side: %s", type(exc).__name__)
     for index, (row, matches) in enumerate(to_solve):
         try:
             row["paste"] = inferred_paste(row, matches, fetch_log, cache_dir, deadline, ready.get(index))
             if not row["paste"]:
-                row["paste_note"] = f"EV inference does not support gen {row['gen']}"
+                row["paste_note"] = f"no paste for gen {row['gen']}"
         except Exception as exc:   # inference is an extra: it must never cost the sheet
             logger.warning("EV inference failed for a team: %s", type(exc).__name__)
             row["paste_note"] = "EV inference failed"

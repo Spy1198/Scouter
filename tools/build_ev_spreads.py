@@ -1,7 +1,8 @@
-"""Builds ev_spreads.json and paste_sets.json from Smogon's public data, downloaded beforehand (this tool does not use the network).
+"""Builds ev_spreads.json, paste_sets.json and paste_usage.json from Smogon's public data, downloaded beforehand (this tool does not use the network).
 
 Usage: python tools/build_ev_spreads.py DOWNLOAD_DIR [--holdout]
-  DOWNLOAD_DIR/sets/gen6.json ... gen9.json       https://pkmn.github.io/smogon/data/sets/genN.json
+  DOWNLOAD_DIR/sets/gen1.json ... gen9.json       https://pkmn.github.io/smogon/data/sets/genN.json
+  DOWNLOAD_DIR/stats/<format>.json                https://pkmn.github.io/smogon/data/stats/<format>.json
   DOWNLOAD_DIR/teams/<format>.json                https://pkmn.github.io/smogon/data/teams/<format>.json
 --holdout leaves out every second sample team of each file, so those can be used to score the solver.
 """
@@ -20,7 +21,8 @@ import ev_spreads  # noqa: E402
 import paste_fill  # noqa: E402
 from team_reveals import to_id  # noqa: E402
 
-GENS = (6, 7, 8, 9)
+GENS = (6, 7, 8, 9)              # EV spreads: the generations the calculator handles
+SET_GENS = tuple(range(1, 10))   # whole sets and usage numbers: every generation a paste is made for
 # Level 5 and doubles-style formats build spreads differently from the singles games being scouted.
 SKIP = re.compile(r"lc|littlecup|doubles|vgc|1v1|2v2|triples|rotation|battlestadium|bss")
 
@@ -62,7 +64,7 @@ def _add(table, gen, species, entry, weight):
         row[2] |= items
 
 
-def _add_set(table, gen, species, fmt, entry):
+def _add_set(table, gen, species, fmt, entry, mates):
     """One whole set or team member, for filling the gaps of an inferred paste (paste_fill)."""
     if fmt not in STANDARD:
         return
@@ -76,7 +78,7 @@ def _add_set(table, gen, species, fmt, entry):
             evs = {s: min(252, int(spread[s])) // 4 * 4 for s in ev_spreads.STATS if spread.get(s)}
             if sum(evs.values()) <= 508:
                 pairs.append((nature, evs))
-    if not slots or not pairs:
+    if not slots or (gen >= 3 and not pairs):
         return
     names = lambda key: [v for v in _flat(_list(entry.get(key))) if isinstance(v, str) and v]
     ivs = next((v for v in _list(entry.get("ivs")) if isinstance(v, dict)), {})
@@ -84,27 +86,63 @@ def _add_set(table, gen, species, fmt, entry):
     row = table[gen][ev_spreads.species_key(species)][key]
     row[0] += 1
     row[1].add(fmt)
+    row[2] |= mates
 
 
 def build_sets(source: str, holdout: bool = False) -> dict:
     table = collections.defaultdict(lambda: collections.defaultdict(
-        lambda: collections.defaultdict(lambda: [0, set()])))
-    for gen, species, fmt, entry in _entries(source, holdout):
-        _add_set(table, gen, species, fmt, entry)
-    return {str(gen): {species: [[w, sorted(formats), *json.loads(key)] for key, (w, formats) in sorted(rows.items())]
+        lambda: collections.defaultdict(lambda: [0, set(), set()])))
+    for gen, species, fmt, entry, mates in _entries(source, holdout, SET_GENS):
+        _add_set(table, gen, species, fmt, entry, mates)
+    return {str(gen): {species: [[w, sorted(formats), *json.loads(key), sorted(mates)]
+                                 for key, (w, formats, mates) in sorted(rows.items())]
                        for species, rows in sorted(by_species.items())}
             for gen, by_species in sorted(table.items())}
 
 
-def _entries(source: str, holdout: bool):
-    """(gen, species, format without "genN", set) for every published set and sample team member."""
-    for gen in GENS:
+def _top(values, least, most):
+    """{name: percent} of the common ones."""
+    if not isinstance(values, dict):
+        return {}
+    ranked = sorted(values.items(), key=lambda kv: -kv[1])[:most]
+    return {k: round(v * 100) for k, v in ranked if v >= least and k and k != "Nothing"}
+
+
+def build_usage(source: str) -> dict:
+    """What Smogon's usage statistics say each Pokemon of a tier usually runs."""
+    out = collections.defaultdict(dict)
+    for path in sorted(glob.glob(os.path.join(source, "stats", "gen*.json"))):
+        found = re.match(r"gen(\d)([a-z]+)\.json$", os.path.basename(path))
+        if not found or found.group(2) not in STANDARD:
+            continue
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        table = {}
+        for species, row in (data.get("pokemon") or {}).items():
+            if (row.get("usage") or {}).get("weighted", 0) < 0.002:
+                continue
+            spreads = []
+            for text, share in sorted((row.get("spreads") or {}).items(), key=lambda kv: -kv[1])[:3]:
+                nature, _, evs = text.partition(":")
+                values = [int(x) for x in evs.split("/")] if evs else []
+                if len(values) == 6:
+                    spreads.append([nature, values, round(share * 100)])
+            table[ev_spreads.species_key(species)] = {
+                "i": _top(row.get("items"), 0.02, 10), "m": _top(row.get("moves"), 0.04, 14),
+                "a": _top(row.get("abilities"), 0.02, 4), "t": _top(row.get("teraTypes"), 0.04, 6), "s": spreads}
+        out[found.group(1)][found.group(2)] = table
+    return dict(out)
+
+
+def _entries(source: str, holdout: bool, gens=GENS):
+    """(gen, species, format without "genN", set, teammates) for every published set and sample team member."""
+    for gen in gens:
         with open(os.path.join(source, "sets", f"gen{gen}.json"), encoding="utf-8") as fh:
             for species, formats in json.load(fh).items():
                 for fmt, sets in formats.items():
                     if not SKIP.search(fmt):
                         for entry in sets.values():
-                            yield gen, species, fmt, entry
+                            yield gen, species, fmt, entry, set()
         for path in sorted(glob.glob(os.path.join(source, "teams", f"gen{gen}*.json"))):
             if SKIP.search(os.path.basename(path)):
                 continue
@@ -114,14 +152,17 @@ def _entries(source: str, holdout: bool):
             for index, team in enumerate(teams):
                 if holdout and index % 2:
                     continue
-                for entry in team.get("data") or []:
-                    yield gen, entry.get("species", ""), fmt, entry
+                members = team.get("data") or []
+                keys = {ev_spreads.species_key(m.get("species", "")) for m in members}
+                for entry in members:
+                    mine = ev_spreads.species_key(entry.get("species", ""))
+                    yield gen, entry.get("species", ""), fmt, entry, keys - {mine}
 
 
 def build(source: str, holdout: bool = False) -> dict:
     table = collections.defaultdict(lambda: collections.defaultdict(
         lambda: collections.defaultdict(lambda: [0.0, set(), set()])))
-    for gen, species, _, entry in _entries(source, holdout):
+    for gen, species, _, entry, _mates in _entries(source, holdout):
         _add(table, gen, species, entry, 1.0)
     return {str(gen): {species: [[n, list(evs), round(w, 2), sorted(moves), sorted(items)]
                                  for (n, evs), (w, moves, items) in sorted(rows.items())]
@@ -139,3 +180,6 @@ if __name__ == "__main__":
     with open(paste_fill.PATH, "w", encoding="utf-8") as fh:
         json.dump(build_sets(sys.argv[1], "--holdout" in sys.argv[2:]), fh, separators=(",", ":"), sort_keys=True)
     print(paste_fill.PATH, os.path.getsize(paste_fill.PATH), "bytes")
+    with open(paste_fill.USAGE_PATH, "w", encoding="utf-8") as fh:
+        json.dump(build_usage(sys.argv[1]), fh, separators=(",", ":"), sort_keys=True)
+    print(paste_fill.USAGE_PATH, os.path.getsize(paste_fill.USAGE_PATH), "bytes")

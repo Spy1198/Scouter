@@ -318,10 +318,15 @@ def species_bound_items(gen: int) -> Dict[str, List[str]]:
     return {item: v["users"] for item, v in _raw()["users"].items() if gen in v["gens"]}
 
 
-def _check_supported(mon: Mon, role: str) -> None:
+def _off_type_berry(item: Optional[str], move_type: Optional[str]) -> bool:
+    """A resist berry only weakens a hit of its own type (a Hidden Power's real type is not the listed Normal)."""
+    return item in _RESIST_BERRIES and move_type not in (_RESIST_BERRIES[item], "Normal", None)
+
+
+def _check_supported(mon: Mon, role: str, move_type: Optional[str] = None) -> None:
     """role: 'a' (this mon is the attacker) or 'd' (the defender)."""
     tag = item_roles().get(mon.item or "")
-    if tag and role in tag and mon.item not in SUPPORTED_ITEMS and mon.item not in HARMLESS_ITEMS:
+    if tag and role in tag and not _off_type_berry(mon.item, move_type) and mon.item not in SUPPORTED_ITEMS and mon.item not in HARMLESS_ITEMS:
         raise Unsupported(f"{'attacker' if role == 'a' else 'defender'} item {mon.item} affects damage and is not modelled")
     tag = ability_roles().get(mon.ability or "")
     if tag and role in tag and mon.ability not in SUPPORTED_ABILITIES | HARMLESS_ABILITIES | STATE_ABILITIES:
@@ -409,7 +414,7 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
     if atk.ability in _MOLD_BREAKERS and dfn.ability in _raw()["breakable"]:
         dfn = dataclasses.replace(dfn, ability=None)
     _check_supported(atk, "a")
-    _check_supported(dfn, "d")
+    _check_supported(dfn, "d", _move_table(gen).get(move, [None, None])[1])
     for mon in (atk, dfn):
         if mon.species.startswith(("Arceus", "Silvally")):
             raise Unsupported(f"{mon.species}: type depends on a plate/memory not visible here")
@@ -425,6 +430,8 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         bad = bad - {"defstat"}
     if move == "Body Press":
         bad = bad - {"offstat"}
+    if move == "Tera Blast" and not atk.tera:            # without Terastallizing: a plain Normal special move
+        bad = bad - {"cb", "special"}
     if bad:
         raise Unsupported(f"{move} has variable damage ({','.join(sorted(bad))})")
     # always-crit moves (Frost Breath...) still do not crit through Battle Armor / Shell Armor: the log's own crit flag decides
@@ -739,12 +746,21 @@ def _attacker_ability_matters(name: str, move: dict, physical: bool, obs: dict) 
     return True
 
 
+_RESIST_BERRIES = {b + " Berry": t for b, t in (
+    ("Occa", "Fire"), ("Passho", "Water"), ("Wacan", "Electric"), ("Rindo", "Grass"), ("Yache", "Ice"),
+    ("Chople", "Fighting"), ("Kebia", "Poison"), ("Shuca", "Ground"), ("Coba", "Flying"), ("Payapa", "Psychic"),
+    ("Tanga", "Bug"), ("Charti", "Rock"), ("Kasib", "Ghost"), ("Haban", "Dragon"), ("Colbur", "Dark"),
+    ("Babiri", "Steel"), ("Roseli", "Fairy"))}
+
+
 def _unmodelled(kind: str, name: str, role: str, move: dict, physical: bool, obs: Optional[dict] = None) -> bool:
     """True when this item/ability may change THIS hit's damage and the calculator does not model it."""
     tags = (item_roles() if kind == "item" else ability_roles()).get(name)
     if not tags or role not in tags:
         return False
     if kind == "item":
+        if _off_type_berry(name, move.get("type")):
+            return False
         return name not in SUPPORTED_ITEMS and name not in HARMLESS_ITEMS
     if name in SUPPORTED_ABILITIES or name in HARMLESS_ABILITIES or name in STATE_ABILITIES:
         return False

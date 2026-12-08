@@ -124,10 +124,11 @@ class Build(unittest.TestCase):
         self.assertIn("Move3", row["paste"])
         self.assertNotIn("\nEVs:", row["paste"])
 
-    def test_unsupported_generation_has_no_inferred_paste(self):
+    def test_an_old_generation_gets_an_importable_team_with_no_solved_evs(self):
         row = self.build([match("a", "WIN", fmt="gen3ou")], {"a": full_game(SIX[:5] + ["Blaziken"])}, "gen3ou")["rows"][0]
-        self.assertEqual(row["paste"], "")
-        self.assertIn("gen 3", row["paste_note"])
+        self.assertIn("// EVs are not calculated for gen 3", row["paste"])
+        self.assertEqual(row["importable"].count("EVs: "), 6)
+        self.assertNotIn("//", row["importable"])
 
     def test_sheet_has_one_row_per_team_and_no_library_column(self):
         data = self.build([match("a", "WIN")], {"a": log([])})

@@ -8,6 +8,8 @@ import json
 import os
 import unittest
 
+import ev_infer
+
 import ev_infer as E
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ev_damage_cases.json")
@@ -149,7 +151,7 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
         with self.assertRaises(E.Unsupported):
             E.damage_rolls(8, E.Mon("Garchomp", ability="Rivalry"), self.dfn, "Earthquake")
         with self.assertRaises(E.Unsupported):
-            E.damage_rolls(8, self.atk, E.Mon("Heatran", item="Occa Berry"), "Earthquake")
+            E.damage_rolls(8, self.atk, E.Mon("Heatran", item="Shuca Berry"), "Earthquake")
         with self.assertRaises(E.Unsupported):
             E.damage_rolls(8, E.Mon("Garchomp", item="Light Ball"), self.dfn, "Earthquake")
 
@@ -288,6 +290,23 @@ class TestRoundingOrderAmbiguity(unittest.TestCase):
         # The sets must contain the default-order value.
         default = E.damage_rolls(8, atk, dfn, "Origin Pulse", f)
         self.assertTrue(all(d in s for d, s in zip(default, sets)))
+
+
+class ExtraHitsTests(unittest.TestCase):
+    def prepare(self, move, tera=None, item=None):
+        attacker = ev_infer.Mon(species="Garchomp", tera=tera)
+        return ev_infer._prepare(9, attacker, ev_infer.Mon(species="Heatran", item=item), move, ev_infer.Field_(),
+                                 False, False)
+
+    def test_tera_blast_without_terastallizing(self):
+        self.prepare("Tera Blast")
+        with self.assertRaises(ev_infer.Unsupported):
+            self.prepare("Tera Blast", tera="Fire")
+
+    def test_a_resist_berry_of_another_type_does_not_block_the_hit(self):
+        self.prepare("Dragon Claw", item="Shuca Berry")
+        with self.assertRaises(ev_infer.Unsupported):
+            self.prepare("Earthquake", item="Shuca Berry")
 
 
 if __name__ == "__main__":

@@ -1511,6 +1511,14 @@ class MatchClassifier:
                     post_rids.add(extracted)
             return post_rids
 
+        # every replay id linked anywhere in a thread, worked out once per thread rather than once per replay
+        thread_replay_ids: Dict[str, set] = {}
+
+        def _ids_in_thread(tid: str) -> set:
+            if tid not in thread_replay_ids:
+                thread_replay_ids[tid] = set().union(*(_get_post_replay_ids(p) for p in thread_posts_by_id.get(tid, [])))
+            return thread_replay_ids[tid]
+
         # Second pass: pairing_alias linking for confirmed smogtours replays that are still unlabelled
         for rid, record in self.confirmed_matches.items():
             if record.round_label:
@@ -1532,7 +1540,7 @@ class MatchClassifier:
 
                 # Condition 1: candidate thread must
                 # (a) contain a post whose links or text contain this replay's id
-                if not any(record.replay_id in _get_post_replay_ids(p) for p in posts_in_thread):
+                if record.replay_id not in _ids_in_thread(tid):
                     continue
 
                 # (b) replay date fits that thread's bounds (+3-day grace)

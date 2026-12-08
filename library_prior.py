@@ -18,12 +18,14 @@ import ev_infer as E
 import ev_log
 import ev_solve
 import library_match
+import paste_fill
 import team_library
 from team_reveals import family
 
 CLOSE = 0.6          # another spread this share as popular as the first is shown as an alternative
 SHOWN = 3
 MIN_TEAMS = 5        # a spread with fewer library teams behind it is not shown
+MIN_FILL = 2         # an item / move / ability / Tera type needs this many to fill a gap of the importable team
 TOP_MOVES = 4
 HEADER = "// EVs / natures marked typical or library guess come from your library, not from the replays"
 
@@ -181,6 +183,39 @@ def team_paste(row: Dict[str, Any], by_family: Dict[str, List[Tuple[int, Dict[st
     return "\n\n".join(blocks)
 
 
+def preferences(member: Dict[str, Any], entries: List[Tuple[int, Dict[str, Any]]]) -> Dict[str, List[str]]:
+    """What the library's sets that fit the replays run, most common first: items, moves, abilities, Tera types.
+    Only values at least MIN_FILL distinct library teams have."""
+    seen: Dict[str, set] = {part: set() for part in "imat"}
+    for number, s in entries:
+        if not library_match.compatible(member, s):
+            continue
+        for part, values in (("i", [s.get("item")]), ("m", s.get("moves") or []), ("a", [s.get("ability")]),
+                             ("t", [s.get("tera")])):
+            seen[part].update((number, value) for value in values if value)
+    counts = {part: collections.Counter(value for _, value in pairs) for part, pairs in seen.items()}
+    return {part: [v for v, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])) if n >= MIN_FILL]
+            for part, c in counts.items()}
+
+
+def importable(row: Dict[str, Any], by_family: Dict[str, List[Tuple[int, Dict[str, Any]]]]) -> Tuple[str, str]:
+    """The complete team for the PRIVATE report: gaps from the library where it has the set, else public sets."""
+    members, solutions = [], {}
+    for m in row["members"]:
+        entries = by_family.get(m["family"], [])
+        members.append(dict(m, preferred=preferences(m, entries)))
+        solved = row["solution"].get(m["family"])
+        if solved is None:
+            continue
+        chosen = choose(matching(m, entries)[0], solved, row["gen"]) if by_family else []
+        if chosen:
+            (nature, evs), _ = chosen[0]
+            solved = dict(solved, spread=dict(zip(ev_solve.STATS, evs)), spread_nature=nature or None)
+        solutions[m["family"]] = solved
+    text, note = paste_fill.team_export(members, solutions, row["gen"], row["format"])
+    return text, "PRIVATE: filled from your library where it has the set. Do not share.\n" + note
+
+
 def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any]:
     """A copy of the annotated Team Finder data with library priors in the paste column.
 
@@ -189,11 +224,14 @@ def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any
     rows = []
     for row in data["rows"]:
         row = dict(row)
-        row.pop("importable", None)      # the private report shows the library paste below, not the public fill
+        single = row.get("library_matches") == 1
+        if single or not row.get("solution"):
+            row.pop("importable", None)      # the paste column then holds the library team (or the evidence paste)
         if row.get("paste") and row.get("solution") and row.get("library_matches") != 1:
             fmt = row["format"]
             if fmt not in indexes:
                 indexes[fmt] = index(teams, fmt)
             row["paste"] = team_paste(row, indexes[fmt])
+            row["importable"], row["import_note"] = importable(row, indexes[fmt])
         rows.append(row)
     return dict(data, rows=rows)

@@ -40,8 +40,10 @@ class PasteFillTests(unittest.TestCase):
     def test_items_the_replays_rule_out_are_not_filled(self):
         text, _ = paste_fill.fill_set(member("Dragonite", hurt=True), None, 9, "gen9ou")
         self.assertNotIn("Heavy-Duty Boots", text)
-        sets = [(0.0, {"items": ["Assault Vest", "Choice Band", "Leftovers"]})]
-        self.assertEqual(paste_fill._item(9, member("Dragonite"), sets, ["Dragon Dance"]), "Leftovers")
+        likely = ["Assault Vest", "Choice Band", "Leftovers"]
+        self.assertEqual(paste_fill._item(9, member("Dragonite"), likely, ["Dragon Dance"]), "Leftovers")
+        clued = dict(member("Dragonite"), not_items={"Leftovers"})
+        self.assertEqual(paste_fill._item(9, clued, likely + ["Lum Berry"], ["Dragon Dance"]), "Lum Berry")
 
     def test_battle_only_ability_is_not_written(self):
         text, _ = paste_fill.fill_set(member("Ogerpon-Wellspring", ability="Embody Aspect (Wellspring)"), None, 9,
@@ -58,6 +60,28 @@ class PasteFillTests(unittest.TestCase):
         text, filled = paste_fill.fill_set(member("Notamon", ["Tackle"]), None, 9, "gen9ou")
         self.assertIn("- Tackle", text)
         self.assertIn("only 1 moves known (no published set)", filled)
+
+    def test_old_generations_have_no_evs_or_natures(self):
+        text, filled = paste_fill.fill_set(member("Snorlax", ["Body Slam"]), None, 2, "gen2ou")
+        lines, moves = parts(text)
+        self.assertTrue(lines[0].startswith("Snorlax @ "))
+        self.assertEqual(len(moves), 4)
+        self.assertFalse(any(x.startswith(("EVs:", "Ability:", "IVs:")) or x.endswith(" Nature") for x in lines))
+        first, _ = paste_fill.fill_set(member("Snorlax", ["Body Slam"]), None, 1, "gen1ou")
+        self.assertNotIn("@", first)
+        third, _ = paste_fill.fill_set(member("Skarmory"), None, 3, "gen3ou")
+        self.assertIn("Ability: ", third)
+        self.assertIn("EVs: ", third)
+
+    def test_one_mega_stone_per_team(self):
+        team = [member("Charizard", item="Charizardite X"), member("Scizor")]
+        text, _ = paste_fill.team_export(team, None, 7, "gen7ou")
+        self.assertNotIn("Scizorite", text)
+
+    def test_the_players_habit_wins_over_the_tier(self):
+        mine = dict(member("Great Tusk"), habit_items={"Shuca Berry": 1.0})
+        text, _ = paste_fill.fill_set(mine, None, 9, "gen9ou")
+        self.assertTrue(text.startswith("Great Tusk @ Shuca Berry"), text)
 
     def test_team_note_lists_the_filled_parts(self):
         text, note = paste_fill.team_export([member("Dragonite"), member("Toxapex")], None, 9, "gen9ou")
