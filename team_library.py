@@ -346,8 +346,75 @@ def json_strings(value: Any) -> List[str]:
     return []
 
 
+_STAT_LINE = re.compile(r"^[+-]?\d+ (?:hp|atk|def|spa|spd|spe)$", re.I)
+_TYPE_LINE = re.compile(r"^(?:normal|fire|water|electric|grass|ice|fighting|poison|ground|flying|psychic|bug|rock|ghost|"
+                        r"dragon|dark|steel|fairy|stellar)$", re.I)
+
+
+def restore_labels(text: str) -> str:
+    """A paste whose "EVs:", "IVs:" and "Tera Type:" labels are gone, leaving "252 HP" lines and a bare type, gets
+    them back: bare stats before the Nature line are EVs, after it IVs, and a bare type right under the Ability
+    (or Level / Shiny / Happiness) line is the Tera Type. A paste that still has its labels comes back unchanged."""
+    lines = text.replace("\r", "").split("\n")
+    out: List[str] = []
+    stats: List[str] = []
+    after_nature = False
+    under_ability = False
+
+    def flush() -> None:
+        if stats:
+            out.append(("IVs: " if after_nature else "EVs: ") + " / ".join(stats))
+            stats.clear()
+
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if _STAT_LINE.match(line):
+            stats.append(line.replace("+", "").replace("-", "") if line[0] in "+-" else line)
+            continue
+        flush()
+        if i + 1 < len(lines) and lines[i + 1].strip().startswith("Ability:"):
+            after_nature = False                    # the name line of a new set
+        if under_ability and _TYPE_LINE.match(line):
+            out.append("Tera Type: " + line)
+            continue
+        under_ability = line.startswith(("Ability:", "Level:", "Shiny:", "Happiness:"))
+        if line.endswith(" Nature"):
+            after_nature = True
+        out.append(raw)
+    flush()
+    return "\n".join(out)
+
+
+def _sheet_text(path: str) -> str:
+    """A spreadsheet's teams as '=== [format] ===' sections. A sheet with a "Cleaned" column (the paste) is read row by
+    row, taking the format from its "Format" column; any other sheet gives its cells that hold sets, with no format.
+    Read only; the workbook is never changed."""
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    out: List[str] = []
+    try:
+        for ws in wb.worksheets:
+            rows = ws.iter_rows(values_only=True)
+            head = [str(v or "").strip().lower() for v in next(rows, ())]
+            paste, fmt = (head.index("cleaned") if "cleaned" in head else None), (head.index("format") if "format" in head else None)
+            for row in rows:
+                if paste is not None:
+                    text = row[paste] if paste < len(row) else None
+                    tag = normalize_format(row[fmt]) if fmt is not None and fmt < len(row) and row[fmt] else UNKNOWN
+                    if isinstance(text, str) and text.strip():
+                        text = restore_labels(text)
+                        out.append(f"=== [{tag}] ===\n{text}" if tag != UNKNOWN else text)
+                else:
+                    out += [v for v in row if isinstance(v, str) and ("Ability:" in v or "EVs:" in v)]
+    finally:
+        wb.close()
+    return "\n\n\n".join(out)
+
+
 def file_text(path: str) -> str:
-    """A .txt/.md file's text, or every string inside a .json file."""
+    """A .txt/.md file's text, every string inside a .json file, or the teams in an .xlsx sheet."""
+    if path.lower().endswith(".xlsx"):
+        return _sheet_text(path)
     with open(path, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
     if path.lower().endswith(".json"):
@@ -381,7 +448,8 @@ def external_files(folder: str, skip_dir: str = "") -> Tuple[List[str], List[Tup
     skip = os.path.realpath(skip_dir) if skip_dir else None
     files_out: List[str] = []
     skipped: List[Tuple[str, str]] = []
-    for root, dirs, files in os.walk(folder, followlinks=False):
+    walk = [(os.path.dirname(folder), [], [os.path.basename(folder)])] if os.path.isfile(folder) else os.walk(folder, followlinks=False)
+    for root, dirs, files in walk:
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and os.path.realpath(os.path.join(root, d)) != skip)
         if os.path.realpath(root) == skip:
             continue
@@ -394,7 +462,7 @@ def external_files(folder: str, skip_dir: str = "") -> Tuple[List[str], List[Tup
                     skipped.append((path, "over 50 MB"))
                     continue
                 with open(path, "rb") as fh:
-                    if b"\0" in fh.read(65536):
+                    if b"\0" in fh.read(65536) and not name.lower().endswith(".xlsx"):   # a workbook is a zip: read by file_text
                         skipped.append((path, "binary"))
                         continue
             except OSError:
@@ -478,15 +546,16 @@ def run_import(folder: str = LIBRARY_DIR, say: Callable[[str], Any] = print, *, 
 
     sizes: Dict[str, int] = {}
     for outside in read_folders(folder):              # after the library's own sources, so "duplicate" means stored
-        if not os.path.isdir(outside):
+        if not os.path.exists(outside):
             say(f"{outside}: FOLDER MISSING, its teams are not in the library")
             continue
         found, skipped = external_files(outside, folder)
+        one_file = os.path.isfile(outside)                 # a single file named in folders.txt
         for path, why in skipped:
-            say(f"{os.path.relpath(path, outside)}: skipped ({why})")
+            say(f"{os.path.basename(path) if one_file else os.path.relpath(path, outside)}: skipped ({why})")
         for path in found:
-            relative = os.path.relpath(path, outside)
-            label = os.path.join(os.path.basename(outside), relative)
+            relative = os.path.basename(path) if one_file else os.path.relpath(path, outside)
+            label = relative if one_file else os.path.join(os.path.basename(outside), relative)
             sizes[label] = os.path.getsize(path)
             sources.append((label, format_from_filename(relative), file_text(path), False))
 

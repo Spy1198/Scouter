@@ -231,6 +231,8 @@ class Case(unittest.TestCase):
         self.assertEqual((self.row(res)["threads"], self.row(res)["evidence"], self.row(res)["best"]), (1, 1, 6))
         cells = self.sheet(res)
         self.assertNotIn("0/6", cells)
+        self.assertNotIn("Spare Name", cells[cells.index("1 more name not listed: it plays against this player."):])
+        self.assertNotIn("Probable alts (not counted)", cells)
 
     def test_numbers_that_cannot_be_computed_show_n_a_not_zero(self):
         self.assertEqual(T.overlap([], [frozenset(TEAM)]), {"best": None, "teams4": None})

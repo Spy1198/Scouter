@@ -375,7 +375,9 @@ def build_player_resume(ws, results: dict) -> None:
 
 def _candidate_blocks(ws, candidates, row: int) -> None:
     """Below the resume row: names promoted or left out by the forum pairing rule (alt_teammatch). Team overlap is
-    shown for information."""
+    shown for information. A name that plays against the target can never be its alt, so it is only counted."""
+    opponents = [c for c in candidates if c.get("why") == "plays against the target"]
+    candidates = [c for c in candidates if c not in opponents]
     blocks = (
         ("Promoted alts: inferred (forum pairing)",
          [c for c in candidates if c.get("promoted") and c.get("label") != "inferred (poster and result)"]),
@@ -404,6 +406,10 @@ def _candidate_blocks(ws, candidates, row: int) -> None:
                 cell.alignment = LEFT_WRAP_ALIGN if col in (1, 7) else CENTER_ALIGN
             ws.merge_cells(start_row=i, start_column=7, end_row=i, end_column=11)
         row += len(found) + 3
+    if opponents:
+        n = len(opponents)
+        ws.cell(row=row, column=1, value=f"{n} more name{'s' if n > 1 else ''} not listed: "
+                f"{'they play' if n > 1 else 'it plays'} against this player.").font = REGULAR_FONT
 
 
 def build_replay_summary(ws, results: dict) -> None:

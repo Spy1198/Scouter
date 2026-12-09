@@ -69,7 +69,7 @@ def main(argv: List[str], *, library_dir: str = team_library.LIBRARY_DIR, ask: O
         return 0
 
     folder = os.path.abspath(os.path.expanduser(args.folder))
-    if not os.path.isdir(folder):
+    if not os.path.isdir(folder) and not (args.in_place and os.path.isfile(folder)):
         say(f"not a folder: {folder}")
         return 2
     found = find_pastes(folder, library_dir)
@@ -77,7 +77,7 @@ def main(argv: List[str], *, library_dir: str = team_library.LIBRARY_DIR, ask: O
         say(f"no Showdown pastes found in {folder}")
         return 0
     for path, teams in found:
-        say(f"  {os.path.relpath(path, folder)}  ({teams} team(s))")
+        say(f"  {os.path.basename(path) if os.path.isfile(folder) else os.path.relpath(path, folder)}  ({teams} team(s))")
     if args.in_place:
         added = team_library.add_folder(folder, library_dir)
         say(("remembered" if added else "already listed") + " (nothing copied or changed). Run: ./scout-cli library-import")

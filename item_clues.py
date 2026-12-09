@@ -28,6 +28,7 @@ class _Mon:
         self.hurt_at_turn = False
         self.leftovers = False          # healed by Leftovers / Black Sludge this turn
         self.blocked = False            # Heal Block or Embargo
+        self.status = ""
 
     def rule_out(self, *items: str) -> None:
         if not self.touched and not self.blocked:
@@ -73,6 +74,7 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
     mons: Dict[str, Dict[str, _Mon]] = {"p1": {}, "p2": {}}
     active: Dict[str, _Mon] = {}
     gen, magic_room, sun, electric, gas = 0, False, False, False, False
+    berries = not any(a in log_text for a in ("|Unnerve", "|As One"))     # either stops the foe eating
     fainted = {"p1": 0, "p2": 0}
     entered: list = []                  # switched in, entry effects still to be printed
     action: Optional[dict] = None       # the damaging move being resolved
@@ -92,10 +94,26 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
                     mon.rule_out("Booster Energy")
         entered.clear()
 
+    def berries_over() -> None:
+        """Whoever should have eaten one by now and did not."""
+        if not berries or magic_room:
+            return
+        for other in active.values():
+            if other.hp <= 0 or _could_have(gen, other, "Klutz"):
+                continue
+            if gen >= 4 and other.hp < 0.5:
+                other.rule_out("Sitrus Berry")
+            if gen >= 3 and other.status:
+                other.rule_out("Lum Berry", *(["Chesto Berry"] if other.status == "slp" else []))
+
     def action_over() -> None:
         if not action or not action["hit"] or magic_room:
             return
         user = action["user"]
+        if gen >= 6:
+            for target in action["weak"]:
+                if target.hp > 0 and target in action["targets"] and not _could_have(gen, target, "Klutz"):
+                    target.rule_out("Weakness Policy")        # it would have been used up (and so "touched")
         if gen >= 5 and not _could_have(gen, user, "Sheer Force"):     # it stops both of these
             for target in action["targets"]:
                 if target.hp <= 0 or target.blocked or _could_have(gen, target, "Klutz"):
@@ -119,6 +137,8 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
         if cmd in _ACTION_OVER:
             action_over()
             action = None
+        if cmd == "turn":                # not "upkeep": end-of-turn damage is eaten for right after that line
+            berries_over()
         if cmd in ("move", "turn", "upkeep", "cant", "win", "tie"):
             entry_over()
         source = next((a[len("[from] "):] for a in args if a.startswith("[from] ")), "")
@@ -143,6 +163,8 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
             active[slot] = mon
             hp = _hp(args[2]) if len(args) > 2 else None
             mon.hp, mon.stint, mon.hurt_at_turn, mon.blocked = hp if hp is not None else mon.hp, set(), False, False
+            fields = args[2].split() if len(args) > 2 else []
+            mon.status = fields[1] if len(fields) > 1 and fields[1] != "fnt" else ""
             entered.append(mon)
         elif cmd == "turn":
             for other in active.values():
@@ -153,6 +175,12 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
                     other.rule_out("Leftovers", "Black Sludge")
         elif mon is None:
             continue
+        elif cmd == "-status" and len(args) >= 2:
+            mon.status = args[1].strip()
+        elif cmd == "-curestatus":
+            mon.status = ""
+        elif cmd == "-supereffective" and action and not magic_room:
+            action["weak"].append(mon)
         elif cmd == "faint":
             mon.hp = 0.0
             fainted[slot[:2]] += 1
@@ -169,7 +197,7 @@ def not_items(log_text: str) -> Dict[str, Dict[str, Set[str]]]:
             if info and info["cat"] != "N" and name not in ("Future Sight", "Doom Desire"):
                 contact = "contact" in info["flags"] and "Punch" not in name
                 action = {"user": mon, "slot": slot, "hit": False, "orb": False, "helmet": False,
-                          "contact": contact, "targets": []}
+                          "contact": contact, "targets": [], "weak": []}
         elif cmd == "-zpower":
             mon.touched = True
         elif cmd in ("-damage", "-heal", "-sethp") and len(args) >= 2:

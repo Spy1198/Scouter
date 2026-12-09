@@ -98,7 +98,9 @@ def ranked_sets(gen: int, member: Dict[str, Any], fmt: str, mates=()) -> List[Tu
 def usage_row(gen: int, species: str, fmt: str) -> Dict[str, Any]:
     """The usage statistics of this Pokemon in the scouted tier, else in the biggest tier that has it."""
     tiers = _table(USAGE_PATH).get(str(gen), {})
-    for tier in (_tier(fmt), "ou", "uu", "ru", "nu", "pu", "zu", "ubers", "anythinggoes"):
+    mine = _tier(fmt)
+    near = ("nationaldex",) if mine.startswith("nationaldex") else ()      # its own tiers before the standard ones
+    for tier in (mine, *near, "ou", "uu", "ru", "nu", "pu", "zu", "ubers", "anythinggoes"):
         table = tiers.get(tier) or {}
         for key in _keys(species):
             if key in table:

@@ -299,5 +299,49 @@ class BotCannotReachTheLibrary(unittest.TestCase):
         self.assertIn("unrecognized arguments: --use-team-library", done.stderr)
 
 
+class TestWorkbook(unittest.TestCase):
+    def make(self, folder):
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        ws.append(["Link", "Import", "Cleaned", "Name", "Format"])
+        team = "\n\n".join(paste(s) for s in ("Gengar", "Corviknight", "Garchomp", "Clefable", "Toxapex", "Kingambit"))
+        ws.append(["https://example.invalid/1", None, team, "t1", "gen9ou"])
+        ws.append(["https://example.invalid/2", None, None, "empty", "gen9ou"])
+        ws.append(["https://example.invalid/3", None, team.replace("Gengar", "Gholdengo"), "t2", "gen8nationaldex"])
+        path = os.path.join(folder, "sheet.xlsx")
+        wb.save(path)
+        return path
+
+    def test_rows_with_a_paste_become_teams_in_their_own_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            teams = L.parse_team_text(L.file_text(self.make(tmp)))
+            self.assertEqual(sorted(t.format for t in teams), ["gen8nationaldex", "gen9ou"])
+            self.assertTrue(all(len(t.sets) == 6 for t in teams))
+
+    def test_labels_stripped_from_a_cell_are_put_back(self):
+        bare = ("Gengar @ Life Orb\nAbility: Cursed Body\nGhost\n252 SpA\n4 SpD\n252 Spe\nTimid Nature\n0 Atk\n"
+                "- Shadow Ball\n- Focus Blast\n- Thunderbolt\n- Protect")
+        fixed = L.restore_labels(bare)
+        self.assertEqual(fixed.split("\n")[2:6], ["Tera Type: Ghost", "EVs: 252 SpA / 4 SpD / 252 Spe", "Timid Nature", "IVs: 0 Atk"])
+        sets = L.parse_team_text(fixed)[0].sets
+        self.assertEqual((sets[0]["tera"], sets[0]["evs"]["spa"], sets[0]["ivs"]["atk"]), ("Ghost", 252, 0))
+        self.assertEqual(L.restore_labels(paste("Gengar")), paste("Gengar"))
+
+    def test_a_single_workbook_can_be_remembered_and_imported_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as lib:
+            path = self.make(tmp)
+            before = open(path, "rb").read()
+            out = []
+            self.assertEqual(library_cli.main(["library-scan", path, "--in-place"], library_dir=lib, say=out.append), 0)
+            self.assertIn("remembered", out[-1])
+            result = L.run_import(lib, lambda _: None)
+            self.assertEqual(result["teams"], 2)
+            self.assertEqual(result["formats"], {"gen8nationaldex": 1, "gen9ou": 1})
+            self.assertEqual(os.listdir(lib).count("sheet.xlsx"), 0)     # nothing copied in
+            self.assertEqual(open(path, "rb").read(), before)            # the original is untouched
+
+
 if __name__ == "__main__":
     unittest.main()

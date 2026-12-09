@@ -5,6 +5,7 @@ using replay perspective links (?p1/?p2), tournament pairings cross-referencing,
 recurrence analysis, and game result claims.
 """
 
+import functools
 import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -273,9 +274,23 @@ def _may_link_replay(text: str) -> bool:
 
 def _extract_all_post_replay_ids(post: Dict[str, Any]) -> List[str]:
     """Extract distinct full replay IDs linked by a post."""
+    raw = post.get("replay_links")
+    texts = tuple(val for val in (post.get(f) for f in ("text_raw", "content", "message"))
+                  if val and isinstance(val, str) and _may_link_replay(val))
+    if not raw and not texts:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        raw = tuple(str(item) for item in raw)
+    elif not isinstance(raw, str):
+        raw = None
+    # Several rules read the same posts in one run: parse once, hand every caller its own list.
+    return list(_parse_replay_ids(raw, texts))
+
+
+@functools.lru_cache(maxsize=200_000)
+def _parse_replay_ids(raw: Any, texts: Tuple[str, ...]) -> Tuple[str, ...]:
     rids: List[str] = []
     # 1. replay_links field
-    raw = post.get("replay_links")
     if raw:
         if isinstance(raw, str):
             try:
@@ -299,18 +314,12 @@ def _extract_all_post_replay_ids(post: Dict[str, Any]) -> List[str]:
                     if clean_id and not any(r.lower() == clean_id.lower() for r in rids):
                         rids.append(clean_id)
     # 2. Text fields
-    for field in ("text_raw", "content", "message"):
-        val = post.get(field)
-        if val and isinstance(val, str) and _may_link_replay(val):
-            for m in re.finditer(
-                REPLAY_URL_REGEX,
-                val,
-                re.IGNORECASE,
-            ):
-                clean_id = m.group(1).split("?")[0].split("#")[0]
-                if clean_id and not any(r.lower() == clean_id.lower() for r in rids):
-                    rids.append(clean_id)
-    return rids
+    for val in texts:
+        for m in re.finditer(REPLAY_URL_REGEX, val, re.IGNORECASE):
+            clean_id = m.group(1).split("?")[0].split("#")[0]
+            if clean_id and not any(r.lower() == clean_id.lower() for r in rids):
+                rids.append(clean_id)
+    return tuple(rids)
 
 
 def discover_auto_alts(

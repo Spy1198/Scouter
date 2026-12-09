@@ -59,6 +59,19 @@ class ItemClueTests(unittest.TestCase):
         pressed = ruled_out(hit + ["|-enditem|p2a: B|Eject Button", "|"], species="Blissey", ours="p2")
         self.assertNotIn("Eject Button", pressed)
 
+    def test_berries_and_weakness_policy_that_never_went_off(self):
+        low = IN + ["|move|p2a: B|Ice Beam|p1a: A", "|-supereffective|p1a: A", "|-damage|p1a: A|30/100",
+                    "|-status|p1a: A|brn", "|", "|upkeep", "|turn|2"]
+        out = ruled_out(low)
+        self.assertTrue({"Sitrus Berry", "Lum Berry", "Weakness Policy"} <= out, out)
+        self.assertNotIn("Chesto Berry", out)
+        ate = list(low)
+        ate.insert(ate.index("|-status|p1a: A|brn") + 1, "|-enditem|p1a: A|Lum Berry|[eat]")
+        self.assertNotIn("Lum Berry", ruled_out(ate))
+        late = low[:-1] + ["|-enditem|p1a: A|Sitrus Berry|[eat]", "|turn|2"]
+        self.assertNotIn("Sitrus Berry", ruled_out(late))
+        self.assertNotIn("Sitrus Berry", ruled_out(IN + ["|-ability|p2a: B|Unnerve"] + low[len(IN):]))
+
     def test_hurt_all_turn_without_leftovers(self):
         lines = IN + ["|-damage|p1a: A|60/100", "|turn|2", "|move|p1a: A|Swords Dance|p1a: A", "|", "|upkeep"]
         self.assertIn("Leftovers", ruled_out(lines))
