@@ -62,7 +62,8 @@ def confidence(members: List[Dict[str, Any]], gen: int) -> str:
     seen = sum(min(4, len(m["moves"])) + bool(m["items"]) + bool(m["abilities"]) + bool(m["teras"]) for m in members)
     share = seen / (6 * per_mon)
     level = "high" if share >= 0.6 and len(members) == 6 else "medium" if share >= 0.3 and len(members) == 6 else "low"
-    return f"{level}: {len(members)}/6 species, {seen}/{6 * per_mon} details revealed, all agree"
+    unseen = f"; the {6 - len(members)} unseen Pokemon are this library team's guess" if len(members) < 6 else ""
+    return f"{level}: {len(members)}/6 species, {seen}/{6 * per_mon} details revealed, all agree{unseen}"
 
 
 def find(row: Dict[str, Any], teams: List[team_library.Team]) -> List[Any]:

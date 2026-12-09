@@ -320,6 +320,12 @@ class TestWorkbook(unittest.TestCase):
             self.assertEqual(sorted(t.format for t in teams), ["gen8nationaldex", "gen9ou"])
             self.assertTrue(all(len(t.sets) == 6 for t in teams))
 
+    def test_unseen_pokemon_are_called_a_guess(self):
+        import library_match
+        mon = {"moves": ["Protect"], "items": [], "abilities": [], "teras": []}
+        self.assertIn("2 unseen Pokemon are this library team's guess", library_match.confidence([mon] * 4, 9))
+        self.assertNotIn("guess", library_match.confidence([mon] * 6, 9))
+
     def test_labels_stripped_from_a_cell_are_put_back(self):
         bare = ("Gengar @ Life Orb\nAbility: Cursed Body\nGhost\n252 SpA\n4 SpD\n252 Spe\nTimid Nature\n0 Atk\n"
                 "- Shadow Ball\n- Focus Blast\n- Thunderbolt\n- Protect")
