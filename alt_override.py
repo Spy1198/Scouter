@@ -78,16 +78,22 @@ def thread_replays(conn: Any) -> Dict[str, Set[str]]:
 
 
 def poster_posts(conn: Any) -> List[tuple]:
-    """(thread id, thread title, author, [replay ids]) for every post that links a replay."""
+    """(thread id, thread title, author, [replay ids]) for every post that links a replay. A replay the post only
+    quotes from someone else's post ("X said: won gg <link>") is not the author's: it is left out."""
+    from auto_alts import strip_quotes
     usage_threads.register(conn)
     out = []
-    for tid, title, author, links in conn.execute(
-            "SELECT p.thread_id, t.title, p.author, p.replay_links FROM posts p LEFT JOIN threads t ON t.thread_id = p.thread_id"
+    for tid, title, author, links, content in conn.execute(
+            "SELECT p.thread_id, t.title, p.author, p.replay_links, p.content FROM posts p"
+            " LEFT JOIN threads t ON t.thread_id = p.thread_id"
             " WHERE p.replay_links LIKE '%replay%' AND p.thread_id NOT IN (" + usage_threads.USAGE_THREAD_IDS_SQL + ")").fetchall():
         try:
             rids = [r for r in (extract_replay_id(link) for link in json.loads(links)) if r]
         except (TypeError, ValueError):
             continue
+        text = content or ""
+        own = strip_quotes(text)
+        rids = [r for r in rids if r in own or r not in text]      # a link the text does not show cannot be judged
         if rids:
             out.append((tid, title or "", author or "", rids))
     return out

@@ -143,7 +143,7 @@ class Case(unittest.TestCase):
         self.thread("1", "Embery vs Bobby", "Spare Name", "Bob", OTHER)
         self.assertIsNone(self.row(self.run_it()))
 
-    def poster_thread(self, tid, author, games, pairing="Embery vs Nerwick", title=None):
+    def poster_thread(self, tid, author, games, pairing="Embery vs Nerwick", title=None, text="gg"):
         """One post by `author` linking a replay per (winner, loser) game, in a thread that pairs the target."""
         links = []
         for winner, loser in games:
@@ -153,7 +153,8 @@ class Case(unittest.TestCase):
             self.db.save_replay(rid, "gen9ou", 1776000000 + self.n, [winner, loser], winner, data)
             links.append(URL + rid)
         self.db.save_thread(tid, title or f"OST Round {tid}", f"/forums/threads/t.{tid}/", 1776000000)
-        for pid, who, text, rlinks in ((f"{tid}a", "Host", pairing, []), (f"{tid}b", author, "gg", links)):
+        body = text.replace("LINKS", " ".join(links))
+        for pid, who, text, rlinks in ((f"{tid}a", "Host", pairing, []), (f"{tid}b", author, body, links)):
             self.db.save_post(post_id=pid, thread_id=tid, author=who, date="2026-04-01", content=text,
                               replay_links=rlinks, round_label="Round 1", text_raw=text)
 
@@ -171,6 +172,29 @@ class Case(unittest.TestCase):
         self.assertTrue(self.row(self.run_it())["promoted"])
         self.poster_thread("2", "Embery", [("ltx nerwick", "Late Name")], title="OST Round 8 (Loser's Only)")
         self.assertTrue(self.row(self.run_it(), "Late Name")["promoted"])
+
+    def test_the_paired_opponent_posting_the_replay_names_the_loser(self):
+        # "Embery vs Nerwick": Nerwick posts "won gg", so the losing side of the replay is the target's
+        self.poster_thread("1", "Nerwick", [("ltx nerwick", "Spare Name")])
+        row = self.row(self.run_it())
+        self.assertEqual((row["promoted"], row["label"]), (True, "inferred (poster and result)"))
+
+    def test_an_opponent_paired_with_someone_else_too_names_nothing(self):
+        self.poster_thread("1", "Nerwick", [("ltx nerwick", "Spare Name")], pairing="Embery vs Nerwick\nCarl vs Nerwick")
+        self.assertFalse((self.row(self.run_it()) or {}).get("promoted"))
+
+    def test_an_opponent_first_paired_with_someone_the_target_subbed_for_still_counts(self):
+        # "Nerwick vs Gesuw", then the target posts "subbing myself > Gesuw"; Nerwick posts the replay it won
+        self.poster_thread("1", "Nerwick", [("ltx nerwick", "Spare Name")], pairing="Nerwick vs Gesuw\nEmbery vs Nerwick")
+        self.db.save_post(post_id="1c", thread_id="1", author="Embery", date="2026-04-01", content="subbing myself > Gesuw",
+                          replay_links=[], round_label="Round 1", text_raw="subbing myself > Gesuw")
+        self.assertTrue(self.row(self.run_it())["promoted"])
+
+    def test_a_replay_the_target_only_quotes_is_not_the_targets(self):
+        # Embery quotes the opponent's "won gg <link>" post: the winner is not Embery's alt
+        self.poster_thread("1", "Embery", [("ltx nerwick", "Spare Name")],
+                           text="Nerwick said: won gg LINKS Click to expand... they changed the sauce")
+        self.assertIsNone(self.row(self.run_it(), "ltx nerwick"))
 
     def test_a_post_whose_replays_disagree_on_the_expected_side_promotes_nothing(self):
         self.poster_thread("1", "Embery", [("Spare Name", "ltx nerwick"), ("Other Guy", "Bob")])

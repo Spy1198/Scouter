@@ -190,5 +190,11 @@ class TestUsualOffence(unittest.TestCase):
         self.assertLess(wide[0], 339)
 
 
+    def test_other_stats_are_assumed_where_nearly_every_set_agrees_with_both_limits(self):
+        self.assertEqual(ev_solve.usual_stat(8, "gen8ou", "Weavile", "hp")[:2], (281, 281))     # 0 HP EVs
+        self.assertEqual(ev_solve.usual_stat(8, "gen8ou", "Weavile", "spe")[:2], (349, 383))    # 252, Adamant to Jolly
+        self.assertIsNone(ev_solve.usual_stat(8, "gen8ou", "Buzzwole", "hp"))
+        self.assertIsNone(ev_solve.usual_stat(8, "gen8ou", "Weavile", "spa"))     # 0 EVs: it may run 0 IVs too
+
 if __name__ == "__main__":
     unittest.main()

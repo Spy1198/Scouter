@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 13
+VERSION = 14
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -259,31 +259,47 @@ def _stat_value(gen: int, species: str, stat: str, ev: int, mult: float, level: 
 
 
 MAXED_LISTED = 80.0     # the usage statistics' listed spreads must cover this much (percent) of the Pokemon's use ...
-MAXED_SHARE = 0.9       # ... and this share of that must put 252 EVs in the stat, to assume the stat is maxed
+MAXED_SHARE = 0.9       # ... and this share of that must put the same EVs in the stat, to assume those EVs
 
 
-def usual_offence(gen: int, fmt: str, species: str, stat: str, level: int = 100):
-    """(lowest, highest, [(value, weight)]) when the format's usage statistics show this Pokemon nearly always runs 252
-    EVs in this offence stat (Weavile's Attack: 93% of its use, all 252); None otherwise (Buzzwole, whose Attack
-    investment varies, keeps the wide range). Only the natures those maxed spreads use are allowed."""
-    if stat not in ("atk", "spa") or not fmt:
+def usual_stat(gen: int, fmt: str, species: str, stat: str, level: int = 100):
+    """(lowest, highest, [(value, weight)]) when the format's usage statistics show nearly every set of this Pokemon
+    puts the same EVs in this stat (Weavile: 252 Attack, 252 Speed, 0 HP, 0 Def in 93% of its use); None otherwise,
+    and then the whole range stays allowed (Buzzwole's Attack varies). Only the natures those spreads use count, so
+    the range has an upper limit as well as a lower one. Attack, Special Attack and Speed at 0 EVs are not assumed:
+    such a set may also run 0 IVs, which the statistics do not show."""
+    if not fmt or stat not in STATS:
         return None
     try:
         import paste_fill
         rows = paste_fill.usage_row(gen, species, fmt).get("s") or []
     except Exception:
         return None
+    i = STATS.index(stat)
     listed = sum(row[2] for row in rows)
-    maxed = [(row[0], row[2]) for row in rows if row[1][STATS.index(stat)] == 252]
-    if not rows or listed < MAXED_LISTED or sum(p for _, p in maxed) < MAXED_SHARE * listed:
+    shares: Dict[int, float] = collections.Counter()
+    for row in rows:
+        shares[row[1][i]] += row[2]
+    if not rows or listed < MAXED_LISTED:
+        return None
+    ev, share = max(shares.items(), key=lambda kv: kv[1])
+    if share < MAXED_SHARE * listed or (ev == 0 and stat in ("atk", "spa", "spe")):
         return None
     try:
-        points = [(_stat_value(gen, species, stat, 252, E.nature_mult(nature, stat), level), p) for nature, p in maxed]
+        points = [(_stat_value(gen, species, stat, ev, 1.0 if stat == "hp" else E.nature_mult(row[0], stat), level),
+                   row[2]) for row in rows if row[1][i] == ev]
     except (E.Unsupported, KeyError, ValueError):
         return None
     total = sum(p for _, p in points)
-    values = [v for v, _ in points]
-    return min(values), max(values), [(v, p / total) for v, p in points]
+    merged: Dict[int, float] = collections.defaultdict(float)
+    for value, p in points:
+        merged[value] += p / total
+    return min(merged), max(merged), sorted(merged.items())
+
+
+def usual_offence(gen: int, fmt: str, species: str, stat: str, level: int = 100):
+    """usual_stat for Attack and Special Attack only (what an attacker hit the scouted Pokemon with)."""
+    return usual_stat(gen, fmt, species, stat, level) if stat in ("atk", "spa") else None
 
 
 def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Optional[str]):
@@ -413,7 +429,8 @@ class Taken:
 
 def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[float]]:
     """For each of the scouted Pokemon's Atk/SpA values: can it explain the damage done, and how well?
-    The target's max HP and Def are unknown: any value for "can", usual spreads for "how well"."""
+    The target's max HP and Def are unknown: any value for "can", usual spreads for "how well". Where the format's
+    usage statistics show nearly every set with the same HP or Def EVs (usual_stat), only those values."""
     obs = hit.obs
     gen, side = obs["gen"], obs["dfn"]
     species, level = side["species"], side.get("level", 100)
@@ -422,6 +439,12 @@ def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[fl
     d_lo, d_hi = value(d_stat, 0, 0.9), value(d_stat, 252, 1.1)
     d_points = [(value(d_stat, 0, 1.0), .45), (value(d_stat, 252, 1.0), .3), (value(d_stat, 252, 1.1), .25)]
     hp_all = [value("hp", ev, 1.0) for ev in (0, 252)]
+    fmt = obs.get("format") or ""
+    usual_d, usual_hp = usual_stat(gen, fmt, species, d_stat, level), usual_stat(gen, fmt, species, "hp", level)
+    if usual_d:                            # a target whose usage statistics nearly always show these EVs
+        d_lo, d_hi, d_points = usual_d
+    if usual_hp:
+        hp_all = [usual_hp[0], usual_hp[1]]
     exact = obs.get("exact", False)
     ko = obs["hp_after"] <= 0
 
@@ -870,6 +893,13 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
             other = "p2" if side == "p1" else "p1"
             snap[side] = _augment(snap[side], team.get(fam))
             snap[other] = _augment(snap[other], opponents.get((rid, family(snap[other]["species"]))))
+            try:
+                usual = usual_stat(gen, fmt, ev_log.base_species(snap[other]["species"]), "spe",
+                                   snap[other].get("level", 100))
+            except E.Unsupported:
+                usual = None
+            if usual and snap[other]["species"] == ev_log.base_species(snap[other]["species"]):
+                snap[other] = dict(snap[other], usual_spe=usual)
             if fam in team:
                 speed[fam].append((dict(event, snap=snap), side))
 

@@ -757,11 +757,12 @@ class ScoutService:
 
 
 class ScoutBot(discord.Client):
-    def __init__(self, config: BotConfig, entries: Sequence[Dict[str, Any]]):
+    def __init__(self, config: BotConfig, entries: Sequence[Dict[str, Any]], turns: Optional[scout_turns.Turns] = None):
         super().__init__(intents=discord.Intents.default())
         self.config = config
         self.entries = list(entries)
-        self.service = ScoutService(config, self.entries, turns=scout_turns.Turns(os.path.join(SCOUT_DIR, "scout_turns")))
+        # turns: only the real bot (main) passes the shared scout_turns folder, so a test never writes the bot's file
+        self.service = ScoutService(config, self.entries, turns=turns)
         self.tree = app_commands.CommandTree(self)
         guilds = [discord.Object(id=g) for g in sorted(config.guild_ids)]   # every allowed server gets the commands
 
@@ -877,7 +878,7 @@ def main() -> int:
         return 1
     logger.info(bot_alts_line(config))
     logger.info(crawl_options_line(config))
-    bot = ScoutBot(config, entries)
+    bot = ScoutBot(config, entries, turns=scout_turns.Turns(os.path.join(SCOUT_DIR, "scout_turns")))
     bot.run(config.token, log_handler=None)  # we configured logging above; the token is never logged
     return 0
 

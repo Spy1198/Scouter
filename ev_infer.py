@@ -1289,7 +1289,8 @@ def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[
     t_w = _speed_options(gen, tgt, snap, target_side, tm["cat"], tm["type"], t_full)
     o_w = _speed_options(gen, opp, snap, opp_side, om["cat"], om["type"], o_full)
     t_opts, o_opts = [m for m, _ in t_w], [m for m, _ in o_w]
-    o_lo_raw, o_hi_raw = _raw_speed_range(gen, opp["species"], opp.get("level", 100))
+    usual = opp.get("usual_spe")            # (lowest, highest, [(stat, weight)]): its usage statistics' Speed
+    o_lo_raw, o_hi_raw = (usual[0], usual[1]) if usual else _raw_speed_range(gen, opp["species"], opp.get("level", 100))
     o_boost = opp["boosts"].get("spe", 0)
     o_lo = min(_eff_speed(o_lo_raw, o_boost, m) for m in o_opts)
     o_hi = max(_eff_speed(o_hi_raw, o_boost, m) for m in o_opts)
@@ -1306,7 +1307,7 @@ def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[
     # likelihood of this order for each possible stat, over plausible opponent speeds (ranking only)
     o_base = species_info(gen, opp["species"])[0][5]
     o_level = opp.get("level", 100)
-    points = [(calc_stat(o_base, ev, iv, o_level, m), w) for m, ev, iv, w in
+    points = list(usual[2]) if usual else [(calc_stat(o_base, ev, iv, o_level, m), w) for m, ev, iv, w in
               ((1.1, 252, 31, 0.35), (1.0, 252, 31, 0.25), (1.0, 0, 31, 0.25), (0.9, 0, 0, 0.05), (1.0, 4, 31, 0.10))]
     o_effs = [(_eff_speed(raw_o, o_boost, m), wp * wm) for raw_o, wp in points for m, wm in o_w]
     like: Dict[int, float] = {}

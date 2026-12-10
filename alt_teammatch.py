@@ -24,6 +24,7 @@ LABEL = "inferred (forum pairing)"
 POSTER_LABEL = "inferred (poster and result)"
 PROBABLE_LABEL = "probable alt (unconfirmed)"
 _LOSERS_ONLY = re.compile(r"\bloser'?s?\W*only\b", re.I)
+_SUB = re.compile(r"\bsub(?:bing|bed|s)?\b", re.I)
 
 
 def _team(entries: Iterable[Any]) -> frozenset:
@@ -95,6 +96,21 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                           for p in extract_pairings_from_text(post.get("text_raw") or post.get("content") or "")]
         return cache[tid]
 
+    subs: Dict[str, Set[str]] = {}
+
+    def subbed_for(tid: str) -> Set[str]:
+        """Ids the target's own posts in this thread say the target subbed in for ("subbing myself > Gesuw")."""
+        if tid not in subs:
+            out: Set[str] = set()
+            for post in db.get_posts_for_thread(tid):
+                text = str(post.get("text_raw") or post.get("content") or "")
+                if widen({to_id(post.get("author") or "")}) & widen(anchors) and _SUB.search(text):
+                    flat = to_id(text)
+                    for a, b in pairing_sides(pairings(tid)):
+                        out |= {x for x in a | b if len(x) >= 3 and x in flat and not {x} & widen(anchors)}
+            subs[tid] = out
+        return subs[tid]
+
     # threads whose text names the target, to avoid parsing every thread
     names = sorted({target.lower()} | anchors | {str(v).lower() for v in aliases.values()})
     with db.get_connection() as conn:
@@ -120,19 +136,34 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
             if cid and not name_ids(name) & mine and is_valid_alt_name(name, target, known, ()):
                 found.setdefault(cid, name)
 
-    # Fallback link: the target's own post of a replay. The poster is the winner (the loser in a "Losers Only"
-    # thread), so that side is the target's Showdown name. Skipped when the post's replays disagree on that side.
+    # Fallback link: a replay posted by the target, or by the opponent the thread pairs with the target (and with
+    # nobody else). The poster is the winner (the loser in a "Losers Only" thread): the target's Showdown name is the
+    # poster's side when the target posted, the other side when the opponent posted. A replay the post only quotes
+    # is not the poster's (poster_posts). Skipped when the post's replays disagree on that side.
     posted: Dict[str, Dict[str, Set[str]]] = {}
     for tid, title, author, rids in posts_with_replays:
-        if not widen({to_id(author)}) & wide or not any((a | b) & wide for a, b in pairing_sides(pairings(tid))):
+        author_ids = widen({to_id(author)}) - {""}
+        by_target = bool(author_ids & wide)
+        if not by_target and (tid not in mentioned or not author_ids):
             continue
+        thread_sides = pairing_sides(pairings(tid))
+        if by_target:
+            if not any((a | b) & wide for a, b in thread_sides):
+                continue
+        else:
+            partners = [across for a, b in thread_sides for own, across in ((a, b), (b, a)) if own & author_ids]
+            replaced = subbed_for(tid)
+            if not partners or not any(p & wide for p in partners) \
+                    or not all(p & wide or p & replaced for p in partners):
+                continue
         sides = []
         for rid in rids:
             pair, win = replays.get(rid), winners.get(rid) or ""
             if not pair or not win or sum(to_id(win) == to_id(p) for p in pair) != 1:
                 continue
-            loser_thread = bool(_LOSERS_ONLY.search(title))
-            sides.append((rid, next(p for p in pair if (to_id(p) == to_id(win)) != loser_thread)))
+            poster_won = not _LOSERS_ONLY.search(title)
+            target_won = poster_won if by_target else not poster_won
+            sides.append((rid, next(p for p in pair if (to_id(p) == to_id(win)) == target_won)))
         if len({frozenset(widen(name_ids(n))) for _, n in sides}) != 1:
             continue
         name = str(sides[0][1]).strip()
