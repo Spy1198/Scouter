@@ -1,5 +1,6 @@
 """Scores ev_solve on real Showdown-sim battles with KNOWN spreads (fixtures/ev_truth_battles.json.gz), shown as
 public replays show them (HP in percent). Usage: .venv/bin/python tools/ev_solve_eval.py [players] [fixture]
+(EVAL_FORMAT=1 marks the battles as genNou, so usage-statistics assumptions about opponents apply)
 
 The fixture teams have random EVs, so "most likely" is not expected to be close there; "inside the feasible
 range" is the claim being tested. fixtures/ev_truth_meta_battles.json.gz uses real sample-team spreads, so there the
@@ -86,7 +87,8 @@ def main(players: int, name: str = "ev_truth_battles.json.gz") -> None:
             reveals = extract_reveals(logs[str(rid)])
             wanted = {family(m["species"]) for m in player["team"]}
             side = max(("p1", "p2"), key=lambda s: len({family(m["species"]) for m in reveals[s]} & wanted))
-            matches.append({"replay_id": str(rid), "player": reveals["players"][side]})
+            matches.append({"replay_id": str(rid), "player": reveals["players"][side],
+                            **({"formatid": f"gen{gen}ou"} if os.environ.get("EVAL_FORMAT") else {})})
             teams.append(reveals[side])
         members = team_finder.aggregate(teams)
         solutions = ev_solve.solve_team(gen, members, matches, logs.get)

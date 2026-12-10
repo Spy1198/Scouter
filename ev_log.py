@@ -55,6 +55,17 @@ def base_species(name: str) -> str:
     return name
 
 
+class Trail(list):
+    """One Pokemon's HP readings in log order: {"shown": HP as logged, "via": None, or (kind, heal, types) when the
+    change from the reading before is one whose size the max HP fixes (Stealth Rock, Leftovers, poison, Roost...)}.
+    ev_solve follows exact HP through those changes (ev_solve.chain). memo: per-max-HP results, filled by ev_solve."""
+
+    def __init__(self, species: str = ""):
+        super().__init__()
+        self.species = species                     # for its types when a change (Stealth Rock) depends on them
+        self.memo: Dict[tuple, list] = {}
+
+
 class _Mon:
     def __init__(self, side: str, nick: str, species: str, level: int):
         self.side, self.nick, self.species, self.level = side, nick, species, level
@@ -64,6 +75,7 @@ class _Mon:
         self.status: Optional[str] = None
         self.hp: Optional[int] = None
         self.maxhp: Optional[int] = None
+        self.trail = Trail(species)                       # every HP reading in order, with what changed it (see Trail)
         self.reset_volatile()
         self.transformed = False
         self.dynamaxed = False
@@ -136,6 +148,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     pseudo = set()                          # Gravity, Wonder Room, Magic Room
     screens = {"p1": set(), "p2": set()}
     tailwind = {"p1": False, "p2": False}
+    spikes: Dict[str, int] = {}              # Spikes layers on each side (their damage depends on it)
     turn_snap: Optional[dict] = None         # both active Pokemon + field when the turn began
     turn_actions: List[dict] = []
     acted: set = set()                       # sides that have moved, switched or lost their go this turn
@@ -262,7 +275,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 "weather": fld["weather"], "terrain": fld["terrain"], "gravity": fld["gravity"],
                 "screens_def": fld["screens_def"], "hp_before": h["hp0"], "hp_after": h["hp1"], "maxhp": h["maxhp"],
                 "exact": g.exact_hp, "att_recoil_life_orb": c["life_orb_recoil"], "knock_off_item": c["knocked"],
-                "sticky_hold": c["sticky"]})
+                "sticky_hold": c["sticky"], "trail": h["trail"], "at": h["at"]})
 
     for raw in lines:
         if not raw.startswith("|"):
@@ -344,6 +357,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             if hm:
                 m.hp, m.maxhp = int(hm.group(1)), int(hm.group(2))
                 m.status = hm.group(3)
+                # HP may have changed unseen while it was out (Regenerator); the same reading means it did not
+                same = bool(m.trail) and m.trail[-1]["shown"] == m.hp and m.hp > 0
+                m.trail.append({"shown": m.hp, "via": ("unchanged", True, None) if same else None})
                 if m.maxhp != 100:
                     g.exact_hp = True
             if side in screens and False:
@@ -475,21 +491,27 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                             h.item, h.item_gone = name, False
                     else:
                         h.ability = name
+            via = None
             if m is not None and m.hp is not None and hp is not None and m.maxhp and not m.dynamaxed:
                 kind = from_tag
-                if kind is None and cmd == "-heal" and last_mover is not None and last_mover[0] is m:
+                if kind is None and cmd == "-heal" and "silent" not in tags and last_mover is not None and last_mover[0] is m:
+                    # (a [silent] heal is a Leech Seed drain for the seeder, not its last move)
                     kind = "move: " + last_mover[1]
+                if kind == "psn" and (hm and hm.group(3) == "tox" or m.status == "tox"):
+                    kind = "tox"                    # badly poisoned: the damage grows each turn, so its size is unknown
                 if kind:
+                    types = [m.tera_type] if m.tera_type not in (None, "Stellar") else list(m.types) if m.types else None
                     g.passive.append({"gen": g.gen, "side": m.side, "species": m.species, "kind": kind,
                                       "heal": cmd == "-heal", "hp_before": m.hp, "hp_after": hp, "maxhp": m.maxhp,
-                                      "exact": g.exact_hp,
-                                      "types": [m.tera_type] if m.tera_type not in (None, "Stellar")
-                                      else list(m.types) if m.types else None,
-                                      "status": m.status})
+                                      "exact": g.exact_hp, "types": types, "status": m.status,
+                                      "trail": m.trail, "at": len(m.trail)})
+                    if cmd in ("-damage", "-heal"):
+                        layers = spikes.get(m.side, 0)
+                        via = (f"spikes{layers}" if kind == "Spikes" and layers else kind, cmd == "-heal", types)
             if cmd == "-damage" and ctx is not None:
                 if from_tag is None and m is not None and m is ctx["dfn"]:
                     ctx["each"].append({"hp0": m.hp, "hp1": hp if hp is not None else 0, "crit": ctx["crit_next"],
-                                        "maxhp": maxhp or m.maxhp})
+                                        "maxhp": maxhp or m.maxhp, "trail": m.trail, "at": len(m.trail)})
                     ctx["crit_next"] = False
                     ctx["plain"].append((m, hp if hp is not None else 0, maxhp or (m.maxhp if m else None)))
                 elif from_tag == "item: Life Orb" and m is ctx["att"]:
@@ -498,6 +520,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 m.hp = hp
                 if maxhp is not None:
                     m.maxhp = maxhp
+                if cmd in ("-damage", "-heal", "-sethp"):
+                    m.trail.append({"shown": hp, "via": via})
         elif cmd == "-enditem" and len(parts) > 3:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None
@@ -630,9 +654,13 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 screens[side].add(name)
             if side in tailwind and name == "Tailwind":
                 tailwind[side] = True
+            if name == "Spikes":
+                spikes[side] = min(3, spikes.get(side, 0) + 1)
         elif cmd == "-sideend" and len(parts) > 3:
             side = parts[2].split(":")[0].strip()
             name = parts[3].replace("move: ", "").strip()
+            if name == "Spikes":
+                spikes[side] = 0
             if side in screens:
                 screens[side].discard(name)
             if side in tailwind and name == "Tailwind":

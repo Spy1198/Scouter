@@ -1121,6 +1121,16 @@ def infer_bulk(observations: List[dict]) -> BulkResult:
 
 # ----------------------------------------------------------------------------- "likely" ranking
 _COMMON_EVS = (0, 4, 8, 128, 248, 252)
+USUAL_TRUST = 0.85        # share of the weight a usage-statistics assumption gets; the rest stays on any other spread
+
+
+def usual_mix(usual: list, other: list) -> list:
+    """[(value, weight)]: the usual values at USUAL_TRUST of the weight, the general ones at the rest. A Pokemon the
+    statistics show nearly always with these EVs still sometimes runs another set (16% of sample-team checks)."""
+    return [(v, w * USUAL_TRUST) for v, w in usual] + \
+        [(v, w * (1 - USUAL_TRUST) / (sum(x for _, x in other) or 1)) for v, w in other]
+
+
 PRIOR_WEIGHT = 0.01                  # score lost per EV of distance from usual spreads
 
 
@@ -1290,7 +1300,7 @@ def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[
     o_w = _speed_options(gen, opp, snap, opp_side, om["cat"], om["type"], o_full)
     t_opts, o_opts = [m for m, _ in t_w], [m for m, _ in o_w]
     usual = opp.get("usual_spe")            # (lowest, highest, [(stat, weight)]): its usage statistics' Speed
-    o_lo_raw, o_hi_raw = (usual[0], usual[1]) if usual else _raw_speed_range(gen, opp["species"], opp.get("level", 100))
+    o_lo_raw, o_hi_raw = _raw_speed_range(gen, opp["species"], opp.get("level", 100))   # usual: weights only
     o_boost = opp["boosts"].get("spe", 0)
     o_lo = min(_eff_speed(o_lo_raw, o_boost, m) for m in o_opts)
     o_hi = max(_eff_speed(o_hi_raw, o_boost, m) for m in o_opts)
@@ -1307,8 +1317,10 @@ def analyse_order(ev: dict, target_side: str) -> Optional[Tuple[frozenset, Dict[
     # likelihood of this order for each possible stat, over plausible opponent speeds (ranking only)
     o_base = species_info(gen, opp["species"])[0][5]
     o_level = opp.get("level", 100)
-    points = list(usual[2]) if usual else [(calc_stat(o_base, ev, iv, o_level, m), w) for m, ev, iv, w in
+    points = [(calc_stat(o_base, ev, iv, o_level, m), w) for m, ev, iv, w in
               ((1.1, 252, 31, 0.35), (1.0, 252, 31, 0.25), (1.0, 0, 31, 0.25), (0.9, 0, 0, 0.05), (1.0, 4, 31, 0.10))]
+    if usual:                               # mostly its usage statistics' Speed, a little of any other (see ev_solve.trust)
+        points = usual_mix(usual[2], points)
     o_effs = [(_eff_speed(raw_o, o_boost, m), wp * wm) for raw_o, wp in points for m, wm in o_w]
     like: Dict[int, float] = {}
     for raw in ok:

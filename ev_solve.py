@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 14
+VERSION = 15
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -82,6 +82,10 @@ def hp_window(shown: int, max_hp: int, exact: bool) -> Tuple[int, int]:
 def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> Optional[int]:
     """HP points a logged heal / chip damage is worth for this max HP; None when the log does not fix it."""
     what = to_id(kind.split(":", 1)[-1])
+    if what == "unchanged":                         # ev_log: switched back in showing the same HP as when it left
+        return 0
+    if what in ("spikes1", "spikes2", "spikes3"):   # ev_log counts the layers: 1/8, 1/6, 1/4
+        return max(1, max_hp // (8, 6, 4)[int(what[-1]) - 1])
     if kind.startswith("move:"):
         return (max_hp + 1) // 2 if what in _HALF_HEALS else None
     if what in ("leftovers", "grassyterrain", "sandstorm"):
@@ -112,11 +116,76 @@ def passive_fits(event: dict, max_hp: int, types: Tuple[str, ...]) -> Optional[b
     exact = event.get("exact", False)
     if exact and event["maxhp"] != max_hp:
         return False
-    a, b = hp_window(event["hp_before"], max_hp, exact)
-    c, d = hp_window(event["hp_after"], max_hp, exact)
+    a, b, c, d = windows(event, max_hp, types)
+    if a > b or c > d:
+        return False
     sign = 1 if event["heal"] else -1
     lo, hi = (min(max_hp, max(0, x + sign * amount)) for x in (a, b))
     return max(lo, c) <= min(hi, d)
+
+
+def chain(trail: list, max_hp: int, exact: bool, gen: int, types: Tuple[str, ...] = ()) -> List[Tuple[int, int]]:
+    """The exact HP each reading of one Pokemon's trail (ev_log.Trail) allows at this max HP: every reading's own
+    window, narrowed forwards and backwards through the changes whose size the max HP fixes (a Stealth Rock hit, a
+    Leftovers heal, poison...). Turn 34: switched in at 88%, Stealth Rock to 76%, Spikes to 64%: the exact HP at 64% is
+    then known far closer than "63-64%". An empty window (low > high) means this max HP cannot explain the trail."""
+    memo = getattr(trail, "memo", None)
+    key = (max_hp, exact, gen, types)
+    if memo is not None and key in memo:
+        return memo[key]
+    iv = [list(hp_window(r["shown"], max_hp, exact)) for r in trail]
+    if not types and getattr(trail, "species", ""):
+        try:
+            types = tuple(E.species_info(gen, trail.species)[1])
+        except Exception:          # an unknown species: hazards sized by type are left unchained below
+            types = None
+    steps = []
+    for r in trail:
+        via, step = r.get("via"), None
+        if via:
+            kind, heal, own_types = via
+            if not own_types and types is None and "stealth" in to_id(kind):
+                continue_step = None
+                steps.append(continue_step)
+                continue
+            amount = passive_amount(kind, max_hp, gen, tuple(own_types or types or ()))
+            if amount is not None:
+                step = (amount, heal)
+        steps.append(step)
+    for _ in range(2):
+        for i in range(1, len(iv)):                # forwards: what the reading before allows, moved by the change
+            if steps[i] is None:
+                continue
+            amount, heal = steps[i]
+            lo, hi = iv[i - 1]
+            lo, hi = (min(max_hp, lo + amount), min(max_hp, hi + amount)) if heal else \
+                (max(0, lo - amount), max(0, hi - amount))
+            iv[i] = [max(iv[i][0], lo), min(iv[i][1], hi)]
+        for i in range(len(iv) - 1, 0, -1):        # backwards, where no capping at full HP or 0 can hide the size
+            if steps[i] is None:
+                continue
+            amount, heal = steps[i]
+            lo, hi = iv[i]
+            if heal and hi < max_hp:
+                iv[i - 1] = [max(iv[i - 1][0], lo - amount), min(iv[i - 1][1], hi - amount)]
+            elif not heal and lo > 0:
+                iv[i - 1] = [max(iv[i - 1][0], lo + amount), min(iv[i - 1][1], hi + amount)]
+    out = [(a, b) for a, b in iv]
+    if memo is not None:
+        memo[key] = out
+    return out
+
+
+def windows(obs: dict, max_hp: int, types: Tuple[str, ...] = ()) -> Tuple[int, int, int, int]:
+    """(before low, before high, after low, after high): the exact HP behind an event's two readings, followed through
+    its Pokemon's trail when the log parse gave one, else from the two readings alone."""
+    exact = obs.get("exact", False)
+    trail, at = obs.get("trail"), obs.get("at")
+    if trail is not None and at is not None and 0 < at < len(trail):
+        iv = chain(trail, max_hp, exact, obs.get("gen", 9), tuple(types or ()))
+        (a, b), (c, d) = iv[at - 1], iv[at]
+        return a, b, c, d
+    return hp_window(obs["hp_before"], max_hp, exact) + hp_window(obs["hp_after"], max_hp, exact)
 
 
 def fixed_fits(obs: dict, max_hp: int) -> bool:
@@ -124,10 +193,11 @@ def fixed_fits(obs: dict, max_hp: int) -> bool:
     if exact and obs["maxhp"] != max_hp:
         return False
     damage = obs["att"].get("level", 100)
-    a, b = hp_window(obs["hp_before"], max_hp, exact)
+    a, b, c, d = windows(obs, max_hp)
+    if a > b:
+        return False
     if obs["hp_after"] <= 0:
         return a <= damage
-    c, d = hp_window(obs["hp_after"], max_hp, exact)
     return max(a - damage, c) <= min(b - damage, d)
 
 
@@ -258,6 +328,7 @@ def _stat_value(gen: int, species: str, stat: str, ev: int, mult: float, level: 
     return E.calc_hp(base, ev, 31, level) if stat == "hp" else E.calc_stat(base, ev, 31, level, mult)
 
 
+NEAR_EVS, NEAR_WEIGHT = 8, 0.05    # usual_stat also allows this many EVs either side, at this weight each
 MAXED_LISTED = 80.0     # the usage statistics' listed spreads must cover this much (percent) of the Pokemon's use ...
 MAXED_SHARE = 0.9       # ... and this share of that must put the same EVs in the stat, to assume those EVs
 
@@ -272,7 +343,12 @@ def usual_stat(gen: int, fmt: str, species: str, stat: str, level: int = 100):
         return None
     try:
         import paste_fill
-        rows = paste_fill.usage_row(gen, species, fmt).get("s") or []
+        tier = paste_fill._tier(fmt)
+        table = paste_fill._table(paste_fill.USAGE_PATH).get(str(gen), {}).get(tier) or {}
+        # the scouted tier's own statistics only: a Pokemon borrowed from a lower tier's statistics (Armaldo in OU)
+        # is run differently when it shows up here
+        row = next((table[k] for k in paste_fill._keys(species) if k in table), {})
+        rows = row.get("s") or []
     except Exception:
         return None
     i = STATS.index(stat)
@@ -286,8 +362,12 @@ def usual_stat(gen: int, fmt: str, species: str, stat: str, level: int = 100):
     if share < MAXED_SHARE * listed or (ev == 0 and stat in ("atk", "spa", "spe")):
         return None
     try:
-        points = [(_stat_value(gen, species, stat, ev, 1.0 if stat == "hp" else E.nature_mult(row[0], stat), level),
-                   row[2]) for row in rows if row[1][i] == ev]
+        # a few EVs either side as well (0 or 4 left over, 248 or 252): spreads that differ only by those are common
+        # and the statistics list only the top few spreads
+        points = [(_stat_value(gen, species, stat, near, 1.0 if stat == "hp" else E.nature_mult(row[0], stat), level),
+                   row[2] * (1.0 if near == ev else NEAR_WEIGHT))
+                  for row in rows if row[1][i] == ev
+                  for near in range(max(0, ev - NEAR_EVS), min(252, ev + NEAR_EVS) + 1, 4)]
     except (E.Unsupported, KeyError, ValueError):
         return None
     total = sum(p for _, p in points)
@@ -305,8 +385,9 @@ def usual_offence(gen: int, fmt: str, species: str, stat: str, level: int = 100)
 def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Optional[str]):
     """(lowest, highest, [(value, weight)]) for an opponent's offence stat. The limits cover every EV and nature (an
     assumed minimum investment gave wrong ranges in testing); signs of attacking only change the weights. IVs of 0
-    are allowed unless it shows an attack that a 0 IV set would not run. The exception: a Pokemon the usage statistics
-    show maxing this stat nearly always (usual_offence), when it shows no sign of a bulky set."""
+    are allowed unless it shows an attack that a 0 IV set would not run. A Pokemon the usage statistics show maxing
+    this stat nearly always (usual_offence) and showing no sign of a bulky set gets most of the weight on those values;
+    the limits stay, as some sets differ (an Impish Charizard)."""
     gen, side = obs["gen"], obs["att"]
     species, level = side["species"], side.get("level", 100)
     base = E.species_info(gen, species)[0]
@@ -314,11 +395,15 @@ def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Option
     bulky = opp_item in _BULKY_ITEMS or any(to_id(m) in _UTILITY for m in opp_moves)
     offensive = opp_item in _CHOICE_OFFENCE or (not bulky and own >= 100 and own >= other
                                                 and own >= max(base[2], base[4]))
-    value = lambda ev, mult: _stat_value(gen, species, stat, ev, mult, level)
+    usual = None
     if not bulky and _attacks_with(gen, stat, list(opp_moves) + [obs.get("move")]):
         usual = usual_offence(gen, obs.get("format") or "", species, stat, level)
-        if usual:
-            return usual
+    lo, hi, points = _attacker_default(gen, stat, species, level, base, own, offensive, opp_moves, obs)
+    return (lo, hi, E.usual_mix(usual[2], points)) if usual else (lo, hi, points)
+
+
+def _attacker_default(gen, stat, species, level, base, own, offensive, opp_moves, obs):
+    value = lambda ev, mult: _stat_value(gen, species, stat, ev, mult, level)
     if stat == "def":                      # Body Press
         points = [(value(252, 1.1), .35), (value(252, 1.0), .35), (value(0, 1.0), .3)]
         return E.calc_stat(base[2], 0, 31, level, 0.9), value(252, 1.1), points
@@ -389,9 +474,9 @@ class Taken:
 
     def span(self, max_hp: int) -> Tuple[int, int, int, int, bool]:
         obs = self.obs
-        exact = obs.get("exact", False)
-        a, b = hp_window(obs["hp_before"], max_hp, exact)
-        c, e = hp_window(obs["hp_after"], max_hp, exact)
+        a, b, c, e = windows(obs, max_hp, tuple(obs["dfn"].get("types") or ()))
+        if obs["hp_after"] <= 0:
+            c, e = 0, 0
         return a, b, c, e, obs["hp_after"] <= 0
 
     def fit(self, max_hp: int) -> Tuple[int, int]:
@@ -399,6 +484,8 @@ class Taken:
         if self.obs.get("exact") and self.obs["maxhp"] != max_hp:
             return 0, 0
         a, b, c, e, ko = self.span(max_hp)
+        if a > b or (not ko and c > e):
+            return 0, 0
         need_lo, need_hi = (a, 10 ** 9) if ko else (max(1, a - e), b - c)
         if need_hi < need_lo:
             return 0, 0
@@ -411,6 +498,8 @@ class Taken:
         if span is None:
             span = self._spans[max_hp] = self.span(max_hp)
         a, b, c, e, ko = span
+        if a > b or (not ko and c > e):
+            return 0.0
         hist = self.hist(index)
         total = 0.0
         if ko:
@@ -430,7 +519,7 @@ class Taken:
 def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[float]]:
     """For each of the scouted Pokemon's Atk/SpA values: can it explain the damage done, and how well?
     The target's max HP and Def are unknown: any value for "can", usual spreads for "how well". Where the format's
-    usage statistics show nearly every set with the same HP or Def EVs (usual_stat), only those values."""
+    usage statistics show nearly every set with the same HP or Def EVs (usual_stat), mostly those values."""
     obs = hit.obs
     gen, side = obs["gen"], obs["dfn"]
     species, level = side["species"], side.get("level", 100)
@@ -441,21 +530,26 @@ def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[fl
     hp_all = [value("hp", ev, 1.0) for ev in (0, 252)]
     fmt = obs.get("format") or ""
     usual_d, usual_hp = usual_stat(gen, fmt, species, d_stat, level), usual_stat(gen, fmt, species, "hp", level)
-    if usual_d:                            # a target whose usage statistics nearly always show these EVs
-        d_lo, d_hi, d_points = usual_d
-    if usual_hp:
-        hp_all = [usual_hp[0], usual_hp[1]]
+    # a target whose usage statistics nearly always show these EVs: mostly those values (weights only: the limits
+    # stay, as the assumption is wrong for some sets)
+    if usual_d:
+        d_points = E.usual_mix(usual_d[2], d_points)
+    hp_like = [(usual_hp[0], E.USUAL_TRUST), (usual_hp[1], E.USUAL_TRUST)] if usual_hp else []
     exact = obs.get("exact", False)
     ko = obs["hp_after"] <= 0
 
     def window(max_hp):
-        return hp_window(obs["hp_before"], max_hp, exact) + hp_window(obs["hp_after"], max_hp, exact)
+        a, b, c, e = windows(obs, max_hp, tuple(side.get("types") or ()))
+        return (a, b, 0, 0) if ko else (a, b, c, e)
 
     maxes = [obs["maxhp"]] if exact else range(hp_all[0], hp_all[1] + 1)
-    spans = [window(h) for h in maxes]
+    spans = [w for w in (window(h) for h in maxes) if w[0] <= w[1] and w[2] <= w[3]] or \
+        [window(h) for h in maxes]
     need_lo = min((a if ko else max(1, a - e)) for a, b, c, e in spans)
     need_hi = 10 ** 9 if ko else max(b - c for a, b, c, e in spans)
-    points = [window(obs["maxhp"])] if exact else [window(h) for h in hp_all]
+    hp_pick = sorted({h for h, _ in hp_like}) if hp_like else hp_all
+    points = [w for w in ([window(obs["maxhp"])] if exact else [window(h) for h in hp_pick]) if w[0] <= w[1]] or \
+        [hp_window(obs["hp_before"], h, exact) + hp_window(obs["hp_after"], h, exact) for h in hp_pick]
     cache: Dict[Tuple[int, int], List[int]] = {}
 
     def rolls(i: int, prep, base: int) -> List[int]:
@@ -716,6 +810,8 @@ class Solver:
             if self.seen[stat] and stat != "hp":
                 like = self._flat_like(stat)
                 wanted |= set(sorted(EVS, key=lambda ev: -like(ev))[:2])
+            if stat == "hp" and (self.seen["def"] or self.seen["spd"]):
+                wanted |= set(self._likely_hp(2))   # the HP values the hits taken favour, not only the usual ones
             cands[stat] = sorted(ev for ev in wanted if lo <= ev <= hi)
         hp_index = [h for h in (EVS.index(ev) for ev in cands["hp"]) if self.hp_ok[h]]
         hp_index = hp_index or [h for h, ok in enumerate(self.hp_ok) if ok][:1]
@@ -762,6 +858,23 @@ class Solver:
             return None
         self.spread_nature = self.published_nature if published else best[1]   # goes with the whole spread
         return (best[1] if len(by_nature) == 1 else None), (published or best[2])
+
+    def _likely_hp(self, top: int) -> List[int]:
+        """The HP EVs whose best Def and SpD fit explains the hits taken best (ties: fewer EVs first)."""
+        scored = []
+        for h, ok in enumerate(self.hp_ok):
+            if not ok:
+                continue
+            total = 0.0
+            for stat in ("def", "spd"):
+                mask, row = self.masks[stat][h], self.hp_like[stat][h]
+                fits = [row[i] for i in range(len(row)) if mask >> i & 1]
+                if not fits:
+                    total = -math.inf
+                    break
+                total += max(fits)
+            scored.append((-total, EVS[h]))
+        return [ev for _, ev in sorted(scored)[:top]]
 
     def _published(self) -> Optional[Dict[str, int]]:
         """The likeliest published spread that fits every piece of evidence, or None."""

@@ -172,29 +172,56 @@ class SideBySide(unittest.TestCase):
 
 
 class TestUsualOffence(unittest.TestCase):
-    """A stat the usage statistics show maxed almost always (gen 8 OU Weavile's Attack) is assumed maxed; a stat whose
-    investment varies (gen 8 OU Buzzwole's Attack) keeps the wide range."""
+    """A stat the usage statistics show the same almost always (gen 8 OU Weavile's 252 Attack) gets most of the
+    weight; the limits stay wide, as some sets differ. A stat whose investment varies (Buzzwole's Attack) has none."""
 
     def test_weavile_attack_is_maxed_and_buzzwole_attack_is_not(self):
         lo, hi, points = ev_solve.usual_offence(8, "gen8ou", "Weavile", "atk")
-        self.assertEqual((lo, hi), (339, 372))                 # 252 EVs, neutral (Jolly) to Adamant
+        self.assertEqual((lo, hi), (337, 372))                 # 252 EVs (and up to 8 fewer), Jolly to Adamant
+        main = sum(w for v, w in points if v in (339, 372))
+        self.assertGreater(main, 0.6)
         self.assertAlmostEqual(sum(w for _, w in points), 1.0)
         self.assertIsNone(ev_solve.usual_offence(8, "gen8ou", "Buzzwole", "atk"))
         self.assertIsNone(ev_solve.usual_offence(8, "", "Weavile", "atk"))     # no format: no assumption
         self.assertIsNone(ev_solve.usual_offence(8, "gen8ou", "Weavile", "def"))
 
-    def test_a_bulky_looking_attacker_keeps_the_wide_range(self):
+    def test_the_assumption_moves_the_weight_but_not_the_limits(self):
         obs = {"gen": 8, "format": "gen8ou", "move": "Knock Off", "att": {"species": "Weavile", "level": 100}}
-        self.assertEqual(ev_solve.attacker_points(obs, "atk", ["Knock Off", "Icicle Crash"], "Heavy-Duty Boots")[:2], (339, 372))
-        wide = ev_solve.attacker_points(obs, "atk", ["Knock Off", "Icicle Crash"], "Leftovers")
-        self.assertLess(wide[0], 339)
+        lo, hi, points = ev_solve.attacker_points(obs, "atk", ["Knock Off", "Icicle Crash"], "Heavy-Duty Boots")
+        self.assertLess(lo, 339)                               # an uninvested Weavile is still possible
+        self.assertGreater(sum(w for v, w in points if v >= 337), 0.8)
+        bulky = ev_solve.attacker_points(obs, "atk", ["Knock Off", "Icicle Crash"], "Leftovers")
+        self.assertLess(sum(w for v, w in bulky[2] if v >= 337), 0.8)
 
-
-    def test_other_stats_are_assumed_where_nearly_every_set_agrees_with_both_limits(self):
-        self.assertEqual(ev_solve.usual_stat(8, "gen8ou", "Weavile", "hp")[:2], (281, 281))     # 0 HP EVs
-        self.assertEqual(ev_solve.usual_stat(8, "gen8ou", "Weavile", "spe")[:2], (349, 383))    # 252, Adamant to Jolly
+    def test_other_stats_are_assumed_where_nearly_every_set_agrees(self):
+        self.assertEqual(ev_solve.usual_stat(8, "gen8ou", "Weavile", "hp")[:2], (281, 283))     # 0 HP EVs (to 8)
+        self.assertEqual(ev_solve.usual_stat(8, "gen8ou", "Weavile", "spe")[:2], (347, 383))    # 252, Adamant to Jolly
         self.assertIsNone(ev_solve.usual_stat(8, "gen8ou", "Buzzwole", "hp"))
         self.assertIsNone(ev_solve.usual_stat(8, "gen8ou", "Weavile", "spa"))     # 0 EVs: it may run 0 IVs too
+        self.assertIsNone(ev_solve.usual_stat(8, "gen8ou", "Armaldo", "def"))     # not an OU Pokemon: no OU statistics
+
+
+class TestHpChain(unittest.TestCase):
+    """Exact HP followed through changes of a known size (Iekevik's Buzzwole, turn 34: 415 max HP)."""
+
+    def test_hazards_and_poison_pin_the_hp_around_an_unknown_hit(self):
+        trail = [{"shown": 88, "via": None}, {"shown": 76, "via": ("Stealth Rock", False, ["Bug", "Fighting"])},
+                 {"shown": 64, "via": ("spikes1", False, None)}, {"shown": 43, "via": None},
+                 {"shown": 30, "via": ("psn", False, None)}]
+        iv = ev_solve.chain(trail, 415, False, 8)
+        self.assertEqual(iv[2], (262, 263))          # 63-64% alone would be 262-265
+        self.assertEqual(iv[3], (175, 175))          # 42-43% alone would be 175-178: poison's 51 pins it
+        obs = {"hp_before": 64, "hp_after": 43, "gen": 8, "trail": trail, "at": 3}
+        self.assertEqual(ev_solve.windows(obs, 415), (262, 263, 175, 175))
+
+    def test_a_max_hp_the_trail_cannot_explain_gives_an_empty_window(self):
+        # Roost while at 35% shown, healing to 86%: impossible at 417 max HP, possible at 415
+        trail = [{"shown": 35, "via": None}, {"shown": 86, "via": ("move: Roost", True, None)}]
+        a, b = ev_solve.chain(trail, 417, False, 8)[1]
+        self.assertGreater(a, b)
+        a, b = ev_solve.chain(trail, 415, False, 8)[1]
+        self.assertLessEqual(a, b)
+
 
 if __name__ == "__main__":
     unittest.main()
