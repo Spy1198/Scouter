@@ -77,10 +77,53 @@ def thread_replays(conn: Any) -> Dict[str, Set[str]]:
     return out
 
 
+_BB_QUOTE = re.compile(r"\[quote[^\]]*\].*?\[/quote\]", re.IGNORECASE | re.DOTALL)
+
+
+def own_text(text: str) -> str:
+    """A post without the parts it quotes: the rules of auto_alts.strip_quotes (BBCode quotes, "X said: ... Click to
+    expand...", a plain "X said:" line and the lines under it up to a blank line), in one pass: its regular
+    expressions take seconds on long posts, and every post with a replay is checked."""
+    prev = None
+    while prev != text:
+        prev, text = text, _BB_QUOTE.sub(" ", text)
+    low, out, pos = text.lower(), [], 0
+    while True:
+        at = low.find(" said:", pos)
+        if at < 0:
+            break
+        start = max(text.rfind("\n", pos, at), text.rfind("\r", pos, at)) + 1
+        start = max(start, pos)
+        if not text[start:at].strip():               # no name before "said:"
+            out.append(text[pos:at + 6])
+            pos = at + 6
+            continue
+        out.append(text[pos:start] + " ")
+        end = low.find("click to expand", at + 6)
+        if end >= 0:                                 # "X said: ... Click to expand..."
+            pos = end + len("click to expand")
+            pos += 3 if text.startswith("...", pos) else 0
+            continue
+        eol = low.find("\n", at)
+        eol = len(text) if eol < 0 else eol
+        if text[at + 6:eol].strip():                 # "X said: text" on one line
+            pos = eol
+            continue
+        nxt = eol + 1                                # "X said:" then its lines, up to a blank line
+        while nxt < len(text):
+            stop = low.find("\n", nxt)
+            stop = len(text) if stop < 0 else stop
+            if not text[nxt:stop].strip():
+                break
+            nxt = stop + 1
+        pos = min(nxt, len(text))
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def poster_posts(conn: Any) -> List[tuple]:
     """(thread id, thread title, author, [replay ids]) for every post that links a replay. A replay the post only
     quotes from someone else's post ("X said: won gg <link>") is not the author's: it is left out."""
-    from auto_alts import strip_quotes
     usage_threads.register(conn)
     out = []
     for tid, title, author, links, content in conn.execute(
@@ -92,8 +135,9 @@ def poster_posts(conn: Any) -> List[tuple]:
         except (TypeError, ValueError):
             continue
         text = content or ""
-        own = strip_quotes(text)
-        rids = [r for r in rids if r in own or r not in text]      # a link the text does not show cannot be judged
+        if "said:" in text.lower() or "[quote" in text.lower():
+            own = own_text(text)
+            rids = [r for r in rids if r in own or r not in text]  # a link the text does not show cannot be judged
         if rids:
             out.append((tid, title or "", author or "", rids))
     return out
