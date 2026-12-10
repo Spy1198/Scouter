@@ -237,5 +237,15 @@ class TestNatureLines(unittest.TestCase):
         self.assertEqual(ev_solve.nature_lines(cached), lines)
 
 
+class TestKnownOpponent(unittest.TestCase):
+    def test_a_known_spread_gives_exact_stats(self):
+        spread = {"nature": "Jolly", "evs": {"hp": 0, "atk": 252, "spe": 252}, "ivs": {}}
+        self.assertEqual(ev_solve.known_value(8, "Weavile", "spe", spread), 383)
+        self.assertEqual(ev_solve.known_value(8, "Weavile", "hp", spread), 281)
+        self.assertEqual(ev_solve.known_value(8, "Weavile", "def", spread), 166)
+        self.assertIsNone(ev_solve.known_value(8, "Weavile", "spe", None))
+        self.assertIsNone(ev_solve.known_value(8, "Weavile", "spe", {"nature": "Jolly"}))   # no EVs listed
+
+
 if __name__ == "__main__":
     unittest.main()

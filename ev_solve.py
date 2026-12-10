@@ -516,10 +516,25 @@ class Taken:
         return total / (b - a + 1)
 
 
-def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[float]]:
+def known_value(gen: int, species: str, stat: str, spread: Optional[dict], level: int = 100) -> Optional[int]:
+    """One stat of a Pokemon whose real spread is known ({"nature", "evs", "ivs"}); None when it does not say."""
+    if not spread or not spread.get("evs"):
+        return None
+    try:
+        base = E.species_info(gen, species)[0][STATS.index(stat)]
+    except (E.Unsupported, KeyError):
+        return None
+    ev, iv = spread["evs"].get(stat, 0), (spread.get("ivs") or {}).get(stat, 31)
+    if stat == "hp":
+        return E.calc_hp(base, ev, iv, level)
+    return E.calc_stat(base, ev, iv, level, E.nature_mult(spread["nature"], stat) if spread.get("nature") else 1.0)
+
+
+def dealt_constraint(hit: Hit, a_values: List[int], known: Optional[dict] = None) -> Tuple[List[bool], List[float]]:
     """For each of the scouted Pokemon's Atk/SpA values: can it explain the damage done, and how well?
     The target's max HP and Def are unknown: any value for "can", usual spreads for "how well". Where the format's
-    usage statistics show nearly every set with the same HP or Def EVs (usual_stat), mostly those values."""
+    usage statistics show nearly every set with the same HP or Def EVs (usual_stat), mostly those values. known: the
+    target's real spread, when the private library has it: then its exact HP and Def."""
     obs = hit.obs
     gen, side = obs["gen"], obs["dfn"]
     species, level = side["species"], side.get("level", 100)
@@ -535,6 +550,12 @@ def dealt_constraint(hit: Hit, a_values: List[int]) -> Tuple[List[bool], List[fl
     if usual_d:
         d_points = E.usual_mix(usual_d[2], d_points)
     hp_like = [(usual_hp[0], E.USUAL_TRUST), (usual_hp[1], E.USUAL_TRUST)] if usual_hp else []
+    d_known = known_value(gen, species, d_stat, known, level) if species == ev_log.base_species(species) else None
+    hp_known = known_value(gen, species, "hp", known, level) if d_known else None
+    if d_known and hp_known:
+        d_lo = d_hi = d_known
+        d_points = [(d_known, 1.0)]
+        hp_all, hp_like = [hp_known, hp_known], []
     exact = obs.get("exact", False)
     ko = obs["hp_after"] <= 0
 
@@ -1045,6 +1066,11 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                 usual = None
             if usual and snap[other]["species"] == ev_log.base_species(snap[other]["species"]):
                 snap[other] = dict(snap[other], usual_spe=usual)
+            spe = known_value(gen, snap[other]["species"], "spe",
+                              (known_opponents or {}).get((rid, family(snap[other]["species"]))),
+                              snap[other].get("level", 100))
+            if spe and snap[other]["species"] == ev_log.base_species(snap[other]["species"]):
+                snap[other] = dict(snap[other], known_spe=spe)      # its real Speed (private library)
             if fam in team:
                 speed[fam].append((dict(event, snap=snap), side))
 
@@ -1091,7 +1117,8 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                               or attacker_points(obs, stat, other.get("moves") or [], obs["att"].get("item")))
                     solver.add_taken(Taken(hit, values, points), hit.stat, of)
                 else:
-                    ok, like = dealt_constraint(hit, values)
+                    ok, like = dealt_constraint(hit, values, (known_opponents or {}).get(
+                        (obs["game"], family(obs["dfn"]["species"]))))
                     if of:
                         ok, like = [any(ok[j] for j in js) for js in of], [max(like[j] for j in js) for js in of]
                     solver.add_offence(hit.stat, ok, like)
