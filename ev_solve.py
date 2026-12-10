@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 15
+VERSION = 16
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -732,6 +732,38 @@ class Solver:
     def _index(self, stat: str, ev: int, mult: float) -> int:
         return bisect_left(self.values[stat], _stat_value(self.gen, self.species, stat, ev, mult, self.level))
 
+    def by_nature(self) -> Dict[str, list]:
+        """What each nature allows, for stats with evidence where the nature matters: {stat: [(HP EVs or None,
+        {mult: (lo, hi) or None})]}. Def and SpD come per group of HP EVs that allow the same (HP x Def), the others
+        once. Shown under the separate ranges, which merge every nature and HP together."""
+        out: Dict[str, list] = {}
+        for stat in STATS[1:]:
+            if not self.seen[stat]:
+                continue
+            if stat in self.masks:
+                rows = []
+                for h, ok in enumerate(self.hp_ok):
+                    if not ok:
+                        continue
+                    got = {}
+                    for m in MULTS:
+                        evs = [ev for ev in EVS if self.masks[stat][h] >> self._index(stat, ev, m) & 1]
+                        got[m] = (evs[0], evs[-1]) if evs else None
+                    if rows and rows[-1][1] == got:
+                        rows[-1][0].append(EVS[h])
+                    else:
+                        rows.append(([EVS[h]], got))
+                rows = [(hps, got) for hps, got in rows if any(got.values())]
+            else:
+                got = {}
+                for m in MULTS:
+                    evs = [ev for ev in EVS if self.masks_off[stat] >> self._index(stat, ev, m) & 1]
+                    got[m] = (evs[0], evs[-1]) if evs else None
+                rows = [(None, got)]
+            if any(len({v for v in got.values()}) > 1 or any(v != (0, 252) for v in got.values()) for _, got in rows):
+                out[stat] = rows
+        return out
+
     def fits(self, stat: str, ev: int, mult: float) -> bool:
         i = self._index(stat, ev, mult)
         if stat in self.masks:
@@ -1071,6 +1103,8 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
         picked = solver.pick() if any(r["label"] != "no evidence" for r in ranges.values()) else None
         known = [s for s in STATS if ranges[s]["label"] != "no evidence"]
         out[fam] = {"species": species, "ranges": ranges, "counts": dict(solver.counts), "allowed": solver.allowed(),
+                    "by_nature": {s: rows for s, rows in solver.by_nature().items()
+                                  if ranges[s]["label"] != "no evidence"},
                     "nature": picked[0] if picked else None,
                     "nature_guess": solver.guess if picked and not picked[0] else None,
                     "evs": {s: picked[1][s] for s in known} if picked else {},
@@ -1099,6 +1133,7 @@ def range_text(solution: dict) -> str:
                      else "// nature: not settled by the evidence")
     if shown:
         lines.append("// feasible: " + ", ".join(shown))
+    lines += nature_lines(solution)
     if blank:
         lines.append("// no evidence (left blank): " + ", ".join(blank))
     c = solution["counts"]
@@ -1106,6 +1141,43 @@ def range_text(solution: dict) -> str:
                  f" {c.get('passive', 0)} HP changes" + (f"; {c['conflict']} did not fit" if c.get("conflict") else "")
                  + ("; time limit reached" if c.get("out of time") else ""))
     return "\n".join(lines)
+
+
+def _ev_span(span) -> str:
+    return "none" if span is None else str(span[0]) if span[0] == span[1] else f"{span[0]}-{span[1]}"
+
+
+def _hp_span(hps: List[int]) -> str:
+    """HP EVs as short runs: 192-208, 240."""
+    runs, start = [], hps[0]
+    for a, b in zip(hps, hps[1:] + [None]):
+        if b != a + 4:
+            runs.append(str(start) if start == a else f"{start}-{a}")
+            start = b
+    return ", ".join(runs)
+
+
+NATURE_ROWS = 4      # at most this many HP groups per stat in the text
+
+
+def nature_lines(solution: dict) -> List[str]:
+    """// by nature: what a +, neutral and - nature allow (Heatran: + SpA 60-252, neutral 184-252, - none), and for
+    Def / SpD per group of HP EVs: the separate ranges above merge all of these."""
+    lines = []
+    names = {1.1: "+", 1.0: "neutral", 0.9: "-"}
+    for stat, rows in (solution.get("by_nature") or {}).items():
+        if not rows:
+            continue
+        def one(got):
+            got = {float(k): v for k, v in got.items()}       # a cached (JSON) solution has the keys as text
+            return ", ".join(f"{names[m]} {_ev_span(got.get(m))}" for m in (1.1, 1.0, 0.9) if m in got)
+        if rows[0][0] is None:
+            lines.append(f"// by nature, {LABEL[stat]}: {one(rows[0][1])}")
+            continue
+        parts = [f"HP {_hp_span(hps)}: {one(got)}" for hps, got in rows[:NATURE_ROWS]]
+        more = f" (+{len(rows) - NATURE_ROWS} more HP groups)" if len(rows) > NATURE_ROWS else ""
+        lines.append(f"// HP x {LABEL[stat]} by nature: " + "; ".join(parts) + more)
+    return lines
 
 
 def head_lines(member: dict, gen: Optional[int] = None) -> List[str]:

@@ -223,5 +223,19 @@ class TestHpChain(unittest.TestCase):
         self.assertLessEqual(a, b)
 
 
+class TestNatureLines(unittest.TestCase):
+    def test_what_each_nature_allows_is_spelled_out(self):
+        sol = {"by_nature": {"spa": [(None, {1.1: (60, 252), 1.0: (184, 252), 0.9: None})],
+                             "def": [([80], {1.1: (0, 252), 1.0: (0, 252), 0.9: (116, 252)}),
+                                     ([236, 240], {1.1: (0, 252), 1.0: (4, 252), 0.9: (20, 252)})]}}
+        lines = ev_solve.nature_lines(sol)
+        self.assertIn("// by nature, SpA: + 60-252, neutral 184-252, - none", lines)
+        self.assertIn("// HP x Def by nature: HP 80: + 0-252, neutral 0-252, - 116-252; "
+                      "HP 236-240: + 0-252, neutral 4-252, - 20-252", lines)
+        self.assertEqual(ev_solve.nature_lines({}), [])
+        cached = json.loads(json.dumps(sol))
+        self.assertEqual(ev_solve.nature_lines(cached), lines)
+
+
 if __name__ == "__main__":
     unittest.main()
