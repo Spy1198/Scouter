@@ -171,5 +171,24 @@ class SideBySide(unittest.TestCase):
             self.assertEqual(ev_solve.solve_together(jobs, mock.Mock(side_effect=OSError), None), {})
 
 
+class TestUsualOffence(unittest.TestCase):
+    """A stat the usage statistics show maxed almost always (gen 8 OU Weavile's Attack) is assumed maxed; a stat whose
+    investment varies (gen 8 OU Buzzwole's Attack) keeps the wide range."""
+
+    def test_weavile_attack_is_maxed_and_buzzwole_attack_is_not(self):
+        lo, hi, points = ev_solve.usual_offence(8, "gen8ou", "Weavile", "atk")
+        self.assertEqual((lo, hi), (339, 372))                 # 252 EVs, neutral (Jolly) to Adamant
+        self.assertAlmostEqual(sum(w for _, w in points), 1.0)
+        self.assertIsNone(ev_solve.usual_offence(8, "gen8ou", "Buzzwole", "atk"))
+        self.assertIsNone(ev_solve.usual_offence(8, "", "Weavile", "atk"))     # no format: no assumption
+        self.assertIsNone(ev_solve.usual_offence(8, "gen8ou", "Weavile", "def"))
+
+    def test_a_bulky_looking_attacker_keeps_the_wide_range(self):
+        obs = {"gen": 8, "format": "gen8ou", "move": "Knock Off", "att": {"species": "Weavile", "level": 100}}
+        self.assertEqual(ev_solve.attacker_points(obs, "atk", ["Knock Off", "Icicle Crash"], "Heavy-Duty Boots")[:2], (339, 372))
+        wide = ev_solve.attacker_points(obs, "atk", ["Knock Off", "Icicle Crash"], "Leftovers")
+        self.assertLess(wide[0], 339)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Keeps scouting more players until a deadline, Discord requests first. See scout_loop.py.
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+exec .venv/bin/python scout_loop.py "$@"

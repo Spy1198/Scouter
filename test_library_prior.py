@@ -148,5 +148,38 @@ class Prior(unittest.TestCase):
         self.assertEqual([r["paste"] for r in P.apply({"rows": [row, other]}, self.teams)["rows"]], ["kept", ""])
 
 
+class TestKnownOpponents(unittest.TestCase):
+    NAMES = ("Gengar", "Corviknight", "Garchomp", "Clefable", "Toxapex", "Kingambit")
+
+    def team(self, evs="252 Atk / 4 Def / 252 Spe"):
+        text = "\n\n".join(f"{n} @ Leftovers\nAbility: Pressure\nEVs: {evs}\nAdamant Nature\n- Protect\n- Toxic\n- Recover\n- Surf"
+                           for n in self.NAMES)
+        return L.parse_team_text(text, "gen9ou")
+
+    def match(self, rid="r1"):
+        return {"replay_id": rid, "opponent_team": [{"species": n, "moves": ["Protect"]} for n in self.NAMES]}
+
+    def test_one_fitting_library_team_gives_every_opponent_spread(self):
+        known = P.known_opponents([self.match()], self.team(), "gen9ou", 9)
+        self.assertEqual(len(known), 6)
+        spread = known[("r1", "garchomp")]
+        self.assertEqual((spread["nature"], spread["evs"]["atk"]), ("Adamant", 252))
+
+    def test_two_fitting_library_teams_or_no_team_give_nothing(self):
+        twice = self.team() + self.team("252 SpA / 4 Def / 252 Spe")
+        self.assertEqual(P.known_opponents([self.match()], twice, "gen9ou", 9), {})
+        self.assertEqual(P.known_opponents([self.match()], [], "gen9ou", 9), {})
+
+    def test_a_known_spread_gives_one_offence_value(self):
+        import ev_infer
+        import ev_solve
+        obs = {"gen": 9, "att": {"species": "Garchomp", "level": 100}}
+        value, same, points = ev_solve.known_offence(obs, "atk", {"nature": "Adamant", "evs": {"atk": 252}, "ivs": {}})
+        base = ev_infer.species_info(9, "Garchomp")[0][1]
+        self.assertEqual((value, same, points), (ev_infer.calc_stat(base, 252, 31, 100, 1.1),) * 2 + ([(value, 1.0)],))
+        self.assertIsNone(ev_solve.known_offence(obs, "atk", {"nature": "Adamant", "evs": {}}))
+        self.assertIsNone(ev_solve.known_offence(obs, "atk", None))
+
+
 if __name__ == "__main__":
     unittest.main()

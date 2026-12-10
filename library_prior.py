@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import math
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import ev_infer as E
@@ -214,6 +215,64 @@ def importable(row: Dict[str, Any], by_family: Dict[str, List[Tuple[int, Dict[st
         solutions[m["family"]] = solved
     text, note = paste_fill.team_export(members, solutions, row["gen"], row["format"])
     return text, "PRIVATE: filled from your library where it has the set. Do not share.\n" + note
+
+
+def known_opponents(matches: List[Dict[str, Any]], teams: List[team_library.Team], fmt: str, gen: int,
+                    seen: Optional[Dict[Any, Any]] = None) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """{(replay id, family): {"nature", "evs", "ivs"}} for the opponents whose six species fit exactly one library team.
+
+    Only a full six-species side that exactly one library team fits is trusted (a single fit with all six seen was the
+    right team every time in leave-one-out tests), and only the sets that list EVs. `seen` memoises by species set."""
+    import team_finder
+    known: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    seen = {} if seen is None else seen
+    for match in matches:
+        rid = match.get("replay_id")
+        entries = [e for e in match.get("opponent_team") or [] if isinstance(e, dict) and e.get("species") and not e.get("seen_only")]
+        if not rid or not entries:
+            continue
+        members = team_finder.aggregate([[team_finder._entry_to_member(e) for e in entries]])
+        if len(members) != 6:
+            continue
+        key = (fmt, tuple(sorted((m["family"], tuple(sorted(m["moves"])), tuple(sorted(m["items"])),
+                                  tuple(sorted(m["abilities"])), tuple(sorted(m["teras"]))) for m in members)))
+        if key not in seen:
+            found = library_match.find({"members": members, "format": fmt, "gen": gen}, teams)
+            seen[key] = ([(m["family"], s) for m, s in zip(members, found[0][1])] if len(found) == 1 else [])
+        for fam, s in seen[key]:
+            if s.get("evs"):
+                known[(rid, fam)] = {"nature": s.get("nature") or "", "evs": dict(s["evs"]), "ivs": dict(s.get("ivs") or {})}
+    return known
+
+
+def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List[team_library.Team],
+           posted: Optional[Dict[Any, Any]] = None, deadline: Optional[float] = None) -> Dict[str, Any]:
+    """A copy of the Team Finder data where each solved team is solved again with the exact spreads of the opponents
+    the library identifies, which tightens the team's own EV ranges. Rows with no identified opponent, or whose
+    new solution contradicts nothing but also adds nothing, keep their rows. Adds "opponents_known" (games) to a row."""
+    import team_finder
+    by_id = {m.get("replay_id"): m for m in results.get("confirmed") or [] if m.get("replay_id")}
+    seen: Dict[Any, Any] = {}
+    rows = []
+    for row in data["rows"]:
+        row = dict(row)
+        matches = [by_id[r] for r in row.get("replay_ids") or [] if r in by_id]
+        if row.get("solution") and matches and (deadline is None or time.monotonic() < deadline):
+            known = known_opponents(matches, teams, row["format"], row["gen"], seen)
+            if known:
+                try:
+                    solution = ev_solve.solve_team(row["gen"], row["members"], matches, fetch_log, deadline, known)
+                    old_paste = row["paste"]
+                    row["paste"] = team_finder.inferred_paste(row, matches, fetch_log, None, deadline, solution, posted)
+                    row["opponents_known"] = len({rid for rid, _ in known})
+                    row["paste_note"] = ((row.get("paste_note") or "") + "\n" if row.get("paste_note") else "") + \
+                        f"PRIVATE: re-solved with the exact spreads of opponents your library identified ({row['opponents_known']} games)"
+                    if not row["paste"]:
+                        row["paste"] = old_paste
+                except Exception:                  # an extra: the normal solution stays
+                    pass
+        rows.append(row)
+    return dict(data, rows=rows)
 
 
 def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any]:

@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 12
+VERSION = 13
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -258,10 +258,39 @@ def _stat_value(gen: int, species: str, stat: str, ev: int, mult: float, level: 
     return E.calc_hp(base, ev, 31, level) if stat == "hp" else E.calc_stat(base, ev, 31, level, mult)
 
 
+MAXED_LISTED = 80.0     # the usage statistics' listed spreads must cover this much (percent) of the Pokemon's use ...
+MAXED_SHARE = 0.9       # ... and this share of that must put 252 EVs in the stat, to assume the stat is maxed
+
+
+def usual_offence(gen: int, fmt: str, species: str, stat: str, level: int = 100):
+    """(lowest, highest, [(value, weight)]) when the format's usage statistics show this Pokemon nearly always runs 252
+    EVs in this offence stat (Weavile's Attack: 93% of its use, all 252); None otherwise (Buzzwole, whose Attack
+    investment varies, keeps the wide range). Only the natures those maxed spreads use are allowed."""
+    if stat not in ("atk", "spa") or not fmt:
+        return None
+    try:
+        import paste_fill
+        rows = paste_fill.usage_row(gen, species, fmt).get("s") or []
+    except Exception:
+        return None
+    listed = sum(row[2] for row in rows)
+    maxed = [(row[0], row[2]) for row in rows if row[1][STATS.index(stat)] == 252]
+    if not rows or listed < MAXED_LISTED or sum(p for _, p in maxed) < MAXED_SHARE * listed:
+        return None
+    try:
+        points = [(_stat_value(gen, species, stat, 252, E.nature_mult(nature, stat), level), p) for nature, p in maxed]
+    except (E.Unsupported, KeyError, ValueError):
+        return None
+    total = sum(p for _, p in points)
+    values = [v for v, _ in points]
+    return min(values), max(values), [(v, p / total) for v, p in points]
+
+
 def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Optional[str]):
     """(lowest, highest, [(value, weight)]) for an opponent's offence stat. The limits cover every EV and nature (an
     assumed minimum investment gave wrong ranges in testing); signs of attacking only change the weights. IVs of 0
-    are allowed unless it shows an attack that a 0 IV set would not run."""
+    are allowed unless it shows an attack that a 0 IV set would not run. The exception: a Pokemon the usage statistics
+    show maxing this stat nearly always (usual_offence), when it shows no sign of a bulky set."""
     gen, side = obs["gen"], obs["att"]
     species, level = side["species"], side.get("level", 100)
     base = E.species_info(gen, species)[0]
@@ -270,6 +299,10 @@ def attacker_points(obs: dict, stat: str, opp_moves: List[str], opp_item: Option
     offensive = opp_item in _CHOICE_OFFENCE or (not bulky and own >= 100 and own >= other
                                                 and own >= max(base[2], base[4]))
     value = lambda ev, mult: _stat_value(gen, species, stat, ev, mult, level)
+    if not bulky and _attacks_with(gen, stat, list(opp_moves) + [obs.get("move")]):
+        usual = usual_offence(gen, obs.get("format") or "", species, stat, level)
+        if usual:
+            return usual
     if stat == "def":                      # Body Press
         points = [(value(252, 1.1), .35), (value(252, 1.0), .35), (value(0, 1.0), .3)]
         return E.calc_stat(base[2], 0, 31, level, 0.9), value(252, 1.1), points
@@ -770,9 +803,29 @@ def _augment(view: dict, known: Optional[dict]) -> dict:
     return view
 
 
+def known_offence(obs: dict, stat: str, spread: Optional[dict]):
+    """attacker_points for an opponent whose real spread is known ({"nature", "evs", "ivs"}): one value, no guessing.
+    None when the spread does not say (no EVs listed), so the usual range is used instead."""
+    if not spread or not spread.get("evs"):
+        return None
+    side = obs["att"]
+    try:
+        base = E.species_info(obs["gen"], side["species"])[0]
+    except E.Unsupported:
+        return None
+    ivs = spread.get("ivs") or {}
+    value = E.calc_stat(base[STATS.index(stat)], spread["evs"].get(stat, 0), ivs.get(stat, 31), side.get("level", 100),
+                        E.nature_mult(spread["nature"], stat) if spread.get("nature") else 1.0)
+    return value, value, [(value, 1.0)]
+
+
 def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Callable[[str], Optional[str]],
-               deadline: Optional[float] = None) -> Dict[str, Any]:
-    """{family: {"species", "ranges", "nature", "evs", "counts"}} from every game of one team."""
+               deadline: Optional[float] = None,
+               known_opponents: Optional[Dict[Tuple[str, str], dict]] = None) -> Dict[str, Any]:
+    """{family: {"species", "ranges", "nature", "evs", "counts"}} from every game of one team.
+
+    known_opponents: {(replay id, opponent family): {"nature", "evs", "ivs"}} for opponents whose exact spread is known
+    from somewhere else. Their hits then tighten the team's defences. Never cached (see team_solution)."""
     team: Dict[str, dict] = {}
     for m in members:
         one = lambda counter: next(iter(counter)) if len(counter) == 1 else None
@@ -783,6 +836,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
     passive: Dict[str, List[dict]] = collections.defaultdict(list)
     speed: Dict[str, List[tuple]] = collections.defaultdict(list)
     opponents: Dict[Tuple[str, str], dict] = {}
+    fmt = next((str(m["formatid"]) for m in matches if m.get("formatid")), "")
     for match in matches:
         log = fetch_log(match.get("replay_id")) if match.get("replay_id") else None
         reveals = extract_reveals(log) if log else None
@@ -803,7 +857,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
             fam = family(hit[own_key]["species"])
             if fam not in team:
                 continue
-            obs = dict(hit)
+            obs = dict(hit, format=fmt)
             obs[own_key] = _augment(hit[own_key], team[fam])
             obs[theirs] = _augment(hit[theirs], opponents.get((rid, family(hit[theirs]["species"]))))
             (taken if mine == "def_side" else dealt)[fam].append(obs)
@@ -858,7 +912,8 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
                 if is_taken:
                     other = opponents.get((obs["game"], family(obs["att"]["species"]))) or {}
                     stat = hit.preps[0][0].a_stat
-                    points = attacker_points(obs, stat, other.get("moves") or [], obs["att"].get("item"))
+                    points = (known_offence(obs, stat, (known_opponents or {}).get((obs["game"], family(obs["att"]["species"]))))
+                              or attacker_points(obs, stat, other.get("moves") or [], obs["att"].get("item")))
                     solver.add_taken(Taken(hit, values, points), hit.stat, of)
                 else:
                     ok, like = dealt_constraint(hit, values)

@@ -32,3 +32,4 @@ solver_cache/
 # Private team library: never commit, never share
 teams_library/
 posted_teams/
+scout_turns/

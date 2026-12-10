@@ -26,6 +26,7 @@ from drive_upload import retry_command, upload_to_drive
 from result_cache import ResultCache
 from scout_job import (PAUSE_BETWEEN_RUNS, PUBLISHABLE_PROBLEMS, STOP_FILE, JobState, auto_chunk_limit, format_progress,
                        format_wait, is_publishable, limit_label_for, run_job)
+import scout_turns
 from scout_runner import DEFAULT_DB, DEFAULT_TIMEOUT, SCOUT_DIR, RunResult, choose_tier, run_scout
 from sheet_menu import MAX_FILES_PER_MESSAGE, describe_pages, make_sheet_menu
 from sheet_render import TEAM_FINDER, RenderError, SheetRenderer
@@ -389,8 +390,10 @@ class ScoutService:
         backup_fn: Optional[Callable[[str], Any]] = None,
         first_tier_fn: Callable[[str], str] = choose_tier,
         result_cache: Optional[ResultCache] = None,
+        turns: Optional[Any] = None,
     ):
         self.config = config
+        self.turns = turns  # scout_turns.Turns: lets terminal scouts (scout_loop.py) and Discord jobs take turns
         self.entries = list(entries)
         self.results = result_cache or ResultCache(os.path.join(SCOUT_DIR, "output"))
         self.run_fn = run_fn
@@ -413,6 +416,24 @@ class ScoutService:
         self.active_users: set = set()  # non-owners with a job running or queued (one each)
         self.cooldown_until: Dict[int, float] = {}  # non-owner id -> clock() time they may scout again
         self._queue: List[Tuple[object, float]] = []  # (ticket, longest the job may run) in line order
+        self._turn_state()
+
+    def _turn_state(self) -> None:
+        """Tells terminal scouts whether a Discord job is running or waiting (they never start one then)."""
+        if self.turns is not None:
+            try:
+                self.turns.bot_set(self.current_user_id is not None, self.waiting)
+            except OSError:
+                logger.warning("could not write the scout turn file")
+
+    async def _wait_for_terminal(self, responder: Any) -> None:
+        """A scout started from the terminal finishes first; this job starts the moment it ends."""
+        told = False
+        while self.turns is not None and self.turns.terminal_running():
+            if not told:
+                told = True
+                await responder.status("A scout started from the terminal is running. Yours starts as soon as it ends.")
+            await self.sleep(5)
 
     def _default_backup(self, db_path: str) -> Any:
         if not os.path.isfile(db_path):
@@ -511,6 +532,7 @@ class ScoutService:
         #    this with no await in between, so concurrent requests cannot all slip past the cap while Discord is
         #    still acknowledging the first of them.
         self.waiting += 1
+        self._turn_state()
         ticket = object()
         cap = self._effective_limit(request)
         self._queue.append((ticket, float(cap if cap is not None else UNTIL_DONE_CAP)))
@@ -533,7 +555,9 @@ class ScoutService:
 
         # 4. run, always releasing the semaphore
         self.current_user_id = user_id
+        self._turn_state()
         try:
+            await self._wait_for_terminal(responder)
             limit = self._effective_limit(request)  # a cold player on the default limit becomes 30 min of chunks
             if limit is not None and limit <= DEFAULT_TIMEOUT + 60:
                 await responder.status(f"Running scout for `{request.player}`. This can take several minutes.")
@@ -560,6 +584,7 @@ class ScoutService:
                 self.cooldown_until[user_id] = self.clock() + self.config.cooldown_seconds
         finally:
             self.current_user_id = None
+            self._turn_state()
             self.semaphore.release()
 
     def _effective_limit(self, request: ScoutRequest) -> Optional[int]:
@@ -736,7 +761,7 @@ class ScoutBot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.config = config
         self.entries = list(entries)
-        self.service = ScoutService(config, self.entries)
+        self.service = ScoutService(config, self.entries, turns=scout_turns.Turns(os.path.join(SCOUT_DIR, "scout_turns")))
         self.tree = app_commands.CommandTree(self)
         guilds = [discord.Object(id=g) for g in sorted(config.guild_ids)]   # every allowed server gets the commands
 

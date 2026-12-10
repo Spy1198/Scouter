@@ -469,6 +469,9 @@ def _team_library_step(console: "Console", outcome: JobOutcome, base_dir: str) -
         db_path = os.path.join(base_dir, "scout.db")
         data = team_finder.build(results, ev_report.db_log_fetcher(db_path), team_finder.cache_dir_for(db_path),
                                  posted_teams.folder_for(db_path))
+        posted = posted_teams.load(posted_teams.folder_for(db_path))
+        data = library_prior.refine(data, results, ev_report.db_log_fetcher(db_path), teams, posted,
+                                    time.monotonic() + team_finder.SOLVE_SECONDS)
         data = library_prior.apply(library_match.annotate(data, teams), teams)
         path = build_workbook(dict(results, team_finder=data),
                               out_dir=os.path.join(base_dir, "output", "private_library"))

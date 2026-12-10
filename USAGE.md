@@ -47,6 +47,20 @@ Settings: only five crawl settings are read from `bot.env` (`SCOUT_BOT_ALTS`, `S
 Optional adaptive rate limiter (off by default): `SCOUT_ADAPTIVE_RATE=1` and `SCOUT_SMOGON_MAX_RPS=1.0` slow down by itself when Smogon pushes back.
 **(branch limiter-tune)** A burst of 429s then counts as one throttle and the saved cap lasts one hour.
 
+## Keep scouting more players: `scout-loop`
+
+```bash
+./scout-loop --until "2026-12-10 14:30" [--format gen9ou] [--players more_players.txt] [--dry-run]
+```
+
+Scouts player after player until the deadline, one at a time, through `./scout-cli` with `--use-team-library` (same caps, Smogon rate limits and block handling). Next in line follows the chain: the opponents of a scouted player's known teams (all six Pokemon seen in a game) who were not scouted yet; for a player scouted because they met A, only the team they used against A is followed. The queue is rebuilt after every scout. When the chain has nobody left: the names in `--players`, then the opponents the earlier scouts met most often. Names `scout-cli` refuses (such as ones with `~`) are skipped. Players with a `scout_<name>.done` marker, or scouted before by the loop, are skipped. Every report's teams are added to `teams_library/teams_master.xlsx` (private, never committed); a team already there is updated, not repeated, unless the new scout saw fewer games of it (the richer row stays). A second sheet, "95% sure", lists teams whose EV spreads and natures the evidence pins (95% or more of the 42 EV and nature slots); replays only bound EVs, so it is usually empty.
+
+**Discord goes first.** `scout_turns/` holds two small files: the bot writes whether a Discord job is running or waiting, the loop writes while it scouts. The loop never starts a scout while the bot has one running or waiting; a Discord request that arrives during a loop scout waits for that scout to end and then runs before the loop's next one ("A scout started from the terminal is running. Yours starts as soon as it ends."). This needs the bot restarted once (`systemctl --user restart scouter-bot`); until then the loop starts nothing. At the deadline a running scout is stopped like Ctrl+C (start the loop again to resume). Three Smogon blocks in a row end it.
+
+In the private report (`--use-team-library`), a team whose opponents the library identifies is solved again with those opponents' exact spreads, which tightens its EV ranges ("re-solved with the exact spreads of opponents your library identified").
+
+EV solving assumes an opponent's Attack or Special Attack is 252 EVs (natures as the usage statistics list them) only when that format's usage statistics show it nearly always is (listed spreads cover 80% of its use and 90% of that is 252), it shows an attack using that stat, and nothing about it looks bulky (Leftovers, Rocky Helmet, Black Sludge, or a utility move). Otherwise its whole range is allowed.
+
 ## 2. The Warp rule
 
 - **Before any live crawl, check that Cloudflare Warp is connected:** `warp-cli status` must say Connected. Without it Smogon is likely to block the crawler.
