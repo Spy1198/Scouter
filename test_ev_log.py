@@ -313,3 +313,12 @@ class TestTrailSteps(unittest.TestCase):
         g = parse("|turn|1\n|-sidestart|p2: Them|move: Reflect\n|move|p1a: Heatran|Brick Break|p2a: Garchomp\n"
                   "|-sideend|p2: Them|move: Reflect\n|-damage|p2a: Garchomp|300/420\n|upkeep\n")
         self.assertEqual(next(h for h in g.hits if h["move"] == "Brick Break")["screens_def"], [])
+
+    def test_assurance_knows_whether_the_target_was_hurt_this_turn(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Assurance|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
+                  "|turn|2\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|300/386\n"
+                  "|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|200/420\n"
+                  "|move|p1a: Heatran|Assurance|p2a: Garchomp\n|-damage|p2a: Garchomp|100/420\n"
+                  "|turn|3\n|move|p2a: Garchomp|Substitute|p2a: Garchomp\n|-start|p2a: Garchomp|Substitute\n"
+                  "|-damage|p2a: Garchomp|0/420\n|move|p1a: Heatran|Assurance|p2a: Garchomp\n|upkeep\n")
+        self.assertEqual([h["att"]["target_hurt"] for h in g.hits if h["move"] == "Assurance"], [False, True])

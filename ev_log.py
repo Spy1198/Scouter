@@ -114,6 +114,8 @@ class _Mon:
         self.status: Optional[str] = None
         self.hp: Optional[int] = None
         self.gender: Optional[str] = None  # M / F; None when genderless (Rivalry)
+        self.hurt = False                 # damaged since the turn began / it came in (Assurance)
+        self.hurt_unsure = False          # only by its own move (Substitute's cost does not count): not known
         self.hp_garbled = False          # the last HP line was unreadable: hp is stale until the next one
         self.maxhp: Optional[int] = None
         self.trail = Trail(species)                       # every HP reading in order, with what changed it (see Trail)
@@ -376,6 +378,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 m.roost = False
             turn_actions, turn_dirty = [], False
             acted, pursued, switched_in = set(), set(), set()
+            for m in mons.values():
+                m.hurt = m.hurt_unsure = False
             if active["p1"] is not None and active["p2"] is not None:
                 turn_snap = {"p1": view(active["p1"]), "p2": view(active["p2"]), "tailwind": dict(tailwind),
                              "trick_room": "Trick Room" in pseudo, "weather": weather, "weather_unknown": weather_unknown,
@@ -405,6 +409,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             m.reset_volatile()
             acted.add(side)
             switched_in.add(side)
+            m.hurt = m.hurt_unsure = False
             if ", tera:" in details:           # a terastallized Pokemon switching back in, maybe under a new forme name
                 m.tera, m.tera_type = True, details.split(", tera:")[1].split(",")[0].strip()
             hm = _HP.match(parts[4].strip())
@@ -479,6 +484,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             moved_last = dfn is not None and dfn.side in acted
             # Bolt Beak / Fishious Rend double against a target that has not acted yet or came in this turn
             target_first = dfn is not None and (dfn.side not in acted or dfn.side in switched_in)
+            target_hurt = None if dfn is None else True if dfn.hurt else None if dfn.hurt_unsure else False
             if s:
                 acted.add(s[0])
             if att is None or dfn is None or att is dfn or "miss" in tags:
@@ -494,7 +500,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                              "screens_def": sorted(screens[dfn.side])},
                    "wonder": "Wonder Room" in pseudo,
                    "zoroark": any(t.startswith(("Zoroark", "Zorua")) for t in g.teams["p1"] + g.teams["p2"])}
-            ctx["att_view"].update(moved_last=moved_last, target_first=target_first, pursuit=move == "Pursuit" and dfn.side in pursued)
+            ctx["att_view"].update(moved_last=moved_last, target_first=target_first, target_hurt=target_hurt, pursuit=move == "Pursuit" and dfn.side in pursued)
         elif cmd in ("-supereffective", "-resisted") and ctx is not None:
             ctx["eff"] = 1 if cmd == "-supereffective" else -1
         elif cmd == "-crit" and ctx is not None:
@@ -604,6 +610,11 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     if trap is not None:
                         traps.append((g.passive[-1], m.trail, len(m.trail), trap,
                                       "none" if trap.item_gone else trap.item))
+            if cmd == "-damage" and m is not None:
+                if from_tag is None and ctx is not None and m is ctx["att"]:
+                    m.hurt_unsure = True          # its own move's cost (Substitute...) does not count; recoil would
+                else:
+                    m.hurt = True
             if cmd == "-damage" and ctx is not None:
                 if from_tag is None and m is not None and m is ctx["dfn"] and hp is None:
                     ctx["crit_next"] = False      # a garbled HP ("50/100g"): not a KO, and its size is unknown

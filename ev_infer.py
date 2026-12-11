@@ -199,6 +199,7 @@ class Mon:
     hp_type: Optional[str] = None      # Hidden Power's type, tried one at a time
     hit_no: int = 1                    # Triple Axel
     gender: Optional[str] = None       # M / F, None when genderless: Rivalry
+    target_hurt: Optional[bool] = None    # Assurance: the target was damaged this turn
     target_first: Optional[bool] = None   # Bolt Beak / Fishious Rend: the target had not acted, or came in, this turn
     exact_hp: Optional[Tuple[int, int]] = None   # (HP, max HP) when the log shows real numbers: Eruption / Water Spout
 
@@ -287,7 +288,7 @@ _SPECIAL_BUT_PLAIN = {"Hurricane", "Thunder", "Blizzard", "Knock Off", "Bleakwin
 _WORKED_OUT = {"Hex", "Venoshock", "Sacred Sword", "Darkest Lariat", "Freeze-Dry", "Hidden Power", "Pursuit", "Return",
                "Frustration", "Low Kick", "Grass Knot", "Heavy Slam", "Heat Crash", "Triple Axel", "Water Shuriken",
                "Stored Power", "Power Trip", "Eruption", "Water Spout", "Acrobatics", "Weather Ball",
-               "Bolt Beak", "Fishious Rend"}
+               "Bolt Beak", "Fishious Rend", "Assurance"}
 _ATE = {"Pixilate": "Fairy", "Aerilate": "Flying", "Refrigerate": "Ice", "Galvanize": "Electric"}
 _WEATHER_BALL = {"sun": "Fire", "rain": "Water", "sand": "Rock", "hail": "Ice", "snow": "Ice"}
 _WEIGHT_MOVES = ("Low Kick", "Grass Knot", "Heavy Slam", "Heat Crash")
@@ -396,6 +397,11 @@ def _power_and_type(move: str, mv: dict, atk: Mon, dfn: Mon, weather: Optional[s
             bp = max(1, bp * atk.exact_hp[0] // atk.exact_hp[1])    # floor(150 * HP / max HP), at least 1
         elif not atk.full_hp:
             raise Unsupported(f"{move} below full HP: the power depends on the exact HP")
+    elif move == "Assurance":
+        if atk.target_hurt is None:
+            raise Unsupported("Assurance: whether the target was hurt this turn is not known")
+        if atk.target_hurt:
+            bp *= 2
     elif move in ("Bolt Beak", "Fishious Rend"):
         if atk.target_first is None:
             raise Unsupported(f"{move}: whether the target had acted is not known")
@@ -933,7 +939,7 @@ def _mon_of(side: dict, gen: int, item: Optional[str], ability: Optional[str], f
                forced_grounded=bool(side.get("forced_grounded")), lifted=bool(side.get("lifted")), tera=side.get("tera_type"),
                paradox=side.get("paradox"), flash_fire=bool(side.get("flash_fire")), fallen=side.get("fallen") or 0, pinch=_pinch_of(side),
                moved_last=bool(side.get("moved_last")), pursuit=bool(side.get("pursuit")), hp_type=side.get("hp_type"),
-               hit_no=side.get("hit_no") or 1, exact_hp=side.get("exact_hp"), gender=side.get("gender"), target_first=side.get("target_first"))
+               hit_no=side.get("hit_no") or 1, exact_hp=side.get("exact_hp"), gender=side.get("gender"), target_first=side.get("target_first"), target_hurt=side.get("target_hurt"))
 
 
 def _first_index(n: int, pred) -> int:
