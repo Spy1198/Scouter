@@ -149,7 +149,7 @@ class TestUnsupportedIsRefusedNotGuessed(unittest.TestCase):
 
     def test_unmodelled_damage_items_and_abilities(self):
         with self.assertRaises(E.Unsupported):
-            E.damage_rolls(8, E.Mon("Garchomp", ability="Rivalry"), self.dfn, "Earthquake")
+            E.damage_rolls(8, E.Mon("Garchomp", ability="Hustle"), self.dfn, "Earthquake")
         with self.assertRaises(E.Unsupported):
             E.damage_rolls(8, self.atk, E.Mon("Heatran", item="Shuca Berry"), "Earthquake")
         with self.assertRaises(E.Unsupported):
