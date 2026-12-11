@@ -164,6 +164,15 @@ class SideBySide(unittest.TestCase):
             self.assertEqual(len(os.listdir(cache)), 3)
             self.assertEqual(ev_solve.solve_together(jobs, logs.get, cache), {})     # nothing left to solve
 
+    def test_games_are_read_newest_first_whatever_order_they_come_in(self):
+        jobs, logs = self.jobs(1)
+        gen, members, matches = jobs[0]
+        dated = [dict(m, uploadtime=1000 + i) for i, m in enumerate(matches)]
+        self.assertEqual(ev_solve.solve_team(gen, members, dated, logs.get),
+                         ev_solve.solve_team(gen, members, dated[::-1], logs.get))
+        self.assertEqual([m["uploadtime"] for m in sorted(dated, key=ev_solve._newest_key, reverse=True)][:2],
+                         [1000 + len(dated) - 1, 1000 + len(dated) - 2])
+
     def test_out_of_time_or_broken_is_left_to_the_caller(self):
         jobs, logs = self.jobs(2)
         with mock.patch.object(ev_solve, "WORKERS", 2):

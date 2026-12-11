@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 19
+VERSION = 20
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -1091,6 +1091,14 @@ def known_offence(obs: dict, stat: str, spread: Optional[dict]):
     return value, value, [(value, 1.0)]
 
 
+def _newest_key(match: dict) -> Tuple[int, str]:
+    try:
+        upload = int(match.get("uploadtime") or 0)
+    except (TypeError, ValueError):
+        upload = 0
+    return upload, str(match.get("date") or "")
+
+
 def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Callable[[str], Optional[str]],
                deadline: Optional[float] = None,
                known_opponents: Optional[Dict[Tuple[str, str], dict]] = None) -> Dict[str, Any]:
@@ -1109,6 +1117,8 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
     speed: Dict[str, List[tuple]] = collections.defaultdict(list)
     opponents: Dict[Tuple[str, str], dict] = {}
     fmt = next((str(m["formatid"]) for m in matches if m.get("formatid")), "")
+    # newest game first: where a player changed a spread, the evidence that no longer fits is the older games'
+    matches = sorted(matches, key=_newest_key, reverse=True)
     for match in matches:
         log = fetch_log(match.get("replay_id")) if match.get("replay_id") else None
         reveals = extract_reveals(log) if log else None
@@ -1139,7 +1149,7 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
             (taken if mine == "def_side" else dealt)[fam].append(obs)
         for event in game.passive:
             if event["side"] == side and family(event["species"]) in team:
-                passive[family(event["species"])].append(event)
+                passive[family(event["species"])].append(dict(event, game=rid))
         for event in game.speed_events:
             snap = dict(event["snap"])
             fam = family(snap[side]["species"])
@@ -1181,9 +1191,14 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
             types = E.species_info(gen, solver.species)[1]
         except E.Unsupported:
             continue
-        for event in passive[fam]:
-            solver.add_passive(event, tuple(event.get("types") or types))
-        for obs, is_taken in [(o, True) for o in taken[fam]] + [(o, False) for o in dealt[fam]]:
+        # game by game, newest first (each game: its HP changes, then hits taken, then hits dealt)
+        evidence = [(e, None) for e in passive[fam]] + [(o, True) for o in taken[fam]] + [(o, False) for o in dealt[fam]]
+        rank = {m["replay_id"]: i for i, m in enumerate(matches)}
+        evidence.sort(key=lambda item: rank.get(item[0].get("game"), len(rank)))
+        for obs, is_taken in evidence:
+            if is_taken is None:
+                solver.add_passive(obs, tuple(obs.get("types") or types))
+                continue
             if deadline is not None and time.monotonic() > deadline:
                 solver.counts["out of time"] += 1
                 continue
