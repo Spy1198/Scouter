@@ -133,6 +133,8 @@ def validate_since(raw: Optional[str], today: Optional[date] = None) -> str:
     """
     today = today or _utc_today()
     text = (raw or "").strip()
+    # Discord sometimes leaves the option's own name in the box ("since: 2025-10-01"): drop it
+    text = re.sub(r"^(?:since\s*:\s*)+", "", text, flags=re.I).strip()
     if not text:
         return default_since(today)
     if not _DATE_RE.fullmatch(text):

@@ -84,6 +84,12 @@ class TestValidateSince(unittest.TestCase):
         self.assertEqual(validate_since("2026-01-01", self.TODAY), "2026-01-01")
         self.assertEqual(validate_since("2026-11-16", self.TODAY), "2026-11-16")  # today is allowed
 
+    def test_the_option_name_left_in_the_box_is_dropped(self):
+        for raw in ["since: 2026-01-01", "since:2026-01-01", "Since : 2026-01-01", "since: since: 2026-01-01"]:
+            self.assertEqual(validate_since(raw, self.TODAY), "2026-01-01", raw)
+        with self.assertRaises(ValidationError):
+            validate_since("since: last year", self.TODAY)
+
     def test_rejects_future_date(self):
         with self.assertRaises(ValidationError):
             validate_since("2026-11-17", self.TODAY)
