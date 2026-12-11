@@ -33,3 +33,56 @@ solver_cache/
 teams_library/
 posted_teams/
 scout_turns/
+
+# --- Public-repo hardening: nothing private or generated can be committed ---
+# Secrets and credentials (the bot reads bot.env itself; names only in docs)
+*.env
+.env.*
+bot.env*
+rclone.conf
+*cookies*.txt
+*.cookies
+credentials*.json
+token*.json
+*.pem
+*.key
+
+# Databases and their journals / backups (scout.db is the local cache)
+*.db-*
+*.db.bak*
+*.sqlite
+*.sqlite3
+*.bak
+*.manual-backup
+
+# Reports, uploads and run state
+output/
+*.xlsx
+bot.json
+*.log
+
+# Private teams (imported or exported): never public
+Teams/
+teams/
+*.paste
+
+# Local scratch in the project root: scout results, notes, checks.
+# Root-anchored so the tracked data files (listed with !) stay committable.
+/*.json
+!/ev_data.json
+!/ev_spreads.json
+!/paste_sets.json
+!/paste_usage.json
+!/subforums.json
+/*.txt
+!/requirements*.txt
+/OVERNIGHT_*.md
+/HANDOFF_*.md
+/plan_*.md
+/sorrel_*
+/sib_run*
+
+# Editor / assistant local settings
+.claude/
+.vscode/
+.idea/
