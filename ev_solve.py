@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 20
+VERSION = 21
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -241,7 +241,9 @@ def windows(obs: dict, max_hp: int, types: Tuple[str, ...] = ()) -> Tuple[int, i
     exact = obs.get("exact", False)
     trail, at = obs.get("trail"), obs.get("at")
     if trail is not None and at is not None and 0 < at < len(trail):
-        iv = chain(trail, max_hp, exact, obs.get("gen", 9), tuple(types or ()))
+        # each step carries its own types when they are not the trail's species' (Tera, a Mega, a type change):
+        # this event's types must not stand in for the other steps (a Mega's resisted Stealth Rock before it evolved)
+        iv = chain(trail, max_hp, exact, obs.get("gen", 9))
         (a, b), (c, d) = iv[at - 1], iv[at]
         return a, b, c, d
     floor = obs.get("floor", False)

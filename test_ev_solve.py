@@ -266,6 +266,16 @@ class TestHpChain(unittest.TestCase):
         self.assertEqual(ev_solve.passive_amount("ability: Volt Absorb", 385, 8, ()), 96)
         self.assertEqual(ev_solve.passive_amount("ability: Rain Dish", 385, 8, ()), 24)
 
+    def test_an_events_own_types_do_not_resize_the_other_steps(self):
+        # Lopunny: Stealth Rock as a plain Lopunny (1/8), then as Mega Lopunny (Normal/Fighting, 1/16)
+        trail = [{"shown": 100, "via": None}, {"shown": 88, "via": ("Stealth Rock", False, None)},
+                 {"shown": 82, "via": ("Stealth Rock", False, ["Normal", "Fighting"])}]
+        trail = type("T", (list,), {})(trail)
+        trail.species, trail.memo = "Lopunny", {}
+        mega = {"hp_before": 88, "hp_after": 82, "gen": 6, "trail": trail, "at": 2}
+        a, b, c, d = ev_solve.windows(mega, 241, ("Normal", "Fighting"))
+        self.assertTrue(a <= b and c <= d)
+
     def test_ripen_doubles_berries(self):
         self.assertEqual(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Snorlax"), 100)
         self.assertIsNone(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Appletun"))

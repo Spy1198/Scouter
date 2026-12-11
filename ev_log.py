@@ -61,6 +61,22 @@ HALVING_MOVES = frozenset(("Super Fang", "Nature's Madness", "Ruination"))
 SELF_COST_MOVES = frozenset(("Substitute", "Curse", "Belly Drum", "Fillet Away", "Clangorous Soul", "Shed Tail"))
 
 
+def _hides_toxic(gen: int, species: str) -> bool:
+    import ev_infer
+    try:
+        return bool({"Magic Guard", "Poison Heal"} & set(ev_infer.species_abilities(gen, species)))
+    except ev_infer.Unsupported:
+        return True
+
+
+def _forme_types(gen: int, species: str) -> Optional[List[str]]:
+    import ev_infer
+    try:
+        return list(ev_infer.species_info(gen, species)[1])
+    except ev_infer.Unsupported:
+        return None
+
+
 class Trail(list):
     """One Pokemon's HP readings in log order: {"shown": HP as logged, "via": None, or (kind, heal, types) when the
     change from the reading before is one whose size the max HP fixes (Stealth Rock, Leftovers, poison, Roost...)}.
@@ -526,7 +542,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                         and last_mover[1] in SELF_COST_MOVES:
                     kind = "cost: " + last_mover[1]      # Substitute's quarter, Belly Drum's half... (ev_solve sizes it)
                 if badly:
-                    kind = f"tox{m.tox_stage}" if g.gen >= 3 else "tox"
+                    # Magic Guard / Poison Heal hide Toxic's turns (the count still grows): after losing the ability
+                    # the first damage is several sixteenths, so for those species the count is not known
+                    kind = f"tox{m.tox_stage}" if g.gen >= 3 and not _hides_toxic(g.gen, m.species) else "tox"
                 if kind in ("move: Synthesis", "move: Moonlight", "move: Morning Sun") and g.gen >= 3 \
                         and not weather_unknown and m.item != "Utility Umbrella":
                     kind += "@" + (weather or "none")      # the weather sets its size
@@ -534,6 +552,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     kind = f"spikes{spikes[m.side]}"     # its size depends on the layers
                 if kind:
                     types = [m.tera_type] if m.tera_type not in (None, "Stellar") else list(m.types) if m.types else None
+                    if types is None and m.species != m.trail.species:
+                        types = _forme_types(g.gen, m.species)   # a Mega / forme change: not the trail's own types
                     g.passive.append({"gen": g.gen, "side": m.side, "species": m.species, "kind": kind,
                                       "heal": cmd == "-heal", "hp_before": m.hp, "hp_after": hp, "maxhp": m.maxhp,
                                       "exact": g.exact_hp, "types": types, "status": m.status,
@@ -562,6 +582,14 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     m.trail.append({"shown": hp, "via": via})
             elif m is not None and cmd in ("-damage", "-heal", "-sethp"):
                 m.trail.append({"shown": None, "via": None})    # an HP the log garbles ("50/100g"): the chain breaks
+            if cmd == "-sethp" and len(parts) > 5 and _slot(parts[4]):
+                # old logs: |-sethp|TARGET|HP|USER|HP|[from] move: Pain Split sets both on one line
+                m2 = get_mon(*_slot(parts[4]))
+                h2 = _HP.match(parts[5].strip())
+                if m2 is not None:
+                    m2.trail.append({"shown": int(h2.group(1)) if h2 else None, "via": None})
+                    if h2:
+                        m2.hp = int(h2.group(1))
         elif cmd == "-enditem" and len(parts) > 3:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None

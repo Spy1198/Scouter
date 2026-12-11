@@ -231,3 +231,24 @@ class TestTrailSteps(unittest.TestCase):
         body = "|turn|1\n|-heal|p1a: Heatran|386/386|[from] move: Wish|[wisher] {}\n|upkeep\n"
         self.assertEqual([e["kind"] for e in parse(body.format("Heatran")).passive], ["selfwish"])
         self.assertEqual([e["kind"] for e in parse(body.format("Clefable")).passive], ["move: Wish"])
+
+    def test_an_old_pain_split_line_sets_both_pokemon(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Pain Split|p2a: Garchomp\n"
+                  "|-sethp|p2a: Garchomp|300/420|p1a: Heatran|300/386|[from] move: Pain Split\n"
+                  "|-heal|p1a: Heatran|324/386|[from] item: Leftovers\n|upkeep\n")
+        leftovers = next(e for e in g.passive if e["kind"] == "item: Leftovers")
+        self.assertEqual(leftovers["hp_before"], 300)
+        self.assertEqual(leftovers["trail"][leftovers["at"] - 1]["shown"], 300)
+
+    def test_toxic_count_is_unknown_for_species_that_may_hide_it(self):
+        head = HEADER.replace("p1a: Heatran|Heatran, M|386/386", "p1a: Clefable|Clefable, M|394/394")
+        g = parse("|turn|1\n|-status|p1a: Clefable|tox\n|-damage|p1a: Clefable|250/394 tox|[from] psn\n|upkeep\n", head)
+        self.assertEqual([e["kind"] for e in g.passive], ["tox"])     # Magic Guard may have hidden earlier turns
+
+    def test_a_mega_records_its_own_types_on_hazard_steps(self):
+        head = HEADER.replace("p1a: Heatran|Heatran, M|386/386", "p1a: Lopunny|Lopunny, F|241/241")
+        g = parse("|turn|1\n|detailschange|p1a: Lopunny|Lopunny-Mega, F\n|switch|p2a: Garchomp|Garchomp, F|420/420\n"
+                  "|turn|2\n|switch|p1a: Heatran|Heatran, M|386/386\n|turn|3\n|switch|p1a: Lopunny|Lopunny-Mega, F|241/241\n"
+                  "|-damage|p1a: Lopunny|226/241|[from] Stealth Rock\n|upkeep\n", head)
+        rock = next(e for e in g.passive if e["kind"] == "Stealth Rock")
+        self.assertEqual(rock["types"], ["Normal", "Fighting"])
