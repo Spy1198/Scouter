@@ -230,6 +230,20 @@ class TestHpChain(unittest.TestCase):
         game.passive[0]["hp_after"] = 88
         self.assertFalse(ev_solve.rounds_down(game))
 
+    def test_halving_moves_chain_exactly(self):
+        self.assertEqual([ev_solve._halved(h) for h in (1, 2, 3, 4, 301)], [0, 1, 2, 2, 151])
+        trail = [{"shown": 100, "via": None}, {"shown": 51, "via": ("halved", False, None)}]
+        self.assertEqual(ev_solve.chain(trail, 301, False, 8)[1], (151, 151))   # 51% alone: 151-153
+        back = [{"shown": 61, "via": None}, {"shown": 31, "via": ("halved", False, None)}]
+        self.assertEqual(ev_solve.chain(back, 300, False, 8)[0], (181, 183))    # 61% alone: 181-183; 31%: 91-93
+        self.assertEqual(ev_solve.chain(back, 300, False, 8)[1], (91, 92))      # 93 would need 185+ before
+
+    def test_contact_and_item_damage_flag_rounded_down_replays(self):
+        game = type("G", (), {})()
+        game.passive = [{"gen": 8, "kind": "ability: Rough Skin", "heal": False, "hp_before": 100, "hp_after": 87,
+                         "species": "Thundurus", "types": None}]
+        self.assertTrue(ev_solve.rounds_down(game))
+
     def test_ripen_doubles_berries(self):
         self.assertEqual(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Snorlax"), 100)
         self.assertIsNone(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Appletun"))

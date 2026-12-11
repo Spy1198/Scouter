@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 16
+VERSION = 17
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -121,7 +121,7 @@ def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...], spe
         return max(1, max_hp // 10)
     if what == "rockyhelmet":
         return max(1, max_hp // 6)
-    if what in ("roughskin", "ironbarbs", "psn"):
+    if what in ("roughskin", "ironbarbs", "psn", "stickybarb", "solarpower", "baddreams"):
         return max(1, max_hp // 8)
     if what == "brn":
         return max(1, max_hp // (16 if gen >= 7 else 8))
@@ -149,6 +149,11 @@ def passive_fits(event: dict, max_hp: int, types: Tuple[str, ...]) -> Optional[b
     return max(lo, c) <= min(hi, d)
 
 
+def _halved(hp: int) -> int:
+    """HP left after Super Fang / Nature's Madness / Ruination: they take half, rounded down, at least 1."""
+    return max(0, hp - max(1, hp // 2))
+
+
 def chain(trail: list, max_hp: int, exact: bool, gen: int, types: Tuple[str, ...] = ()) -> List[Tuple[int, int]]:
     """The exact HP each reading of one Pokemon's trail (ev_log.Trail) allows at this max HP: every reading's own
     window, narrowed forwards and backwards through the changes whose size the max HP fixes (a Stealth Rock hit, a
@@ -170,6 +175,9 @@ def chain(trail: list, max_hp: int, exact: bool, gen: int, types: Tuple[str, ...
         via, step = r.get("via"), None
         if via:
             kind, heal, own_types = via
+            if kind == "halved":
+                steps.append(("halved", False))
+                continue
             if not own_types and types is None and "stealth" in to_id(kind):
                 continue_step = None
                 steps.append(continue_step)
@@ -184,15 +192,23 @@ def chain(trail: list, max_hp: int, exact: bool, gen: int, types: Tuple[str, ...
                 continue
             amount, heal = steps[i]
             lo, hi = iv[i - 1]
-            lo, hi = (min(max_hp, lo + amount), min(max_hp, hi + amount)) if heal else \
-                (max(0, lo - amount), max(0, hi - amount))
+            if amount == "halved":
+                lo, hi = _halved(lo), _halved(hi)
+            else:
+                lo, hi = (min(max_hp, lo + amount), min(max_hp, hi + amount)) if heal else \
+                    (max(0, lo - amount), max(0, hi - amount))
             iv[i] = [max(iv[i][0], lo), min(iv[i][1], hi)]
         for i in range(len(iv) - 1, 0, -1):        # backwards, where no capping at full HP or 0 can hide the size
             if steps[i] is None:
                 continue
             amount, heal = steps[i]
             lo, hi = iv[i]
-            if heal and hi < max_hp:
+            if amount == "halved":
+                # before: every HP that halving leaves inside [lo, hi] (1 -> 0, 2 -> 1, then h -> h - h // 2)
+                first = 1 if lo <= 0 else 2 if lo == 1 else 2 * lo - 1
+                last = 1 if hi <= 0 else 2 * hi
+                iv[i - 1] = [max(iv[i - 1][0], first), min(iv[i - 1][1], last)]
+            elif heal and hi < max_hp:
                 iv[i - 1] = [max(iv[i - 1][0], lo - amount), min(iv[i - 1][1], hi - amount)]
             elif not heal and lo > 0:
                 iv[i - 1] = [max(iv[i - 1][0], lo + amount), min(iv[i - 1][1], hi + amount)]
@@ -231,7 +247,8 @@ def rounds_down(game) -> bool:
             share = {0: 8, -1: 16}.get(steps)
         else:
             share = {"psn": 8, "spikes1": 8, "leechseed": 8, "tox1": 16, "sandstorm": 16, "hail": 16,
-                     "brn": 16 if e["gen"] >= 7 else 8, "rockyhelmet": 6}.get(what)
+                     "brn": 16 if e["gen"] >= 7 else 8, "rockyhelmet": 6, "roughskin": 8, "ironbarbs": 8,
+                     "blacksludge": 8, "stickybarb": 8, "solarpower": 8, "dryskin": 8, "baddreams": 8}.get(what)
         if share and e["hp_after"] == {6: 83, 8: 87, 16: 93}[share]:
             return True
     return False

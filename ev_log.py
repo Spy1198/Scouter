@@ -55,6 +55,10 @@ def base_species(name: str) -> str:
     return name
 
 
+# moves that take half the target's current HP (rounded down, at least 1) whatever its stats
+HALVING_MOVES = frozenset(("Super Fang", "Nature's Madness", "Ruination"))
+
+
 class Trail(list):
     """One Pokemon's HP readings in log order: {"shown": HP as logged, "via": None, or (kind, heal, types) when the
     change from the reading before is one whose size the max HP fixes (Stealth Rock, Leftovers, poison, Roost...)}.
@@ -497,14 +501,17 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     else:
                         h.ability = name
             via = None
+            badly = m is not None and from_tag == "psn" and cmd == "-damage" and (hm and hm.group(3) == "tox" or m.status == "tox")
+            if badly:
+                # badly poisoned: n/16 of max HP on its n-th turn in (the count restarts on switching in, gen 3+);
+                # counted even when the HP line is garbled, or every later turn would be sized one short
+                m.tox_stage = min(15, m.tox_stage + 1)
             if m is not None and m.hp is not None and hp is not None and m.maxhp and not m.dynamaxed:
                 kind = from_tag
                 if kind is None and cmd == "-heal" and "silent" not in tags and last_mover is not None and last_mover[0] is m:
                     # (a [silent] heal is a Leech Seed drain for the seeder, not its last move)
                     kind = "move: " + last_mover[1]
-                if kind == "psn" and (hm and hm.group(3) == "tox" or m.status == "tox"):
-                    # badly poisoned: n/16 of max HP on its n-th turn in (the count restarts on switching in, gen 3+)
-                    m.tox_stage = min(15, m.tox_stage + 1)
+                if badly:
                     kind = f"tox{m.tox_stage}" if g.gen >= 3 else "tox"
                 if kind in ("move: Synthesis", "move: Moonlight", "move: Morning Sun") and g.gen >= 3 \
                         and not weather_unknown and m.item != "Utility Umbrella":
@@ -527,6 +534,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     ctx["plain"].append((m, hp if hp is not None else 0, maxhp or (m.maxhp if m else None)))
                 elif from_tag == "item: Life Orb" and m is ctx["att"]:
                     ctx["life_orb_recoil"] = True
+            if cmd == "-damage" and via is None and from_tag is None and ctx is not None and m is ctx["dfn"] \
+                    and ctx["move"] in HALVING_MOVES and m.hp is not None and m.maxhp and not m.dynamaxed:
+                via = ("halved", False, None)     # half its current HP, rounded down (at least 1): chained exactly
             if m is not None and hp is not None:
                 m.hp = hp
                 if maxhp is not None:

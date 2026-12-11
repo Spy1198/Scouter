@@ -195,3 +195,16 @@ class TestContext(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTrailSteps(unittest.TestCase):
+    def test_halving_moves_mark_their_step(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Super Fang|p1a: Heatran\n|-damage|p1a: Heatran|193/386\n|upkeep\n")
+        trail = next(e["trail"] for e in g.hits if e["dfn"]["species"] == "Heatran")
+        self.assertEqual(trail[-1]["via"], ("halved", False, None))
+
+    def test_a_garbled_toxic_line_still_counts_its_turn(self):
+        tox = "|-damage|p1a: Heatran|{}|[from] psn\n"
+        g = parse("|turn|1\n|-status|p1a: Heatran|tox\n" + tox.format("362/386 tox") + "|turn|2\n"
+                  + tox.format("50/100g") + "|turn|3\n" + tox.format("290/386 tox") + "|upkeep\n")
+        self.assertEqual([e["kind"] for e in g.passive], ["tox1", "tox3"])
