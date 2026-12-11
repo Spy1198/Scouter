@@ -15,8 +15,7 @@ behind each Pokémon.
 
 - **Polite crawler.** Reads Smogon's tournament forums and Pokémon Showdown replays with an adaptive rate
   limiter: at least a second between requests (about one every two seconds by default), slowing down further
-  whenever the server pushes back. Every page and replay is cached in SQLite and never fetched twice. Crawling is used with Smogon
-  staff approval.
+  whenever the server pushes back. Every page and replay is cached in SQLite and never fetched twice.
 - **Alt-account detection.** Players often compete under several names. Scouter links them from evidence on the
   forum: who posted which replay, tournament pairings ("A vs B"), "formerly X" renames, and declared alts.
   Conservative rules refuse a link the evidence doesn't support, such as a teammate's game or a name that belongs
@@ -33,7 +32,7 @@ behind each Pokémon.
 
 ```mermaid
 flowchart LR
-    S[Smogon forums] --> C[Crawler<br/>rate limiter + page cache]
+    S[Tournament forums] --> C[Crawler<br/>rate limiter + page cache]
     R[Showdown replays<br/>and search] --> C
     C --> DB[(SQLite<br/>posts, threads, replays)]
     DB --> P[Parsers<br/>replay logs, forum pairings]
