@@ -262,3 +262,24 @@ class TestTrailSteps(unittest.TestCase):
         policy = parse("|turn|1\n|move|p1a: Heatran|Knock Off|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
                        "|-enditem|p2a: Garchomp|Weakness Policy\n|-boost|p2a: Garchomp|atk|2|[from] item: Weakness Policy\n|upkeep\n")
         self.assertEqual(next(h for h in policy.hits if h["move"] == "Knock Off")["knock_off_item"], "Weakness Policy")
+
+    def test_court_change_moves_the_spikes_to_the_other_side(self):
+        g = parse("|turn|1\n|move|p2a: Garchomp|Spikes|p1a: Heatran\n|-sidestart|p1: Target|Spikes\n"
+                  "|move|p1a: Heatran|Court Change|p1a: Heatran\n|-activate|p1a: Heatran|move: Court Change\n"
+                  "|turn|2\n|switch|p2a: Garchomp|Garchomp, F|420/420\n|-damage|p2a: Garchomp|368/420|[from] Spikes\n|upkeep\n")
+        self.assertEqual([e["kind"] for e in g.passive], ["spikes1"])
+
+    def test_a_garbled_switch_in_breaks_the_chain(self):
+        g = parse("|turn|1\n|switch|p1a: Heatran|Heatran, M|50/100g\n|-damage|p1a: Heatran|300/386|[from] Stealth Rock\n|upkeep\n")
+        rock = next(e for e in g.passive if e["kind"] == "Stealth Rock")
+        self.assertIsNone(rock["trail"][rock["at"] - 1]["shown"])
+
+    def test_future_sight_after_a_plain_curse_is_not_its_cost(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Curse|p1a: Heatran\n|-boost|p1a: Heatran|atk|1\n"
+                  "|-end|p1a: Heatran|move: Future Sight\n|-damage|p1a: Heatran|200/386\n|upkeep\n")
+        self.assertEqual([e["kind"] for e in g.passive], [])
+
+    def test_burn_on_a_possible_heatproof_pokemon_is_not_sized(self):
+        head = HEADER.replace("p1a: Heatran|Heatran, M|386/386", "p1a: Bronzong|Bronzong|300/300")
+        g = parse("|turn|1\n|-damage|p1a: Bronzong|291/300 brn|[from] brn\n|upkeep\n", head)
+        self.assertEqual([e["kind"] for e in g.passive], ["brn (Heatproof?)"])

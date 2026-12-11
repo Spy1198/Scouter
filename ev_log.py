@@ -61,6 +61,17 @@ HALVING_MOVES = frozenset(("Super Fang", "Nature's Madness", "Ruination"))
 SELF_COST_MOVES = frozenset(("Substitute", "Curse", "Belly Drum", "Fillet Away", "Clangorous Soul", "Shed Tail"))
 
 
+def _may_have(gen: int, m, ability: str) -> bool:
+    """Could this Pokemon have this ability (none other shown, and its species can)?"""
+    if m.ability:
+        return m.ability == ability
+    import ev_infer
+    try:
+        return ability in ev_infer.species_abilities(gen, m.species)
+    except ev_infer.Unsupported:
+        return True
+
+
 def _hides_toxic(gen: int, species: str) -> bool:
     import ev_infer
     try:
@@ -172,6 +183,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     pseudo = set()                          # Gravity, Wonder Room, Magic Room
     screens = {"p1": set(), "p2": set()}
     tailwind = {"p1": False, "p2": False}
+    prev_cmd = ""
     spikes: Dict[str, int] = {}              # Spikes layers on each side (their damage depends on it)
     turn_snap: Optional[dict] = None         # both active Pokemon + field when the turn began
     turn_actions: List[dict] = []
@@ -310,7 +322,13 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
         if len(parts) < 2:
             continue
         cmd = parts[1]
+        before, prev_cmd = prev_cmd, cmd      # the line before this one (blank separator lines are skipped above)
         tags = _tags(parts[2:])
+        if cmd == "-activate" and len(parts) > 3 and parts[3].strip() == "move: Court Change":
+            # Court Change swaps the two sides' hazards and screens
+            screens["p1"], screens["p2"] = screens["p2"], screens["p1"]
+            tailwind["p1"], tailwind["p2"] = tailwind["p2"], tailwind["p1"]
+            spikes["p1"], spikes["p2"] = spikes.get("p2", 0), spikes.get("p1", 0)
         if cmd in ("switch", "drag") and "from" not in tags:
             turn_dirty = True                # a voluntary switch / forced drag changes who acts
         elif cmd in ("cant", "detailschange", "-mega", "-burst", "replace"):
@@ -392,6 +410,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                                 ("regenerator", True, None) if regen else None})
                 if m.maxhp != 100:
                     g.exact_hp = True
+            elif m is not None and len(parts) > 4 and parts[4].strip():
+                m.trail.append({"shown": None, "via": None})    # a garbled HP ("50/100g"): the chain breaks here
             if side in screens and False:
                 pass
         elif cmd in ("detailschange", "-formechange") and len(parts) > 3:
@@ -540,12 +560,17 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     # 1/8 of max HP a turn, 1/6 if the trapper held Binding Band: sized at the end, once its item is known
                     trap = active.get("p2" if m.side == "p1" else "p1")
                 if kind is None and cmd == "-damage" and last_mover is not None and last_mover[0] is m \
-                        and last_mover[1] in SELF_COST_MOVES:
+                        and last_mover[1] in SELF_COST_MOVES and before in ("move", "-start") \
+                        and (last_mover[1] != "Curse" or before == "-start"):
+                    # right after the move line (or its -start): not a Future Sight landing after a plain Curse
                     kind = "cost: " + last_mover[1]      # Substitute's quarter, Belly Drum's half... (ev_solve sizes it)
+                if kind == "brn" and _may_have(g.gen, m, "Heatproof"):
+                    kind = "brn (Heatproof?)"            # Heatproof halves it: size not known
                 if badly:
                     # Magic Guard / Poison Heal hide Toxic's turns (the count still grows): after losing the ability
                     # the first damage is several sixteenths, so for those species the count is not known
-                    kind = f"tox{m.tox_stage}" if g.gen >= 3 and not _hides_toxic(g.gen, m.species) else "tox"
+                    hidden = _hides_toxic(g.gen, m.species) or _hides_toxic(g.gen, m.trail.species)   # (before a Mega)
+                    kind = f"tox{m.tox_stage}" if g.gen >= 3 and not hidden else "tox"
                 if kind in ("move: Synthesis", "move: Moonlight", "move: Morning Sun") and g.gen >= 3 \
                         and not weather_unknown and m.item != "Utility Umbrella":
                     kind += "@" + (weather or "none")      # the weather sets its size
