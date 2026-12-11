@@ -445,7 +445,9 @@ async def run_job(
             if timeouts_in_a_row >= 2:
                 stop = "two_timeouts"
                 break
-            if last.requests + last.replay_fetches == 0 and multi:
+            # A run that ran out of time before its first request (slow local work) gets another try: the
+            # two-timeouts rule above still ends a job that keeps doing that.
+            if last.requests + last.replay_fetches == 0 and multi and "timeout" not in problems:
                 stop = "no_progress"
                 break
             if state.run_no >= max_runs:

@@ -335,6 +335,11 @@ class TestStopConditions(JobTestCase):
         out = await self.job([res(TRUNC), res(TRUNC, requests=0, fetches=0)])
         self.assertEqual((out.runs, out.stop_reason), (2, "no_progress"))
 
+    async def test_a_run_that_timed_out_before_any_request_gets_another_try(self):
+        # iekevik, 11 Dec: the first run spent its whole slice on local work, then the job stopped as "no progress"
+        out = await self.job([res(("timeout",), requests=0, fetches=0), res()])
+        self.assertEqual((out.runs, out.stop_reason), (2, "done"))
+
     async def test_two_consecutive_timeouts_stop(self):
         out = await self.job([res(("timeout",), xlsx=None)] * 5)
         self.assertEqual(out.stop_reason, "two_timeouts")
