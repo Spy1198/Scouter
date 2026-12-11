@@ -165,6 +165,19 @@ class TestKnownOpponents(unittest.TestCase):
         spread = known[("r1", "garchomp")]
         self.assertEqual((spread["nature"], spread["evs"]["atk"]), ("Adamant", 252))
 
+    def test_a_re_solved_team_says_so_in_its_evidence_text(self):
+        from unittest import mock
+        import team_finder
+        row = {"format": "gen9ou", "gen": 9, "members": [], "paste": "old", "solution": {"x": 1}, "replay_ids": ["r1"]}
+        results = {"confirmed": [self.match()]}
+        with mock.patch("ev_solve.solve_team", return_value={}), \
+                mock.patch.object(team_finder, "inferred_paste", return_value="// INFERRED\nGengar"):
+            out = P.refine({"rows": [row]}, results, lambda rid: None, self.team())["rows"][0]
+        self.assertEqual(out["opponents_known"], 1)
+        self.assertTrue(out["paste"].startswith("// PRIVATE: re-solved with the exact spreads of opponents your"
+                                                " library identified (1 game)\n// INFERRED"))
+        self.assertIn("PRIVATE: re-solved", out["paste_note"])
+
     def test_two_fitting_library_teams_or_no_team_give_nothing(self):
         twice = self.team() + self.team("252 SpA / 4 Def / 252 Spe")
         self.assertEqual(P.known_opponents([self.match()], twice, "gen9ou", 9), {})

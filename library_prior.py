@@ -265,10 +265,11 @@ def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List
                     old_paste = row["paste"]
                     row["paste"] = team_finder.inferred_paste(row, matches, fetch_log, None, deadline, solution, posted)
                     row["opponents_known"] = len({rid for rid, _ in known})
-                    row["paste_note"] = ((row.get("paste_note") or "") + "\n" if row.get("paste_note") else "") + \
-                        f"PRIVATE: re-solved with the exact spreads of opponents your library identified ({row['opponents_known']} games)"
-                    if not row["paste"]:
-                        row["paste"] = old_paste
+                    note = (f"// PRIVATE: re-solved with the exact spreads of opponents your library identified"
+                            f" ({row['opponents_known']} game{'' if row['opponents_known'] == 1 else 's'})")
+                    row["paste_note"] = ((row.get("paste_note") or "") + "\n" if row.get("paste_note") else "") + note[3:]
+                    # the sheet shows paste_note only when there is no paste: the note goes in the evidence text too
+                    row["paste"] = f"{note}\n{row['paste']}" if row["paste"] else old_paste
                 except Exception:                  # an extra: the normal solution stays
                     pass
         rows.append(row)
