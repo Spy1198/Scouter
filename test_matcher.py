@@ -2662,3 +2662,13 @@ class TestThreadPairingsAndTeammates(unittest.TestCase):
                   "replay_links": [self._link("gen9pu-3")]}]
         c = self._run(posts, replays)
         self.assertEqual(c.get_confirmed_matches(), [])
+
+
+    def test_commencement_thread_replays_never_count(self):
+        replays = {"gen9pu-4": _make_parsed_replay("gen9pu-4", p1="huzi", p2="Bob", winner="huzi")}
+        posts = [{"post_id": "p", "thread_id": "t", "thread_title": "PUPL XII - Commencement Thread", "author": "huzi",
+                  "content": "gg " + self._link("gen9pu-4"), "replay_links": [self._link("gen9pu-4")]}]
+        c = self._run(posts, replays)
+        self.assertEqual(c.get_confirmed_matches(), [])
+        posts[0]["thread_title"] = "PUPL XII - Week 1"
+        self.assertEqual([m["replay_id"] for m in self._run(posts, replays).get_confirmed_matches()], ["gen9pu-4"])

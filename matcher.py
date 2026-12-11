@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from typing import Iterable, Optional, List, Dict, Tuple, Any, Sequence
 
+from discussion_threads import is_commencement_title
+
 from alt_names import is_plausible_alt_name
 
 logger = logging.getLogger("scout.matcher")
@@ -1146,6 +1148,8 @@ class MatchClassifier:
             thread_id = post.get("thread_id", "")
             thread_info = threads_map.get(thread_id, {})
             thread_title = thread_info.get("title", "") or post.get("thread_title", "")
+            if is_commencement_title(thread_title):
+                continue  # stored before the crawler skipped them: a Commencement thread's replays never count
             post_round = post.get("round_label") or thread_info.get("round_label") or extract_round_label(thread_title)
             post_author = post.get("author", "")
             post_content = post.get("text_raw") or post.get("content", "")

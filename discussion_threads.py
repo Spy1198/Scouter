@@ -20,6 +20,11 @@ _TOURNAMENT_RE = re.compile(
 _COMMENCEMENT_RE = re.compile(r"\bcommencement\b", re.I)
 
 
+def is_commencement_title(title) -> bool:
+    """A team tournament's Commencement thread: its replays are not the tournament's games."""
+    return bool(_COMMENCEMENT_RE.search(str(title or "")))
+
+
 def is_discussion_title(title) -> bool:
     text = str(title or "")
     if _COMMENCEMENT_RE.search(text):
