@@ -85,6 +85,7 @@ class _Mon:
         self.no_vest = False          # picked a status move: not holding an Assault Vest
 
     def reset_volatile(self):
+        self.tox_stage = 0               # badly poisoned turns since it came in (Toxic's damage grows with it)
         self.boosts = {k: 0 for k in STAT_KEYS}
         self.boosts_known = True
         self.types: Optional[List[str]] = None     # None = species default
@@ -498,7 +499,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     # (a [silent] heal is a Leech Seed drain for the seeder, not its last move)
                     kind = "move: " + last_mover[1]
                 if kind == "psn" and (hm and hm.group(3) == "tox" or m.status == "tox"):
-                    kind = "tox"                    # badly poisoned: the damage grows each turn, so its size is unknown
+                    # badly poisoned: n/16 of max HP on its n-th turn in (the count restarts on switching in, gen 3+)
+                    m.tox_stage = min(15, m.tox_stage + 1)
+                    kind = f"tox{m.tox_stage}" if g.gen >= 3 else "tox"
                 if kind:
                     types = [m.tera_type] if m.tera_type not in (None, "Stellar") else list(m.types) if m.types else None
                     g.passive.append({"gen": g.gen, "side": m.side, "species": m.species, "kind": kind,
@@ -560,6 +563,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             m = get_mon(*s) if s else None
             if m is not None:
                 m.status = parts[3]
+                m.tox_stage = 0
         elif cmd in ("-curestatus",) and len(parts) > 2:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None

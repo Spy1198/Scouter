@@ -214,6 +214,11 @@ class TestHpChain(unittest.TestCase):
         obs = {"hp_before": 64, "hp_after": 43, "gen": 8, "trail": trail, "at": 3}
         self.assertEqual(ev_solve.windows(obs, 415), (262, 263, 175, 175))
 
+    def test_toxic_grows_by_a_rounded_down_sixteenth_each_turn(self):
+        self.assertEqual(ev_solve.passive_amount("tox1", 297, 8, ()), 18)
+        self.assertEqual(ev_solve.passive_amount("tox2", 297, 8, ()), 36)      # not 37: 18 x 2
+        self.assertIsNone(ev_solve.passive_amount("tox", 297, 8, ()))         # turn count unknown
+
     def test_a_max_hp_the_trail_cannot_explain_gives_an_empty_window(self):
         # Roost while at 35% shown, healing to 86%: impossible at 417 max HP, possible at 415
         trail = [{"shown": 35, "via": None}, {"shown": 86, "via": ("move: Roost", True, None)}]

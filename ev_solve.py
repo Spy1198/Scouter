@@ -84,6 +84,8 @@ def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> 
     what = to_id(kind.split(":", 1)[-1])
     if what == "unchanged":                         # ev_log: switched back in showing the same HP as when it left
         return 0
+    if what.startswith("tox") and what[3:].isdigit():   # ev_log counts Toxic's turns: n times 1/16 (rounded down)
+        return max(1, max_hp // 16) * int(what[3:])
     if what in ("spikes1", "spikes2", "spikes3"):   # ev_log counts the layers: 1/8, 1/6, 1/4
         return max(1, max_hp // (8, 6, 4)[int(what[-1]) - 1])
     if kind.startswith("move:"):
