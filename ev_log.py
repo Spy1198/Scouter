@@ -57,6 +57,8 @@ def base_species(name: str) -> str:
 
 # moves that take half the target's current HP (rounded down, at least 1) whatever its stats
 HALVING_MOVES = frozenset(("Super Fang", "Nature's Madness", "Ruination"))
+# moves whose user pays a share of its max HP, logged as a plain -damage line on the user
+SELF_COST_MOVES = frozenset(("Substitute", "Curse", "Belly Drum", "Fillet Away", "Clangorous Soul", "Shed Tail"))
 
 
 class Trail(list):
@@ -511,6 +513,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if kind is None and cmd == "-heal" and "silent" not in tags and last_mover is not None and last_mover[0] is m:
                     # (a [silent] heal is a Leech Seed drain for the seeder, not its last move)
                     kind = "move: " + last_mover[1]
+                if kind is None and cmd == "-damage" and last_mover is not None and last_mover[0] is m \
+                        and last_mover[1] in SELF_COST_MOVES:
+                    kind = "cost: " + last_mover[1]      # Substitute's quarter, Belly Drum's half... (ev_solve sizes it)
                 if badly:
                     kind = f"tox{m.tox_stage}" if g.gen >= 3 else "tox"
                 if kind in ("move: Synthesis", "move: Moonlight", "move: Morning Sun") and g.gen >= 3 \

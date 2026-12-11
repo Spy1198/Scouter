@@ -208,3 +208,8 @@ class TestTrailSteps(unittest.TestCase):
         g = parse("|turn|1\n|-status|p1a: Heatran|tox\n" + tox.format("362/386 tox") + "|turn|2\n"
                   + tox.format("50/100g") + "|turn|3\n" + tox.format("290/386 tox") + "|upkeep\n")
         self.assertEqual([e["kind"] for e in g.passive], ["tox1", "tox3"])
+
+    def test_substitute_and_belly_drum_cost_their_user_a_known_share(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Substitute|p1a: Heatran\n|-start|p1a: Heatran|Substitute\n"
+                  "|-damage|p1a: Heatran|290/386\n|upkeep\n")
+        self.assertEqual([e["kind"] for e in g.passive], ["cost: Substitute"])

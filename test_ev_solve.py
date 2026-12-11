@@ -244,6 +244,14 @@ class TestHpChain(unittest.TestCase):
                          "species": "Thundurus", "types": None}]
         self.assertTrue(ev_solve.rounds_down(game))
 
+    def test_self_costs_follow_showdowns_rounding(self):
+        self.assertEqual(ev_solve.passive_amount("cost: Substitute", 386, 8, ()), 96)
+        self.assertEqual(ev_solve.passive_amount("cost: Belly Drum", 385, 8, ()), 192)
+        self.assertEqual(ev_solve.passive_amount("cost: Shed Tail", 385, 9, ()), 193)       # rounded up
+        self.assertEqual(ev_solve.passive_amount("cost: Clangorous Soul", 341, 8, ()), 112)  # 33% rounded down
+        self.assertEqual(ev_solve.passive_amount("steelbeam", 385, 8, ()), 193)             # Math.round
+        self.assertIsNone(ev_solve.passive_amount("cost: Swords Dance", 385, 8, ()))
+
     def test_ripen_doubles_berries(self):
         self.assertEqual(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Snorlax"), 100)
         self.assertIsNone(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Appletun"))

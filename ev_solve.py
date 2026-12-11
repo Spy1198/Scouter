@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 17
+VERSION = 18
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -85,12 +85,21 @@ def hp_window(shown: int, max_hp: int, exact: bool, floor: bool = False) -> Tupl
 _RIPEN = ("Applin", "Flapple", "Appletun", "Dipplin", "Hydrapple")    # Ripen doubles a berry's heal
 
 
+_SELF_COST = {"substitute": lambda h: h // 4, "curse": lambda h: h // 2, "bellydrum": lambda h: h // 2,
+              "filletaway": lambda h: h // 2, "clangoroussoul": lambda h: h * 33 // 100, "shedtail": lambda h: (h + 1) // 2}
+
+
 def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...], species: str = "") -> Optional[int]:
     """HP points a logged heal / chip damage is worth for this max HP; None when the log does not fix it."""
     what = to_id(kind.split(":", 1)[-1])
     ripen = species.startswith(_RIPEN) and gen >= 8
     if what == "unchanged":                         # ev_log: switched back in showing the same HP as when it left
         return 0
+    if kind.startswith("cost:"):                    # ev_log: HP a move costs its own user (Showdown rounds down)
+        cost = _SELF_COST.get(what)
+        return max(1, cost(max_hp)) if cost else None
+    if what in ("steelbeam", "mindblown"):          # Math.round(max HP / 2)
+        return (max_hp + 1) // 2
     if what == "regenerator":                       # ev_log: switched back in higher than it left
         return max(1, max_hp // 3)
     if what.startswith("tox") and what[3:].isdigit():   # ev_log counts Toxic's turns: n times 1/16 (rounded down)
