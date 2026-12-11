@@ -252,3 +252,13 @@ class TestTrailSteps(unittest.TestCase):
                   "|-damage|p1a: Lopunny|226/241|[from] Stealth Rock\n|upkeep\n", head)
         rock = next(e for e in g.passive if e["kind"] == "Stealth Rock")
         self.assertEqual(rock["types"], ["Normal", "Fighting"])
+
+    def test_knock_off_whose_user_faints_or_whose_item_is_used_up(self):
+        rough = parse("|turn|1\n|move|p1a: Heatran|Knock Off|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
+                      "|-damage|p1a: Heatran|0 fnt|[from] ability: Rough Skin|[of] p2a: Garchomp\n|faint|p1a: Heatran\n|upkeep\n")
+        hit = next(h for h in rough.hits if h["move"] == "Knock Off")
+        self.assertTrue(hit["att_fainted"])
+        self.assertIsNone(hit["knock_off_item"])
+        policy = parse("|turn|1\n|move|p1a: Heatran|Knock Off|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
+                       "|-enditem|p2a: Garchomp|Weakness Policy\n|-boost|p2a: Garchomp|atk|2|[from] item: Weakness Policy\n|upkeep\n")
+        self.assertEqual(next(h for h in policy.hits if h["move"] == "Knock Off")["knock_off_item"], "Weakness Policy")

@@ -276,7 +276,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             "maxhp": maxhp_after, "exact": g.exact_hp,
             "att_recoil_life_orb": c["life_orb_recoil"],
             "att_hp": c["att_hp0"], "att_maxhp": c["att_maxhp0"],
-            "knock_off_item": c["knocked"], "sticky_hold": c["sticky"],
+            "knock_off_item": c["knocked"], "sticky_hold": c["sticky"], "att_fainted": c.get("att_fainted", False),
         }
         obs["game"] = game_id
         g.observations.append(obs)
@@ -300,6 +300,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 "weather": fld["weather"], "terrain": fld["terrain"], "gravity": fld["gravity"],
                 "screens_def": fld["screens_def"], "hp_before": h["hp0"], "hp_after": h["hp1"], "maxhp": h["maxhp"],
                 "exact": g.exact_hp, "att_recoil_life_orb": c["life_orb_recoil"], "knock_off_item": c["knocked"],
+                "att_fainted": c.get("att_fainted", False),
                 "sticky_hold": c["sticky"], "trail": h["trail"], "at": h["at"]})
 
     for raw in lines:
@@ -571,6 +572,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     ctx["plain"].append((m, hp if hp is not None else 0, maxhp or (m.maxhp if m else None)))
                 elif from_tag == "item: Life Orb" and m is ctx["att"]:
                     ctx["life_orb_recoil"] = True
+                if m is not None and m is ctx["att"] and hp == 0:
+                    ctx["att_fainted"] = True      # (Rough Skin, Rocky Helmet...): Knock Off then removes nothing
             if cmd == "-damage" and via is None and from_tag is None and ctx is not None and m is ctx["dfn"] \
                     and ctx["move"] in HALVING_MOVES and m.hp is not None and m.maxhp and not m.dynamaxed:
                 via = ("halved", False, None)     # half its current HP, rounded down (at least 1): chained exactly
@@ -604,6 +607,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                         stolen_eaters.add(eater)
                 if ctx is not None and m is ctx["dfn"]:
                     if tags.get("from") == "move: Knock Off":
+                        ctx["knocked"] = name
+                    elif ctx["move"] == "Knock Off" and ctx["knocked"] is None:
+                        # used up by the hit itself (Weakness Policy, a berry): held when Knock Off's power was set
                         ctx["knocked"] = name
                     if "weaken" in tags:
                         ctx["weaken_berry"] = True

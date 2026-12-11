@@ -69,6 +69,11 @@ class KnockOff(unittest.TestCase):
         with self.assertRaises(E.Unsupported):
             ev_solve.make_hit(self.obs(hp_after=0), False)
 
+    def test_a_user_that_fainted_first_shows_nothing_about_the_item(self):
+        with self.assertRaises(E.Unsupported):
+            ev_solve.make_hit(self.obs(att_fainted=True), False)
+        self.assertGreater(self.power(self.obs(knock_off_item="Weakness Policy")), self.power(self.obs()))
+
 
 class PercentHp(unittest.TestCase):
     def test_window_holds_exactly_the_values_that_print_that_percent(self):

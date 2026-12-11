@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 21
+VERSION = 22
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -372,6 +372,8 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
                 knocked = dfn["item"]
             elif obs["hp_after"] <= 0:
                 raise E.Unsupported("Knock Off KO: whether the target held an item is not shown")
+            elif obs.get("att_fainted"):
+                raise E.Unsupported("Knock Off: its user fainted before it could remove an item")
         dfn["item"], dfn["item_gone"] = knocked, not knocked
         obs = dict(obs, knock_off_item=knocked)
     att["attacking"], att["hit_no"] = True, obs.get("hit_no", 1)
