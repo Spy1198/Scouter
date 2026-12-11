@@ -178,6 +178,20 @@ class TestKnownOpponents(unittest.TestCase):
                                                 " library identified (1 game)\n// INFERRED"))
         self.assertIn("PRIVATE: re-solved", out["paste_note"])
 
+    def test_a_game_that_rules_out_a_library_spread_is_not_used(self):
+        from unittest import mock
+        log = ("|player|p1|Me|1\n|player|p2|Them|2\n|gen|9\n" +
+               "".join(f"|poke|p2|{n}, M|\n" for n in self.NAMES))
+        match = dict(self.match(), player="Me")
+        # the library says 252 Atk Adamant Garchomp: 394 Atk
+        sol = lambda atk: {"garchomp": {"species": "Garchomp", "counts": {}, "allowed": {"atk": atk}}}
+        with mock.patch("ev_solve.solve_team", return_value=sol([380, 394])):
+            self.assertEqual(len(P.known_opponents([match], self.team(), "gen9ou", 9, None, {"r1": log}.get)), 6)
+        with mock.patch("ev_solve.solve_team", return_value=sol([300, 320])):
+            self.assertEqual(P.known_opponents([match], self.team(), "gen9ou", 9, None, {"r1": log}.get), {})
+        with mock.patch("ev_solve.solve_team", return_value=sol([394])):
+            self.assertEqual(P.known_opponents([match], self.team(), "gen9ou", 9, None, {"r1": log}.get, deadline=0.0), {})
+
     def test_two_fitting_library_teams_or_no_team_give_nothing(self):
         twice = self.team() + self.team("252 SpA / 4 Def / 252 Spe")
         self.assertEqual(P.known_opponents([self.match()], twice, "gen9ou", 9), {})

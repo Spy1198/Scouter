@@ -218,11 +218,16 @@ def importable(row: Dict[str, Any], by_family: Dict[str, List[Tuple[int, Dict[st
 
 
 def known_opponents(matches: List[Dict[str, Any]], teams: List[team_library.Team], fmt: str, gen: int,
-                    seen: Optional[Dict[Any, Any]] = None) -> Dict[Tuple[str, str], Dict[str, Any]]:
+                    seen: Optional[Dict[Any, Any]] = None, fetch_log=None,
+                    deadline: Optional[float] = None) -> Dict[Tuple[str, str], Dict[str, Any]]:
     """{(replay id, family): {"nature", "evs", "ivs"}} for the opponents whose six species fit exactly one library team.
 
-    Only a full six-species side that exactly one library team fits is trusted (a single fit with all six seen was the
-    right team every time in leave-one-out tests), and only the sets that list EVs. `seen` memoises by species set."""
+    Only a full six-species side that exactly one library team fits is used, and only the sets that list EVs. That
+    is not proof: on exact-HP tournament replays the library spread gave the opponent's real max HP 88% of the time
+    (the player ran a variant of a library team). So with fetch_log, each game's library spreads are checked against
+    what that game itself shows about the opponent (its own EV solve), and a game where any of them is ruled out is
+    not used at all (a variant). That halved the wrong ones (11% -> 6.5%). A game not checked in time is not used.
+    `seen` memoises the library search by revealed sets."""
     import team_finder
     known: Dict[Tuple[str, str], Dict[str, Any]] = {}
     seen = {} if seen is None else seen
@@ -239,10 +244,52 @@ def known_opponents(matches: List[Dict[str, Any]], teams: List[team_library.Team
         if key not in seen:
             found = library_match.find({"members": members, "format": fmt, "gen": gen}, teams)
             seen[key] = ([(m["family"], s) for m, s in zip(members, found[0][1])] if len(found) == 1 else [])
-        for fam, s in seen[key]:
-            if s.get("evs"):
-                known[(rid, fam)] = {"nature": s.get("nature") or "", "evs": dict(s["evs"]), "ivs": dict(s.get("ivs") or {})}
+        game = {(rid, fam): {"nature": s.get("nature") or "", "evs": dict(s["evs"]), "ivs": dict(s.get("ivs") or {})}
+                for fam, s in seen[key] if s.get("evs")}
+        if game and fetch_log is not None:
+            if deadline is not None and time.monotonic() > deadline:
+                continue
+            try:
+                if contradicted(game, match, fetch_log, gen, fmt, deadline):
+                    continue
+            except Exception:                      # not checked: not used
+                continue
+        known.update(game)
     return known
+
+
+def contradicted(game: Dict[Tuple[str, str], Dict[str, Any]], match: Dict[str, Any], fetch_log, gen: int, fmt: str,
+                 deadline: Optional[float] = None) -> bool:
+    """Does the game itself rule out any of these library spreads for the opponent? (The opponent's side of the game
+    solved as if it were the one scouted: a library stat outside what it allows cannot be the real one.)"""
+    import team_finder
+    from team_reveals import extract_reveals, to_id
+    rid = match["replay_id"]
+    log = fetch_log(rid)
+    reveals = extract_reveals(log) if log else None
+    if not reveals:
+        return False                               # no log: the re-solve cannot use this game's hits either
+    side = next((s for s, name in reveals["players"].items() if to_id(name) != to_id(match.get("player"))), None)
+    if side is None:
+        return True
+    members = team_finder.aggregate([reveals[side]])
+    solution = ev_solve.solve_team(gen, members, [{"replay_id": rid, "player": reveals["players"][side],
+                                                   "formatid": fmt}], fetch_log, deadline)
+    if any(s["counts"].get("out of time") for s in solution.values()):
+        return True                                # only partly checked
+    for (_, fam), spread in game.items():
+        got = solution.get(fam)
+        if not got:
+            continue
+        species = ev_log.base_species(got["species"])
+        for stat, allowed in got["allowed"].items():
+            mine = ev_solve.known_value(gen, species, stat, spread)
+            if stat == "hp":
+                base = E.species_info(gen, species)[0][0]
+                allowed = [E.calc_hp(base, ev) for ev in allowed]
+            if mine is not None and mine not in set(allowed):
+                return True
+    return False
 
 
 def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List[team_library.Team],
@@ -258,7 +305,7 @@ def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List
         row = dict(row)
         matches = [by_id[r] for r in row.get("replay_ids") or [] if r in by_id]
         if row.get("solution") and matches and (deadline is None or time.monotonic() < deadline):
-            known = known_opponents(matches, teams, row["format"], row["gen"], seen)
+            known = known_opponents(matches, teams, row["format"], row["gen"], seen, fetch_log, deadline)
             if known:
                 try:
                     solution = ev_solve.solve_team(row["gen"], row["members"], matches, fetch_log, deadline, known)
