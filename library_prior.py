@@ -313,7 +313,8 @@ def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List
                     row["paste"] = team_finder.inferred_paste(row, matches, fetch_log, None, deadline, solution, posted)
                     row["opponents_known"] = len({rid for rid, _ in known})
                     note = (f"// PRIVATE: re-solved with the exact spreads of opponents your library identified"
-                            f" ({row['opponents_known']} game{'' if row['opponents_known'] == 1 else 's'})")
+                            f" ({row['opponents_known']} game{'' if row['opponents_known'] == 1 else 's'})."
+                            f" Not proof: about 1 in 15 is a variant with other EVs")
                     row["paste_note"] = ((row.get("paste_note") or "") + "\n" if row.get("paste_note") else "") + note[3:]
                     # the sheet shows paste_note only when there is no paste: the note goes in the evidence text too
                     row["paste"] = f"{note}\n{row['paste']}" if row["paste"] else old_paste

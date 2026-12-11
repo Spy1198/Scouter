@@ -175,7 +175,7 @@ class TestKnownOpponents(unittest.TestCase):
             out = P.refine({"rows": [row]}, results, lambda rid: None, self.team())["rows"][0]
         self.assertEqual(out["opponents_known"], 1)
         self.assertTrue(out["paste"].startswith("// PRIVATE: re-solved with the exact spreads of opponents your"
-                                                " library identified (1 game)\n// INFERRED"))
+                                                " library identified (1 game). Not proof: about 1 in 15 is a variant with other EVs\n// INFERRED"))
         self.assertIn("PRIVATE: re-solved", out["paste_note"])
 
     def test_a_game_that_rules_out_a_library_spread_is_not_used(self):
