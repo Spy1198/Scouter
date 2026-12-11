@@ -359,8 +359,12 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 m.hp, m.maxhp = int(hm.group(1)), int(hm.group(2))
                 m.status = hm.group(3)
                 # HP may have changed unseen while it was out (Regenerator); the same reading means it did not
-                same = bool(m.trail) and m.trail[-1]["shown"] == m.hp and m.hp > 0
-                m.trail.append({"shown": m.hp, "via": ("unchanged", True, None) if same else None})
+                last = m.trail[-1]["shown"] if m.trail else None
+                same = last is not None and last == m.hp and m.hp > 0
+                # higher than when it left: nothing but Regenerator (1/3 of max HP, gen 5+) heals a Pokemon that is out
+                regen = last is not None and 0 < last < m.hp and g.gen >= 5
+                m.trail.append({"shown": m.hp, "via": ("unchanged", True, None) if same else
+                                ("regenerator", True, None) if regen else None})
                 if m.maxhp != 100:
                     g.exact_hp = True
             if side in screens and False:
