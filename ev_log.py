@@ -529,6 +529,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     m.maxhp = maxhp
                 if cmd in ("-damage", "-heal", "-sethp"):
                     m.trail.append({"shown": hp, "via": via})
+            elif m is not None and cmd in ("-damage", "-heal", "-sethp"):
+                m.trail.append({"shown": None, "via": None})    # an HP the log garbles ("50/100g"): the chain breaks
         elif cmd == "-enditem" and len(parts) > 3:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None

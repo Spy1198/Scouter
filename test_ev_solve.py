@@ -219,6 +219,21 @@ class TestHpChain(unittest.TestCase):
         self.assertEqual(ev_solve.passive_amount("tox2", 297, 8, ()), 36)      # not 37: 18 x 2
         self.assertIsNone(ev_solve.passive_amount("tox", 297, 8, ()))         # turn count unknown
 
+    def test_rounded_down_replays(self):
+        self.assertEqual(ev_solve.hp_window(87, 300, False), (259, 261))
+        self.assertEqual(ev_solve.hp_window(87, 300, False, floor=True), (261, 263))
+        self.assertEqual(ev_solve.hp_window(1, 300, False, floor=True), (1, 5))
+        game = type("G", (), {})()
+        game.passive = [{"gen": 8, "kind": "Stealth Rock", "heal": False, "hp_before": 100, "hp_after": 87,
+                         "species": "Blissey", "types": None}]
+        self.assertTrue(ev_solve.rounds_down(game))            # rounded up, 1/8 from full shows 88 at least
+        game.passive[0]["hp_after"] = 88
+        self.assertFalse(ev_solve.rounds_down(game))
+
+    def test_ripen_doubles_berries(self):
+        self.assertEqual(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Snorlax"), 100)
+        self.assertIsNone(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Appletun"))
+
     def test_synthesis_heals_by_the_weather(self):
         self.assertEqual(ev_solve.passive_amount("move: Synthesis@none", 387, 8, ()), 193)   # half, rounded down
         self.assertEqual(ev_solve.passive_amount("move: Synthesis@sun", 387, 8, ()), 258)

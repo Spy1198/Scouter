@@ -66,22 +66,29 @@ _HALF_HEALS = frozenset(("recover", "softboiled", "slackoff", "roost", "milkdrin
 
 
 # ----------------------------------------------------------------------------- what a shown HP value means
-def hp_window(shown: int, max_hp: int, exact: bool) -> Tuple[int, int]:
-    """The HP values behind a reading. Replays show ceil(100 * hp / max), and 99 while hp is not full."""
+def hp_window(shown: int, max_hp: int, exact: bool, floor: bool = False) -> Tuple[int, int]:
+    """The HP values behind a reading. Replays show ceil(100 * hp / max), and 99 while hp is not full; a few (about 2%,
+    see rounds_down) show floor(100 * hp / max), and 1 for under 1%."""
     if exact:
         return shown, shown
     if shown >= 100:
         return max_hp, max_hp
     if shown <= 0:
         return 0, 0
+    if floor:
+        return (1 if shown == 1 else -(-shown * max_hp // 100)), -(-(shown + 1) * max_hp // 100) - 1
     if shown == 99:
         return 98 * max_hp // 100 + 1, max_hp - 1
     return (shown - 1) * max_hp // 100 + 1, shown * max_hp // 100
 
 
-def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> Optional[int]:
+_RIPEN = ("Applin", "Flapple", "Appletun", "Dipplin", "Hydrapple")    # Ripen doubles a berry's heal
+
+
+def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...], species: str = "") -> Optional[int]:
     """HP points a logged heal / chip damage is worth for this max HP; None when the log does not fix it."""
     what = to_id(kind.split(":", 1)[-1])
+    ripen = species.startswith(_RIPEN) and gen >= 8
     if what == "unchanged":                         # ev_log: switched back in showing the same HP as when it left
         return 0
     if what.startswith("tox") and what[3:].isdigit():   # ev_log counts Toxic's turns: n times 1/16 (rounded down)
@@ -92,9 +99,9 @@ def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> 
         return max(1, max_hp // 16)
     if what == "saltcure":
         return max(1, max_hp // (4 if {"Water", "Steel"} & set(types) else 8))
-    if what == "sitrusberry" and gen >= 4:
+    if what == "sitrusberry" and gen >= 4 and not ripen:
         return max(1, max_hp // 4)
-    if what in ("figyberry", "wikiberry", "magoberry", "aguavberry", "iapapaberry") and gen >= 4:
+    if what in ("figyberry", "wikiberry", "magoberry", "aguavberry", "iapapaberry") and gen >= 4 and not ripen:
         return max(1, max_hp // (3 if gen >= 8 else 2 if gen == 7 else 8))
     if what in ("spikes1", "spikes2", "spikes3"):   # ev_log counts the layers: 1/8, 1/6, 1/4
         return max(1, max_hp // (8, 6, 4)[int(what[-1]) - 1])
@@ -126,7 +133,7 @@ def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> 
 
 
 def passive_fits(event: dict, max_hp: int, types: Tuple[str, ...]) -> Optional[bool]:
-    amount = passive_amount(event["kind"], max_hp, event["gen"], types)
+    amount = passive_amount(event["kind"], max_hp, event["gen"], types, event.get("species") or "")
     if amount is None:
         return None
     exact = event.get("exact", False)
@@ -146,10 +153,11 @@ def chain(trail: list, max_hp: int, exact: bool, gen: int, types: Tuple[str, ...
     Leftovers heal, poison...). Turn 34: switched in at 88%, Stealth Rock to 76%, Spikes to 64%: the exact HP at 64% is
     then known far closer than "63-64%". An empty window (low > high) means this max HP cannot explain the trail."""
     memo = getattr(trail, "memo", None)
-    key = (max_hp, exact, gen, types)
+    floor = getattr(trail, "floor", False)
+    key = (max_hp, exact, gen, types, floor)
     if memo is not None and key in memo:
         return memo[key]
-    iv = [list(hp_window(r["shown"], max_hp, exact)) for r in trail]
+    iv = [list(hp_window(r["shown"], max_hp, exact, floor)) if r["shown"] is not None else [0, max_hp] for r in trail]
     if not types and getattr(trail, "species", ""):
         try:
             types = tuple(E.species_info(gen, trail.species)[1])
@@ -164,7 +172,7 @@ def chain(trail: list, max_hp: int, exact: bool, gen: int, types: Tuple[str, ...
                 continue_step = None
                 steps.append(continue_step)
                 continue
-            amount = passive_amount(kind, max_hp, gen, tuple(own_types or types or ()))
+            amount = passive_amount(kind, max_hp, gen, tuple(own_types or types or ()), getattr(trail, "species", ""))
             if amount is not None:
                 step = (amount, heal)
         steps.append(step)
@@ -201,7 +209,30 @@ def windows(obs: dict, max_hp: int, types: Tuple[str, ...] = ()) -> Tuple[int, i
         iv = chain(trail, max_hp, exact, obs.get("gen", 9), tuple(types or ()))
         (a, b), (c, d) = iv[at - 1], iv[at]
         return a, b, c, d
-    return hp_window(obs["hp_before"], max_hp, exact) + hp_window(obs["hp_after"], max_hp, exact)
+    floor = obs.get("floor", False)
+    return hp_window(obs["hp_before"], max_hp, exact, floor) + hp_window(obs["hp_after"], max_hp, exact, floor)
+
+
+def rounds_down(game) -> bool:
+    """Does this replay show HP rounded down? (A few do, about 2% of cached ones.) Rounded up, a 1/8 hit from full
+    shows at least 88% and a 1/16 hit at least 94%; 87% or 93% after one means rounded down."""
+    for e in game.passive:
+        if e.get("exact") or e["heal"] or e["hp_before"] != 100:
+            continue
+        what = to_id(e["kind"].split(":", 1)[-1])
+        if what == "stealthrock":
+            try:
+                types = tuple(e.get("types") or E.species_info(e["gen"], ev_log.base_species(e["species"]))[1])
+                steps, _ = E.type_steps(e["gen"], "Rock", types)
+            except (E.Unsupported, KeyError):
+                continue
+            share = {0: 8, -1: 16}.get(steps)
+        else:
+            share = {"psn": 8, "spikes1": 8, "leechseed": 8, "tox1": 16, "sandstorm": 16, "hail": 16,
+                     "brn": 16 if e["gen"] >= 7 else 8, "rockyhelmet": 6}.get(what)
+        if share and e["hp_after"] == {6: 83, 8: 87, 16: 93}[share]:
+            return True
+    return False
 
 
 def fixed_fits(obs: dict, max_hp: int) -> bool:
@@ -1054,6 +1085,10 @@ def solve_team(gen: int, members: List[dict], matches: List[dict], fetch_log: Ca
         for mon in reveals["p2" if side == "p1" else "p1"]:
             opponents[(rid, family(mon["species"]))] = mon
         game = ev_log.parse_game(log, game_id=rid)
+        if rounds_down(game):
+            for event in game.hits + game.passive:
+                event["floor"] = True
+                event["trail"].floor = True
         for hit in game.hits:
             mine, theirs = ("def_side", "att") if hit["def_side"] == side else ("att_side", "dfn")
             if hit[mine] != side:
