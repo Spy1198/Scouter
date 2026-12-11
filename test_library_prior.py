@@ -178,6 +178,21 @@ class TestKnownOpponents(unittest.TestCase):
                                                 " library identified (1 game). Not proof: about 1 in 15 is a variant with other EVs\n// INFERRED"))
         self.assertIn("PRIVATE: re-solved", out["paste_note"])
 
+    def test_the_note_survives_the_library_paste_rebuild(self):
+        from unittest import mock
+        row = {"format": "gen9ou", "gen": 9, "members": [], "paste": "old", "solution": {"x": 1}, "library_matches": 0,
+               "resolve_note": "// PRIVATE: re-solved"}
+        with mock.patch.object(P, "team_paste", return_value="// LIBRARY"), \
+                mock.patch.object(P, "importable", return_value=("", "")), mock.patch.object(P, "index", return_value={}):
+            out = P.apply({"rows": [row]}, [])["rows"][0]
+        self.assertEqual(out["paste"], "// PRIVATE: re-solved\n// LIBRARY")
+
+    def test_refine_counts_what_happened(self):
+        rows = [{"format": "gen9ou", "gen": 9, "members": [], "paste": "", "solution": None, "replay_ids": []},
+                {"format": "gen9ou", "gen": 9, "members": [], "paste": "x", "solution": {"x": 1}, "replay_ids": ["gone"]}]
+        out = P.refine({"rows": rows}, {"confirmed": []}, lambda rid: None, self.team())
+        self.assertEqual(out["library_resolve"], {"not solved": 1, "no games": 1})
+
     def test_a_game_that_rules_out_a_library_spread_is_not_used(self):
         from unittest import mock
         log = ("|player|p1|Me|1\n|player|p2|Them|2\n|gen|9\n" +

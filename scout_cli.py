@@ -472,6 +472,8 @@ def _team_library_step(console: "Console", outcome: JobOutcome, base_dir: str) -
         posted = posted_teams.load(posted_teams.folder_for(db_path))
         data = library_prior.refine(data, results, ev_report.db_log_fetcher(db_path), teams, posted,
                                     time.monotonic() + team_finder.SOLVE_SECONDS)
+        done = data.get("library_resolve") or {}
+        console.say("Team library re-solve: " + (", ".join(f"{n} {what}" for what, n in sorted(done.items())) or "no teams"))
         data = library_prior.apply(library_match.annotate(data, teams), teams)
         path = build_workbook(dict(results, team_finder=data),
                               out_dir=os.path.join(base_dir, "output", "private_library"))

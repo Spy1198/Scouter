@@ -301,11 +301,19 @@ def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List
     by_id = {m.get("replay_id"): m for m in results.get("confirmed") or [] if m.get("replay_id")}
     seen: Dict[Any, Any] = {}
     rows = []
+    tally: collections.Counter = collections.Counter()      # what happened, for the scout-cli console line
     for row in data["rows"]:
         row = dict(row)
         matches = [by_id[r] for r in row.get("replay_ids") or [] if r in by_id]
-        if row.get("solution") and matches and (deadline is None or time.monotonic() < deadline):
+        if not row.get("solution"):
+            tally["not solved"] += 1
+        elif not matches:
+            tally["no games"] += 1
+        elif deadline is not None and time.monotonic() >= deadline:
+            tally["out of time"] += 1
+        else:
             known = known_opponents(matches, teams, row["format"], row["gen"], seen, fetch_log, deadline)
+            tally["no opponent identified" if not known else "re-solved"] += 1
             if known:
                 try:
                     solution = ev_solve.solve_team(row["gen"], row["members"], matches, fetch_log, deadline, known)
@@ -317,11 +325,13 @@ def refine(data: Dict[str, Any], results: Dict[str, Any], fetch_log, teams: List
                             f" Not proof: about 1 in 15 is a variant with other EVs")
                     row["paste_note"] = ((row.get("paste_note") or "") + "\n" if row.get("paste_note") else "") + note[3:]
                     # the sheet shows paste_note only when there is no paste: the note goes in the evidence text too
+                    row["resolve_note"] = note           # apply() rebuilds the paste: it puts this back on top
                     row["paste"] = f"{note}\n{row['paste']}" if row["paste"] else old_paste
-                except Exception:                  # an extra: the normal solution stays
-                    pass
+                except Exception as exc:           # an extra: the normal solution stays
+                    tally["re-solved"] -= 1
+                    tally[f"failed ({type(exc).__name__})"] += 1
         rows.append(row)
-    return dict(data, rows=rows)
+    return dict(data, rows=rows, library_resolve=dict(+tally))
 
 
 def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any]:
@@ -339,6 +349,8 @@ def apply(data: Dict[str, Any], teams: List[team_library.Team]) -> Dict[str, Any
             if fmt not in indexes:
                 indexes[fmt] = index(teams, fmt)
             row["paste"] = team_paste(row, indexes[fmt])
+            if row.get("resolve_note"):
+                row["paste"] = f"{row['resolve_note']}\n{row['paste']}"
             row["importable"], row["import_note"] = importable(row, indexes[fmt])
         rows.append(row)
     return dict(data, rows=rows)
