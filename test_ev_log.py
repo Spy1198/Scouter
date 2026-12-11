@@ -299,3 +299,17 @@ class TestTrailSteps(unittest.TestCase):
         g = parse("|turn|1\n|move|p1a: Nido|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|200/420\n|upkeep\n", head)
         hit = next(h for h in g.hits if h["move"] == "Earth Power")
         self.assertEqual(hit["att"]["gender"], "F")
+
+    def test_bolt_beak_knows_whether_the_target_had_acted(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Bolt Beak|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
+                  "|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|200/386\n"
+                  "|turn|2\n|move|p2a: Garchomp|Earthquake|p1a: Heatran\n|-damage|p1a: Heatran|100/386\n"
+                  "|move|p1a: Heatran|Bolt Beak|p2a: Garchomp\n|-damage|p2a: Garchomp|200/420\n"
+                  "|turn|3\n|switch|p2a: Garchomp|Garchomp, F|200/420\n"
+                  "|move|p1a: Heatran|Bolt Beak|p2a: Garchomp\n|-damage|p2a: Garchomp|100/420\n|upkeep\n")
+        self.assertEqual([h["att"]["target_first"] for h in g.hits if h["move"] == "Bolt Beak"], [True, False, True])
+
+    def test_a_screen_broken_by_the_move_does_not_count_for_its_damage(self):
+        g = parse("|turn|1\n|-sidestart|p2: Them|move: Reflect\n|move|p1a: Heatran|Brick Break|p2a: Garchomp\n"
+                  "|-sideend|p2: Them|move: Reflect\n|-damage|p2a: Garchomp|300/420\n|upkeep\n")
+        self.assertEqual(next(h for h in g.hits if h["move"] == "Brick Break")["screens_def"], [])

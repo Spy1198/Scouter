@@ -195,6 +195,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     turn_snap: Optional[dict] = None         # both active Pokemon + field when the turn began
     turn_actions: List[dict] = []
     acted: set = set()                       # sides that have moved, switched or lost their go this turn
+    switched_in: set = set()                 # sides whose Pokemon came in since the turn began (Bolt Beak)
     pursued: set = set()                     # sides whose switch Pursuit is catching
     turn_dirty = False                       # something happened that makes the move order unreadable
     stolen_eaters: set = set()               # mons that just ate a berry they stole (Bug Bite / Pluck): not their own item
@@ -374,7 +375,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             for m in mons.values():
                 m.roost = False
             turn_actions, turn_dirty = [], False
-            acted, pursued = set(), set()
+            acted, pursued, switched_in = set(), set(), set()
             if active["p1"] is not None and active["p2"] is not None:
                 turn_snap = {"p1": view(active["p1"]), "p2": view(active["p2"]), "tailwind": dict(tailwind),
                              "trick_room": "Trick Room" in pseudo, "weather": weather, "weather_unknown": weather_unknown,
@@ -403,6 +404,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             active[side] = m
             m.reset_volatile()
             acted.add(side)
+            switched_in.add(side)
             if ", tera:" in details:           # a terastallized Pokemon switching back in, maybe under a new forme name
                 m.tera, m.tera_type = True, details.split(", tera:")[1].split(",")[0].strip()
             hm = _HP.match(parts[4].strip())
@@ -475,6 +477,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 else:
                     att.last_move, att.repeat = move, 0
             moved_last = dfn is not None and dfn.side in acted
+            # Bolt Beak / Fishious Rend double against a target that has not acted yet or came in this turn
+            target_first = dfn is not None and (dfn.side not in acted or dfn.side in switched_in)
             if s:
                 acted.add(s[0])
             if att is None or dfn is None or att is dfn or "miss" in tags:
@@ -490,7 +494,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                              "screens_def": sorted(screens[dfn.side])},
                    "wonder": "Wonder Room" in pseudo,
                    "zoroark": any(t.startswith(("Zoroark", "Zorua")) for t in g.teams["p1"] + g.teams["p2"])}
-            ctx["att_view"].update(moved_last=moved_last, pursuit=move == "Pursuit" and dfn.side in pursued)
+            ctx["att_view"].update(moved_last=moved_last, target_first=target_first, pursuit=move == "Pursuit" and dfn.side in pursued)
         elif cmd in ("-supereffective", "-resisted") and ctx is not None:
             ctx["eff"] = 1 if cmd == "-supereffective" else -1
         elif cmd == "-crit" and ctx is not None:
@@ -779,6 +783,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 spikes[side] = 0
             if side in screens:
                 screens[side].discard(name)
+                if ctx is not None and ctx["dfn"].side == side and "[from]" not in raw:
+                    # Brick Break / Psychic Fangs / Raging Bull break the screens before their damage
+                    ctx["field"]["screens_def"] = sorted(screens[side])
             if side in tailwind and name == "Tailwind":
                 tailwind[side] = False
         elif cmd == "-message":
