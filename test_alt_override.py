@@ -107,3 +107,55 @@ class Case(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FormerName(unittest.TestCase):
+    """huzi's case: renamed from "Eelu Wis 8" (title "formerly Eelu Wis 8"), still plays as "eeluwis8", which an
+    earlier scout stored as a player of its own."""
+
+    OLD = "eeluwis8"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = ScoutingDB(os.path.join(self.tmp.name, "t.db"))
+        self.db.upsert_bot_alt("huzi", "Eelu Wis 8", "eeluwis8", "title", "candidate", {})   # "formerly" title
+        self.db.save_player_alt(self.OLD, self.OLD)
+        self.db.upsert_bot_alt(self.OLD, "someone", "someone", "strong", "candidate", {})  # unconfirmed only
+        self.thread("1", "Ladder Tour Round 3", "Bob vs huzi", self.OLD, "Bob")
+        # before the rename: paired and posting under the old name
+        self.thread("2", "Open Round 2", "Eelu Wis 8 vs Carol", self.OLD, "Carol", author="Eelu Wis 8")
+
+    def thread(self, tid, title, pairing, p1, p2, author="Bob"):
+        rid = f"smogtours-gen9pu-90{tid}"
+        self.db.save_replay(rid, "gen9pu", 1776000000 + int(tid), [p1, p2], p1, _make_mock_replay_log(p1, p2, winner=p1))
+        self.db.save_thread(tid, title, f"/forums/threads/t.{tid}/", 1776000000)
+        for pid, who, text, links in ((f"{tid}a", "Host", pairing, []), (f"{tid}b", author, "gg", [URL + rid])):
+            self.db.save_post(post_id=pid, thread_id=tid, author=who, date="2026-04-01", content=text,
+                              replay_links=links, round_label="Round 1", text_raw=text)
+
+    def run_it(self):
+        return run_pipeline(player="huzi", format_tier="gen9pu", db=self.db, auto_confirm=True,
+                            search_fetcher=lambda **k: self.db.find_cached_replays_for_players(
+                                {"".join(c for c in k["player"].lower() if c.isalnum())}, "gen9pu", 0),
+                            log_fetcher=lambda *a, **k: {})
+
+    def test_the_former_name_is_merged_and_labelled(self):
+        res = self.run_it()
+        self.assertEqual(res["guard_overrides"], [{"name": self.OLD, "threads": 2,
+                                                   "label": "former forum name (formerly Eelu Wis 8)"}])
+        self.assertEqual(len(res["confirmed"]), 2)
+        self.assertTrue(all(m["why_it_counts"].startswith("former forum name") for m in res["confirmed"]))
+        self.assertNotIn(self.OLD, self.db.get_player_alts("huzi"))
+
+    def test_without_the_title_it_stays_blocked(self):
+        self.db.upsert_bot_alt("huzi", "Eelu Wis 8", "eeluwis8", "title", "removed", {})
+        self.assertNotIn("guard_overrides", self.run_it())
+
+    def test_an_applied_alt_of_its_own_blocks(self):
+        self.db.upsert_bot_alt(self.OLD, "someone", "someone", "strong", "applied", {})
+        self.assertNotIn("guard_overrides", self.run_it())
+
+    def test_playing_the_target_blocks(self):
+        self.thread("3", "Open Round 3", "Dan vs huzi", self.OLD, "huzi")
+        self.assertNotIn("guard_overrides", self.run_it())

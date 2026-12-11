@@ -265,6 +265,19 @@ def extract_declared_alts(text: str) -> List[Tuple[str, str]]:
     return results
 
 
+def _vs_line_names(scope: str, opponent: str, other: str) -> bool:
+    """A line of `scope` says "vs <opponent>", and what comes before "vs" on it does not name `other` (the replay's
+    other player): "won vs Bob" vouches for the poster, "mabu won vs Bob" reports mabu rumoto's game."""
+    if not scope or not to_id(opponent):
+        return False
+    words = {w for w in re.findall(r"[a-z0-9]+", str(other or "").lower()) if len(w) >= 3}
+    for line in scope.splitlines():
+        m = re.search(r"\bvs\.?\s*" + re.escape(opponent), line, re.I)
+        if m and not words & set(re.findall(r"[a-z0-9]+", line[:m.start()].lower())):
+            return True
+    return False
+
+
 def extract_matchup_players(text: str) -> List[Tuple[str, str]]:
     """Extract player pairings like 'PlayerA vs PlayerB' from thread titles or posts."""
     results = []
@@ -862,6 +875,7 @@ class MatchClassifier:
                            "thread": forum_context.get("thread_title")}
 
             # Check if one of the replay players matches a declared opponent of the target player
+            pairs = forum_context.get("thread_pairs") or {}
             if vouched and p2_id in declared_opponents and self.can_attach(p1):
                 # p2 is opponent; p1 must be target player's alt
                 target_side = "p1"
@@ -874,16 +888,25 @@ class MatchClassifier:
                 player_name = p2
                 opponent_name = p1
                 self.add_alt(p2, origin={"rule": "declared opponent", **origin_base})
+            elif vouched and pairs.get(p2_id) == "only" and pairs.get(p1_id) is None and self.can_attach(p1):
+                # the target posted it, and the thread pairs p2 against the target alone: p1 is the target
+                target_side, player_name, opponent_name = "p1", p1, p2
+                self.add_alt(p1, origin={"rule": "thread pairing", **origin_base})
+            elif vouched and pairs.get(p1_id) == "only" and pairs.get(p2_id) is None and self.can_attach(p2):
+                target_side, player_name, opponent_name = "p2", p2, p1
+                self.add_alt(p2, origin={"rule": "thread pairing", **origin_base})
             elif vouched:
                 # Target player posted their own replay: the pairing line (or, when the replay has no line of its
-                # own, the post) names the opponent, so the other player is the target.
+                # own, the post) names the opponent, so the other player is the target. Not when the line names the
+                # other player itself before "vs" ("mabu won vs bahifolu": a teammate's result), nor when the
+                # thread pairs that opponent with someone else.
                 scope = header or content
-                if to_id(p2) and scope and re.search(r"\bvs\.?\s*" + re.escape(p2), scope, re.I) and self.can_attach(p1):
+                if (_vs_line_names(scope, p2, p1) and pairs.get(p2_id) != "shared" and self.can_attach(p1)):
                     target_side = "p1"
                     player_name = p1
                     opponent_name = p2
                     self.add_alt(p1, origin={"rule": "vs line", "line": scope[:120], **origin_base})
-                elif to_id(p1) and scope and re.search(r"\bvs\.?\s*" + re.escape(p1), scope, re.I) and self.can_attach(p2):
+                elif (_vs_line_names(scope, p1, p2) and pairs.get(p1_id) != "shared" and self.can_attach(p2)):
                     target_side = "p2"
                     player_name = p2
                     opponent_name = p1
@@ -1067,6 +1090,43 @@ class MatchClassifier:
             if self.is_forum_target(author):
                 self.add_alt(author, persist=False, origin={"rule": "forum author", "post_id": post.get("post_id")})
 
+        # Who the forum pairs against the target in each thread (the host's matchmaking post, other posts): an
+        # opponent paired only with the target there. One paired with someone else as well (a teammate in a team
+        # tour) says nothing about who played it.
+        paired_with: Dict[Any, Dict[str, set]] = {}
+        # the matchmaking post has no replay, so it is not among `posts`: read every stored post of each thread
+        thread_posts: Dict[Any, List[Dict[str, Any]]] = {}
+        for post in posts:
+            thread_posts.setdefault(post.get("thread_id", ""), []).append(post)
+        if self.db is not None and hasattr(self.db, "get_posts_for_thread"):
+            for tid in list(thread_posts):
+                try:
+                    stored = self.db.get_posts_for_thread(tid) if tid else []
+                except Exception:
+                    stored = []
+                if stored:
+                    seen_ids = {p.get("post_id") for p in stored}
+                    thread_posts[tid] = list(stored) + [p for p in thread_posts[tid] if p.get("post_id") not in seen_ids]
+        for post in (p for tposts in thread_posts.values() for p in tposts):
+            text = post.get("text_raw") or post.get("content", "") or ""
+            for a, b in extract_matchup_players(text):
+                ia, ib = to_id(strip_clan_tag(a)), to_id(strip_clan_tag(b))
+                if ia and ib:
+                    by_name = paired_with.setdefault(post.get("thread_id", ""), {})
+                    by_name.setdefault(ia, set()).add(ib)
+                    by_name.setdefault(ib, set()).add(ia)
+        thread_pairs: Dict[Any, Dict[str, str]] = {}   # thread -> {opponent id: "verdict"}
+        for tid, by_name in paired_with.items():
+            for name_id, others in by_name.items():
+                target_side = {o for o in others if o in self.anchor_ids}
+                if target_side:
+                    thread_pairs.setdefault(tid, {})[name_id] = "only" if others == target_side else "shared"
+            for name_id, others in by_name.items():
+                if name_id not in self.anchor_ids and not (others & self.anchor_ids):
+                    for o in others:          # paired with someone else: never "only" the target's opponent
+                        if o in thread_pairs.get(tid, {}):
+                            thread_pairs[tid][o] = "shared"
+
         # Pass 2: classify replays
         for post in posts:
             replay_links = post.get("replay_links", [])
@@ -1108,6 +1168,7 @@ class MatchClassifier:
                 "post_author": post_author,
                 "post_content": post_content,
                 "declared_opponents": declared_opponents,
+                "thread_pairs": thread_pairs.get(thread_id, {}),
                 "source": "forum",
                 "link_type": "replay",
                 "date": post.get("date", ""),

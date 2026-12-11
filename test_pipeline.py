@@ -1844,10 +1844,11 @@ class TestPipelineAutoAlts(unittest.TestCase):
             auto_confirm=True,
             auto_alts=False,
         )
-        self.assertEqual(len(res_off["confirmed"]), 0)
-        self.assertEqual(len(res_off["unconfirmed"]), 1)
-        self.assertEqual(res_off["unconfirmed"][0]["replay_id"], "smogtours-gen9ou-990627")
-        self.assertNotIn("aasu hug", res_off["scouted_alts"])
+        # the host's pairing post pairs Wi Fihec Tuceg with lulikumu alone, and lulikumu posted the replay: the
+        # other player is lulikumu even without auto_alts
+        self.assertEqual([m["replay_id"] for m in res_off["confirmed"]], ["smogtours-gen9ou-990627"])
+        self.assertEqual(len(res_off["unconfirmed"]), 0)
+        self.assertIn("aasu hug", res_off["scouted_alts"])
 
         # Run 2: auto_alts=True (discovers 'aasu hug' as strong alt ahead of classification)
         res_on = run_pipeline(
@@ -1904,8 +1905,8 @@ class TestPipelineAutoAlts(unittest.TestCase):
         self.assertIn("aasu hug", searched_users)
         self.assertIn("aasu hug", res["scouted_alts"])
 
-    def test_search_fetcher_not_called_for_alt_when_auto_alts_false(self):
-        """When auto_alts=False, auto-discovered alt is NOT queried on Showdown via search_fetcher."""
+    def test_search_fetcher_called_for_a_thread_pairing_alt_without_auto_alts(self):
+        """Without auto_alts, the alt the thread's pairing post gives is still searched (like a "vs line" alt)."""
         self._setup_lulikumu_scenario()
         searched_users = []
 
@@ -1921,8 +1922,8 @@ class TestPipelineAutoAlts(unittest.TestCase):
             auto_confirm=True,
             auto_alts=False,
         )
-        self.assertNotIn("aasu hug", searched_users)
-        self.assertNotIn("aasu hug", res["scouted_alts"])
+        self.assertIn("aasu hug", searched_users)
+        self.assertIn("aasu hug", res["scouted_alts"])
 
     def test_auto_alts_flag_off_result_dict_has_no_auto_alts_key(self):
         """When auto_alts=False, returned dict does not have 'auto_alts' key; when True, it does."""

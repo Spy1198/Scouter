@@ -13,6 +13,10 @@ target's alt. All of these must hold:
    holding many weeks or a team tour) says nothing about whom a replay was against;
 3. no other player already has the name as an alt.
 
+The target's former forum name (a "formerly X" title on enough of its posts) is the one exception to 1 and to "not
+paired as an entrant": before the rename the target posted and was paired under it. It still needs a thread whose
+pairing puts it in the target's place, no game against the target, and no other player holding it as an alt.
+
 Nothing is stored: the evidence is checked again on every run. Usage-stats and roundup threads are never read. A
 manual alt (--alt), --exclude-alt and a removed bot alt all take precedence. Reads the local DB only.
 """
@@ -29,6 +33,7 @@ from matcher import extract_pairings_from_text, extract_replay_id, strip_clan_ta
 
 MIN_THREADS = 1
 LABEL = "inferred (guard override)"
+FORMER_LABEL = "former forum name"
 GUARD_REASON = "another scouted player"      # the only protection this may override
 
 
@@ -60,6 +65,27 @@ def _bare_name(db: Any, conn: Any, cid: str, target_id: str) -> Optional[str]:
         return None                                              # it is a forum account of its own
     if forum_alias_ids(db, name, {cid}):
         return None
+    return name
+
+
+def _former_name(conn: Any, cid: str, target_id: str) -> Optional[str]:
+    """The target's former forum name (its "formerly X" title): the record's name when it holds nothing but itself
+    and nobody else has it as an alt. Forum posts and pairings under that name are the target's own, before the
+    rename, so they are not checked."""
+    name = None
+    for primary, alt in conn.execute("SELECT primary_name, alt_name FROM player_alts").fetchall():
+        pid, aid = to_id(primary), to_id(alt)
+        if pid == cid:
+            if aid != cid:
+                return None
+            name = alt
+        elif aid == cid and pid != target_id:
+            return None
+    for player, alt_id, status in conn.execute("SELECT player, alt_id, status FROM bot_alts").fetchall():
+        if status != "applied":
+            continue                                             # an unconfirmed candidate holds nothing
+        if to_id(player) == cid or (alt_id == cid and to_id(player) != target_id):
+            return None
     return name
 
 
@@ -277,7 +303,8 @@ def guard_overrides(db: Any, target: str, protected: Dict[str, str],
         played = {cid: threads for cid, threads in played.items() if len(threads) >= MIN_THREADS}
         if not played:
             return {}
-        target_ids = {target_id} | set(forum_alias_ids(db, target, {target_id}))
+        former = forum_alias_ids(db, target, {target_id})   # "formerly X" titles
+        target_ids = {target_id} | set(former)
         pairings: Dict[str, List[tuple]] = {}
         for cid, threads in sorted(played.items()):
             verdicts = []
@@ -286,6 +313,16 @@ def guard_overrides(db: Any, target: str, protected: Dict[str, str],
                     pairings[tid] = [p for post in db.get_posts_for_thread(tid)
                                      for p in extract_pairings_from_text(post.get("text_raw") or post.get("content") or "")]
                 verdicts.append(judge_thread(cid, target_ids, games, pairings[tid]))
+            if cid in former:
+                # the target's own name before a rename: its old pairings as an entrant are the target's
+                if (any(v[1] and v[1] != "paired as its own entrant" for v in verdicts)
+                        or sum(bool(v[0]) for v in verdicts) < MIN_THREADS):
+                    continue
+                name = _former_name(conn, cid, target_id)
+                if name:
+                    out[cid] = {"name": name, "threads": sum(bool(v[0]) for v in verdicts),
+                                "label": f"{FORMER_LABEL} (formerly {former[cid]})"}
+                continue
             if any(v[1] for v in verdicts) or sum(bool(v[0]) for v in verdicts) < MIN_THREADS:
                 continue
             name = _bare_name(db, conn, cid, target_id)

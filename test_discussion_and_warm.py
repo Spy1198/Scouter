@@ -27,6 +27,13 @@ class Rule(unittest.TestCase):
             self.assertFalse(is_discussion_title(title), title)
 
 
+    def test_commencement_threads_are_always_skipped(self):
+        for title in ("PUPL XII - Commencement Thread", "OUPL X - Commencement",
+                      "TLT X Tours' Leaderboard Tournament Commencement Thread",
+                      "Official Smogon Tournament XXII - Commencement"):
+            self.assertTrue(is_discussion_title(title), title)
+
+
 class Warm(unittest.TestCase):
     def run_warm(self, passes, extra=()):
         calls, out = [], io.StringIO()

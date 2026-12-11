@@ -498,7 +498,7 @@ def run_pipeline(
         blocked_alts.pop(cid, None)
         bot_alt_ids.discard(cid)
         discovered_alts[cid] = info["name"]
-        logger.info(f"'{info['name']}' merged: {OVERRIDE_LABEL}, {info['threads']} pairing threads")
+        logger.info(f"'{info['name']}' merged: {info.get('label', OVERRIDE_LABEL)}, {info['threads']} pairing threads")
     bot_alt_rows = [r for r in bot_alt_rows if r["alt_id"] not in overrides]
 
     # Also add opponent-authored posts with replay links from matching thread pairings
@@ -599,7 +599,7 @@ def run_pipeline(
 
     # Bot alts (opt-in): stored in bot_alts, applied in memory only, never written to player_alts.
     alt_origins: Dict[str, Dict[str, Any]] = {}  # how each alt was first attached in this run's alt rounds
-    alt_origins.update({cid: {"rule": OVERRIDE_LABEL} for cid in overrides})
+    alt_origins.update({cid: {"rule": info.get("label", OVERRIDE_LABEL)} for cid, info in overrides.items()})
     bot_search_cache: Dict[str, List[Dict[str, Any]]] = {}
     bot_search_truncated: Dict[str, bool] = {}
     alt_stats: Dict[str, Any] = {}  # shared budget of discovery pass one and the post-fetch pass two
@@ -910,7 +910,7 @@ def run_pipeline(
                             print(f"[AUTO-ALTS] Dry-run: '{cand_name}' applied in-memory only (not persisted to player_alts)")
 
         for cid, info in sorted(overrides.items()):
-            final_classifier.add_alt(info["name"], persist=False, origin={"rule": OVERRIDE_LABEL})
+            final_classifier.add_alt(info["name"], persist=False, origin={"rule": info.get("label", OVERRIDE_LABEL)})
 
         for row in bot_alt_rows:
             final_classifier.add_alt(row["alt_name"], persist=False,  # never written to player_alts
@@ -997,7 +997,7 @@ def run_pipeline(
                 m["why_it_counts"] = f"{base_why}; found in thread '{t_title}'"
 
     labels = {cid: label for cid, (_, label) in added.items()}
-    labels.update({cid: OVERRIDE_LABEL for cid in overrides})
+    labels.update({cid: info.get("label", OVERRIDE_LABEL) for cid, info in overrides.items()})
     for m in confirmed:
         player_ids = {to_id(m.get("player")), to_id(strip_clan_tag(m.get("player") or ""))}
         for cid in sorted(player_ids & set(labels))[:1]:

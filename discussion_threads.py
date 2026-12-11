@@ -4,6 +4,8 @@ title-rule mechanism as the usage-stats skip, applied at thread selection before
 Skipped: metagame discussion, simple questions / Q&A, suggestions, feedback, suspect discussion, viability and rate-my-team
 threads. A title that also carries a tournament marker (week, round, replays, sign-ups, tournament, tour, bracket, match)
 stays in scope, and so does the "Discussion Thread" of a named tournament ("The OLT XIII Discussion Thread").
+A team tournament's "Commencement" thread (managers, auction, draft: "PUPL XII - Commencement Thread") is always
+skipped, whatever else its title says: replays posted there are not the tournament's games.
 """
 import re
 
@@ -15,6 +17,11 @@ _TOURNAMENT_RE = re.compile(
     r"|semana", re.I)
 
 
+_COMMENCEMENT_RE = re.compile(r"\bcommencement\b", re.I)
+
+
 def is_discussion_title(title) -> bool:
     text = str(title or "")
+    if _COMMENCEMENT_RE.search(text):
+        return True
     return bool(_DISCUSSION_RE.search(text)) and not _TOURNAMENT_RE.search(text)

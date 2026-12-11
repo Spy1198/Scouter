@@ -12,6 +12,8 @@ and bracketed clan tag normalization.
 
 import test_support  # noqa: F401  (installs the stdin guard: a test must never block on input())
 import os
+import shutil
+import tempfile
 import unittest
 from matcher import (
     to_id,
@@ -2612,3 +2614,51 @@ class TestOrderIndependentReclassification(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestThreadPairingsAndTeammates(unittest.TestCase):
+    """huzi's cases: a host's pairing post names the opponent; a captain reports a teammate's win."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db = ScoutingDB(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _link(rid):
+        return f"https://replay.pokemonshowdown.com/{rid}"
+
+    def _run(self, posts, replays):
+        c = MatchClassifier(target_player="huzi", db=self.db)
+        c.process_forum_posts(posts, log_provider=replays)
+        return c
+
+    def test_the_hosts_pairing_post_names_the_opponent(self):
+        replays = {"gen9pu-1": _make_parsed_replay("gen9pu-1", p1="OagiTevomFusuvol54", p2="eelu wis 8",
+                                                   winner="eelu wis 8")}
+        posts = [{"post_id": "op", "thread_id": "t", "author": "host", "content": "Round 3\nvbhl vs Rimahozu\n"
+                  "OagiTevomFusuvol54 vs huzi", "replay_links": []},
+                 {"post_id": "p", "thread_id": "t", "author": "huzi", "content": "won in a nailbiter series " +
+                  self._link("gen9pu-1"), "replay_links": [self._link("gen9pu-1")]}]
+        c = self._run(posts, replays)
+        self.assertEqual({m["replay_id"] for m in c.get_confirmed_matches()}, {"gen9pu-1"})
+
+    def test_a_teammates_result_is_not_the_posters_game(self):
+        replays = {"gen9pu-2": _make_parsed_replay("gen9pu-2", p1="bahifolu", p2="mabu rumoto", winner="mabu rumoto")}
+        posts = [{"post_id": "p", "thread_id": "t", "author": "huzi", "content": "mabu won vs bahifolu gg,\n" +
+                  self._link("gen9pu-2"), "replay_links": [self._link("gen9pu-2")]}]
+        c = self._run(posts, replays)
+        self.assertEqual(c.get_confirmed_matches(), [])
+        self.assertNotIn("maburumoto", c.scouted_alts)
+
+    def test_an_opponent_paired_with_a_teammate_too_says_nothing(self):
+        replays = {"gen9pu-3": _make_parsed_replay("gen9pu-3", p1="X", p2="Teammate", winner="X")}
+        posts = [{"post_id": "op", "thread_id": "t", "author": "host", "content": "X vs huzi\nX vs Teammate",
+                  "replay_links": []},
+                 {"post_id": "p", "thread_id": "t", "author": "huzi", "content": "gg " + self._link("gen9pu-3"),
+                  "replay_links": [self._link("gen9pu-3")]}]
+        c = self._run(posts, replays)
+        self.assertEqual(c.get_confirmed_matches(), [])
