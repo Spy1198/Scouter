@@ -1217,8 +1217,10 @@ def range_text(solution: dict) -> str:
     if blank:
         lines.append("// no evidence (left blank): " + ", ".join(blank))
     c = solution["counts"]
-    lines.append(f"// from {c.get('taken', 0)} hits taken, {c.get('dealt', 0)} dealt, {c.get('speed', 0)} speed turns,"
-                 f" {c.get('passive', 0)} HP changes" + (f"; {c['conflict']} did not fit" if c.get("conflict") else "")
+    n = lambda count, one, many: f"{count} {one if count == 1 else many}"
+    lines.append(f"// from {n(c.get('taken', 0), 'hit', 'hits')} taken, {c.get('dealt', 0)} dealt,"
+                 f" {n(c.get('speed', 0), 'speed turn', 'speed turns')}, {n(c.get('passive', 0), 'HP change', 'HP changes')}"
+                 + (f"; {c['conflict']} did not fit" if c.get("conflict") else "")
                  + ("; time limit reached" if c.get("out of time") else ""))
     return "\n".join(lines)
 
@@ -1253,6 +1255,17 @@ def nature_lines(solution: dict) -> List[str]:
             return ", ".join(f"{names[m]} {_ev_span(got.get(m))}" for m in (1.1, 1.0, 0.9) if m in got)
         if rows[0][0] is None:
             lines.append(f"// by nature, {LABEL[stat]}: {one(rows[0][1])}")
+            continue
+        if (solution.get("ranges") or {}).get("hp", {}).get("label") == "no evidence":
+            # HP itself unknown: every HP group is still open, so one line over all of them says the same
+            merged: Dict[float, Any] = {}
+            for _, got in rows:
+                for m, span in got.items():
+                    m = float(m)
+                    old = merged.get(m)
+                    merged[m] = span if old is None else old if span is None else \
+                        (min(old[0], span[0]), max(old[1], span[1]))
+            lines.append(f"// by nature, {LABEL[stat]} (any HP): {one(merged)}")
             continue
         parts = [f"HP {_hp_span(hps)}: {one(got)}" for hps, got in rows[:NATURE_ROWS]]
         more = f" (+{len(rows) - NATURE_ROWS} more HP groups)" if len(rows) > NATURE_ROWS else ""

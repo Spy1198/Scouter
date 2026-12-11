@@ -262,6 +262,20 @@ class TestNatureLines(unittest.TestCase):
         cached = json.loads(json.dumps(sol))
         self.assertEqual(ev_solve.nature_lines(cached), lines)
 
+    def test_with_hp_unknown_the_hp_groups_merge_into_one_line(self):
+        rows = [([0, 4], {1.1: (0, 116), 1.0: (0, 164), 0.9: (0, 228)}),
+                ([52], {1.1: (0, 88), 1.0: (0, 136), 0.9: None})]
+        sol = {"by_nature": {"spd": rows}, "ranges": {"hp": {"label": "no evidence"}}}
+        self.assertEqual(ev_solve.nature_lines(sol), ["// by nature, SpD (any HP): + 0-116, neutral 0-164, - 0-228"])
+        self.assertEqual(ev_solve.nature_lines(json.loads(json.dumps(sol))), ev_solve.nature_lines(sol))
+
+    def test_counts_line_uses_singular_for_one(self):
+        sol = {"species": "Kartana", "evs": {}, "nature": None,
+               "ranges": {s: {"lo": 0, "hi": 252, "label": "no evidence"} for s in ev_solve.STATS},
+               "counts": {"taken": 1, "dealt": 3, "speed": 1, "passive": 1}}
+        text = ev_solve.range_text(sol)
+        self.assertIn("// from 1 hit taken, 3 dealt, 1 speed turn, 1 HP change", text)
+
 
 class TestKnownOpponent(unittest.TestCase):
     def test_a_known_spread_gives_exact_stats(self):
