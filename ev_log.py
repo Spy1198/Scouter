@@ -502,6 +502,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     # badly poisoned: n/16 of max HP on its n-th turn in (the count restarts on switching in, gen 3+)
                     m.tox_stage = min(15, m.tox_stage + 1)
                     kind = f"tox{m.tox_stage}" if g.gen >= 3 else "tox"
+                if kind == "Spikes" and spikes.get(m.side):
+                    kind = f"spikes{spikes[m.side]}"     # its size depends on the layers
                 if kind:
                     types = [m.tera_type] if m.tera_type not in (None, "Stellar") else list(m.types) if m.types else None
                     g.passive.append({"gen": g.gen, "side": m.side, "species": m.species, "kind": kind,
@@ -509,8 +511,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                                       "exact": g.exact_hp, "types": types, "status": m.status,
                                       "trail": m.trail, "at": len(m.trail)})
                     if cmd in ("-damage", "-heal"):
-                        layers = spikes.get(m.side, 0)
-                        via = (f"spikes{layers}" if kind == "Spikes" and layers else kind, cmd == "-heal", types)
+                        via = (kind, cmd == "-heal", types)
             if cmd == "-damage" and ctx is not None:
                 if from_tag is None and m is not None and m is ctx["dfn"]:
                     ctx["each"].append({"hp0": m.hp, "hp1": hp if hp is not None else 0, "crit": ctx["crit_next"],
