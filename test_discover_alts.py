@@ -243,3 +243,27 @@ class TestReplaySourceGuard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFormerNameFromTitle(unittest.TestCase):
+    """A renamed account: Smogon shows "formerly X" on the player's own posts."""
+    PAIRED = {"strong": {}, "weak": {"eeluwis8": {"name": "eelu wis 8", "reason": "B_PAIRING only"}}}
+
+    def test_a_former_name_that_played_a_paired_opponent_is_applied(self):
+        d = run(auto=self.PAIRED, titles={"Eelu Wis 8": 249}, search=search_with([]))
+        self.assertEqual([(x["id"], x["status"], x["source"], x["evidence"]["reason"]) for x in d],
+                         [("eeluwis8", "applied", "title", "title+pairing")])
+        self.assertNotIn("reject", d[0]["evidence"])
+
+    def test_a_title_on_few_posts_is_not_enough(self):
+        d = run(auto=self.PAIRED, titles={"Eelu Wis 8": 4}, search=search_with([]))
+        self.assertEqual([(x["id"], x["status"]) for x in d], [("eeluwis8", "candidate")])
+
+    def test_a_former_name_never_seen_against_a_paired_opponent_is_not_applied(self):
+        d = run(auto=None, titles={"Eelu Wis 8": 249}, search=search_with([]))
+        self.assertEqual([(x["id"], x["status"]) for x in d], [("eeluwis8", "candidate")])
+
+    def test_pairing_only_names_are_taken_in_order_ignoring_case(self):
+        weak = {n.lower(): {"name": n, "reason": "B_PAIRING only"} for n in ("Zed", "Yuri", "Xan", "abe")}
+        d = run(auto={"strong": {}, "weak": weak})
+        self.assertEqual([x["name"] for x in d], ["abe", "Xan", "Yuri", "Zed"])

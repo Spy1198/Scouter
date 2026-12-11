@@ -25,6 +25,7 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from alt_declared import extract_declared_names
+from alt_aliases import MIN_ALIAS_TITLE_POSTS
 from alt_titles import title_candidates_for_target
 from alt_forum_evidence import HARD_REJECTS, forum_linked_support, search_contradiction
 from alt_verify import (
@@ -279,6 +280,49 @@ def discover_alts(
         evidence merely falls below the thresholds)."""
         return local_rule(name, source, base)[0]
 
+    # S2: "formerly X" titles, before the self-declared and B-only candidates: a former name is often one of those
+    # too, and its own evidence (Smogon's "formerly X" on the player's own posts) must decide it
+    paired_ids = {cid for cid, info in (auto.get("weak") or {}).items() if info.get("reason") == "B_PAIRING only"}
+    try:
+        titles = title_loader(db_path, target)
+    except Exception:
+        titles = {}
+    tried = 0
+    for name, count in sorted(titles.items(), key=lambda kv: (-kv[1], kv[0])):
+        cid = to_id(strip_clan_tag(name))
+        if not cid or cid in removed or cid in seen:
+            continue
+        if not is_valid_alt_name(name, target, known, opponent_ids):
+            continue
+        if tried >= MAX_TITLE_CANDIDATES:
+            break
+        tried += 1
+        seen.add(cid)
+        base = {"title_posts": count}
+        d, ev = local_rule(name, "title", {**base, "reason": "title+forum_linked"})
+        if d is not None:
+            decisions.append(d)
+            continue
+        if count >= MIN_ALIAS_TITLE_POSTS and cid in paired_ids:
+            # a renamed account: Smogon shows "formerly X" on the player's own posts, and X played an opponent the
+            # forum paired with this player. (The local rule above already found no contradiction.)
+            counts = {k: v for k, v in ev.items() if k not in ("reject", "detail")}
+            decisions.append(_decision(name, "title", "applied", {**base, **counts, "reason": "title+pairing"}))
+            continue
+        if searches >= MAX_SEARCHES:
+            break
+        res = do_search(name)
+        if res.get("skipped"):
+            decisions.append(_decision(name, "title", "pending",
+                                       {**base, "skipped": res.get("reason"), **timing()}))
+            continue
+        items = res.get("items") or []
+        hits = corroborated_replays(name, items, opponent_ids)
+        if len(hits) >= TITLE_MIN_CORROBORATED:
+            decisions.append(_decision(name, "title", "applied",
+                                       {**base, "corroborated": len(hits), "replay_ids": hits[:5]}, items))
+        else:
+            decisions.append(_decision(name, "title", "candidate", {**base, "corroborated": 0}))
     # Self-declared names ("Player Name: X" in the target's own posts): nominated first, and decided by the
     # same local rule as everything else. Below the thresholds they stay candidates (with their counts).
     declared_authors = known | {to_id(strip_clan_tag(a)) for a in forum_alias_ids if a}
@@ -298,7 +342,7 @@ def discover_alts(
         d, ev = local_rule(name, "declared", {**base, "reason": "self_declared+forum_linked"})
         decisions.append(d or _decision(name, "declared", "candidate", {**base, "reason": "self_declared", **ev}))
 
-    # B-only candidates: checked first (they already have forum pairing evidence), name order
+    # B-only candidates (they already have forum pairing evidence), name order ignoring case
     b_only = []
     for cid, info in (auto.get("weak") or {}).items():
         if cid in removed or cid in known or cid in seen:
@@ -306,44 +350,9 @@ def discover_alts(
         if info.get("reason") == "B_PAIRING only":
             seen.add(cid)
             b_only.append(info.get("name") or cid)
-    for i, name in enumerate(sorted(b_only)):
+    for i, name in enumerate(sorted(b_only, key=lambda n: (n.lower(), n))):
         base = {"reason": "B_PAIRING only"}
         d = local_decision(name, "pairing", {"reason": "B_PAIRING+forum_linked"}) if i < MAX_B_CANDIDATES else None
         decisions.append(d or _decision(name, "strong", "candidate", base))
 
-    # S2: "formerly X" titles
-    try:
-        titles = title_loader(db_path, target)
-    except Exception:
-        titles = {}
-    tried = 0
-    for name, count in sorted(titles.items(), key=lambda kv: (-kv[1], kv[0])):
-        cid = to_id(strip_clan_tag(name))
-        if not cid or cid in removed or cid in seen:
-            continue
-        if not is_valid_alt_name(name, target, known, opponent_ids):
-            continue
-        if tried >= MAX_TITLE_CANDIDATES:
-            break
-        tried += 1
-        seen.add(cid)
-        base = {"title_posts": count}
-        d = local_decision(name, "title", {**base, "reason": "title+forum_linked"})
-        if d is not None:
-            decisions.append(d)
-            continue
-        if searches >= MAX_SEARCHES:
-            break
-        res = do_search(name)
-        if res.get("skipped"):
-            decisions.append(_decision(name, "title", "pending",
-                                       {**base, "skipped": res.get("reason"), **timing()}))
-            continue
-        items = res.get("items") or []
-        hits = corroborated_replays(name, items, opponent_ids)
-        if len(hits) >= TITLE_MIN_CORROBORATED:
-            decisions.append(_decision(name, "title", "applied",
-                                       {**base, "corroborated": len(hits), "replay_ids": hits[:5]}, items))
-        else:
-            decisions.append(_decision(name, "title", "candidate", {**base, "corroborated": 0}))
     return decisions
