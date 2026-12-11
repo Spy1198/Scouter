@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 18
+VERSION = 19
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -98,6 +98,14 @@ def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...], spe
     if kind.startswith("cost:"):                    # ev_log: HP a move costs its own user (Showdown rounds down)
         cost = _SELF_COST.get(what)
         return max(1, cost(max_hp)) if cost else None
+    if what in ("trap8", "trap6"):                  # ev_log: partial trapping, by the trapper's item
+        return max(1, max_hp // int(what[-1]))
+    if what == "selfwish":                          # ev_log: its own Wish heals half its max HP
+        return max(1, max_hp // 2)
+    if what in ("raindish", "icebody"):
+        return max(1, max_hp // 16)
+    if what in ("voltabsorb", "waterabsorb", "eartheater"):
+        return max(1, max_hp // 4)
     if what in ("steelbeam", "mindblown"):          # Math.round(max HP / 2)
         return (max_hp + 1) // 2
     if what == "regenerator":                       # ev_log: switched back in higher than it left

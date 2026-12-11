@@ -251,6 +251,11 @@ class TestHpChain(unittest.TestCase):
         self.assertEqual(ev_solve.passive_amount("cost: Clangorous Soul", 341, 8, ()), 112)  # 33% rounded down
         self.assertEqual(ev_solve.passive_amount("steelbeam", 385, 8, ()), 193)             # Math.round
         self.assertIsNone(ev_solve.passive_amount("cost: Swords Dance", 385, 8, ()))
+        self.assertEqual(ev_solve.passive_amount("trap8", 385, 8, ()), 48)
+        self.assertEqual(ev_solve.passive_amount("trap6", 385, 8, ()), 64)
+        self.assertEqual(ev_solve.passive_amount("selfwish", 385, 8, ()), 192)
+        self.assertEqual(ev_solve.passive_amount("ability: Volt Absorb", 385, 8, ()), 96)
+        self.assertEqual(ev_solve.passive_amount("ability: Rain Dish", 385, 8, ()), 24)
 
     def test_ripen_doubles_berries(self):
         self.assertEqual(ev_solve.passive_amount("item: Sitrus Berry", 400, 8, (), "Snorlax"), 100)

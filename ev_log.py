@@ -77,6 +77,7 @@ class _Mon:
         self.side, self.nick, self.species, self.level = side, nick, species, level
         self.item: Optional[str] = None            # revealed item (None = unknown)
         self.item_gone = False                     # known to hold nothing now
+        self.items_seen: set = set()              # every item name the log showed it with
         self.ability: Optional[str] = None
         self.status: Optional[str] = None
         self.hp: Optional[int] = None
@@ -168,6 +169,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     illusion_seen = False
 
     by_nick: Dict[Tuple[str, str], _Mon] = {}    # (side, nickname) -> the Pokemon last switched in under that name
+    traps: List[tuple] = []     # (passive event, trail, index, trapper, its item then): partial-trap damage to size
 
     def get_mon(side: str, nick: str) -> Optional[_Mon]:
         cur = active.get(side)
@@ -500,6 +502,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                         # a berry's own heal line follows the line that says it was eaten: it is not held any more
                         if h not in stolen_eaters and not name.endswith("Berry"):
                             h.item, h.item_gone = name, False
+                        h.items_seen.add(name)
                     else:
                         h.ability = name
             via = None
@@ -513,6 +516,12 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if kind is None and cmd == "-heal" and "silent" not in tags and last_mover is not None and last_mover[0] is m:
                     # (a [silent] heal is a Leech Seed drain for the seeder, not its last move)
                     kind = "move: " + last_mover[1]
+                if kind == "move: Wish" and g.gen >= 5 and tags.get("wisher") == m.nick:
+                    kind = "selfwish"                    # half its own max HP (a teammate's Wish is unknown)
+                trap = None
+                if kind and "partiallytrapped" in tags and cmd == "-damage" and g.gen >= 6:
+                    # 1/8 of max HP a turn, 1/6 if the trapper held Binding Band: sized at the end, once its item is known
+                    trap = active.get("p2" if m.side == "p1" else "p1")
                 if kind is None and cmd == "-damage" and last_mover is not None and last_mover[0] is m \
                         and last_mover[1] in SELF_COST_MOVES:
                     kind = "cost: " + last_mover[1]      # Substitute's quarter, Belly Drum's half... (ev_solve sizes it)
@@ -531,6 +540,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                                       "trail": m.trail, "at": len(m.trail)})
                     if cmd in ("-damage", "-heal"):
                         via = (kind, cmd == "-heal", types)
+                    if trap is not None:
+                        traps.append((g.passive[-1], m.trail, len(m.trail), trap,
+                                      "none" if trap.item_gone else trap.item))
             if cmd == "-damage" and ctx is not None:
                 if from_tag is None and m is not None and m is ctx["dfn"]:
                     ctx["each"].append({"hp0": m.hp, "hp1": hp if hp is not None else 0, "crit": ctx["crit_next"],
@@ -556,6 +568,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             name = parts[3]
             if m is not None:
                 m.item, m.item_gone = None, True
+                m.items_seen.add(name)
                 if tags.get("from") == "stealeat" and tags.get("of"):
                     so = _slot(tags["of"])
                     eater = get_mon(*so) if so else None
@@ -575,6 +588,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             m = get_mon(*s) if s else None
             if m is not None:
                 m.item, m.item_gone = parts[3], False
+                m.items_seen.add(parts[3])
         elif cmd in ("-ability", "-endability") and len(parts) > 2:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None
@@ -709,9 +723,17 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     if illusion_seen and (g.observations or g.speed_events):
         g.skips["illusion (Zoroark/Zorua revealed)"] += len(g.observations)
         g.observations, g.speed_events, g.hits, g.passive = [], [], [], []
-    if not any(word in log_text for word in _ITEM_SWAPS):
+    swaps = any(word in log_text for word in _ITEM_SWAPS)
+    if not swaps:
         for seen, m in views:
             seen["no_choice"], seen["no_vest"] = m.no_choice, m.no_vest
+    for event, trail, index, trapper, item in traps:
+        if item is None and not swaps and trapper.items_seen:
+            # shown later on: with no item swaps it held that item all game (a restored berry is no Binding Band)
+            item = "Binding Band" if "Binding Band" in trapper.items_seen else "other"
+        if item is not None and index < len(trail) and trail[index].get("via"):
+            event["kind"] = "trap6" if item == "Binding Band" else "trap8"
+            trail[index]["via"] = (event["kind"],) + tuple(trail[index]["via"][1:])
     return g
 
 

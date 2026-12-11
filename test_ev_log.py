@@ -213,3 +213,21 @@ class TestTrailSteps(unittest.TestCase):
         g = parse("|turn|1\n|move|p1a: Heatran|Substitute|p1a: Heatran\n|-start|p1a: Heatran|Substitute\n"
                   "|-damage|p1a: Heatran|290/386\n|upkeep\n")
         self.assertEqual([e["kind"] for e in g.passive], ["cost: Substitute"])
+
+    def test_partial_trapping_is_sized_by_the_trappers_item(self):
+        body = ("|turn|1\n|move|p1a: Heatran|Magma Storm|p2a: Garchomp\n|-damage|p2a: Garchomp|300/420\n"
+                "|-activate|p2a: Garchomp|move: Magma Storm|[of] p1a: Heatran\n"
+                "|-damage|p2a: Garchomp|248/420|[from] move: Magma Storm|[partiallytrapped]\n"
+                "|-heal|p1a: Heatran|386/386|[from] item: {}\n|upkeep\n")
+        self.assertEqual([e["kind"] for e in parse(body.format("Leftovers")).passive
+                          if "rap" in e["kind"] or "Storm" in e["kind"]], ["trap8"])
+        unknown = body.replace("|-heal|p1a: Heatran|386/386|[from] item: {}\n", "")
+        self.assertEqual([e["kind"] for e in parse(unknown).passive], ["move: Magma Storm"])   # item never shown
+        band = body.replace("|-heal|p1a: Heatran|386/386|[from] item: {}\n",
+                            "|-enditem|p1a: Heatran|Binding Band|[from] move: Knock Off\n")
+        self.assertEqual([e["kind"] for e in parse(band).passive], ["trap6"])      # knocked off later: still 1/6
+
+    def test_only_a_pokemons_own_wish_is_sized(self):
+        body = "|turn|1\n|-heal|p1a: Heatran|386/386|[from] move: Wish|[wisher] {}\n|upkeep\n"
+        self.assertEqual([e["kind"] for e in parse(body.format("Heatran")).passive], ["selfwish"])
+        self.assertEqual([e["kind"] for e in parse(body.format("Clefable")).passive], ["move: Wish"])
