@@ -219,6 +219,12 @@ class TestHpChain(unittest.TestCase):
         self.assertEqual(ev_solve.passive_amount("tox2", 297, 8, ()), 36)      # not 37: 18 x 2
         self.assertIsNone(ev_solve.passive_amount("tox", 297, 8, ()))         # turn count unknown
 
+    def test_synthesis_heals_by_the_weather(self):
+        self.assertEqual(ev_solve.passive_amount("move: Synthesis@none", 387, 8, ()), 193)   # half, rounded down
+        self.assertEqual(ev_solve.passive_amount("move: Synthesis@sun", 387, 8, ()), 258)
+        self.assertEqual(ev_solve.passive_amount("move: Moonlight@rain", 387, 8, ()), 96)
+        self.assertIsNone(ev_solve.passive_amount("move: Synthesis", 387, 8, ()))          # weather unknown
+
     def test_a_max_hp_the_trail_cannot_explain_gives_an_empty_window(self):
         # Roost while at 35% shown, healing to 86%: impossible at 417 max HP, possible at 415
         trail = [{"shown": 35, "via": None}, {"shown": 86, "via": ("move: Roost", True, None)}]

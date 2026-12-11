@@ -98,6 +98,10 @@ def passive_amount(kind: str, max_hp: int, gen: int, types: Tuple[str, ...]) -> 
         return max(1, max_hp // (3 if gen >= 8 else 2 if gen == 7 else 8))
     if what in ("spikes1", "spikes2", "spikes3"):   # ev_log counts the layers: 1/8, 1/6, 1/4
         return max(1, max_hp // (8, 6, 4)[int(what[-1]) - 1])
+    if kind.startswith("move:") and "@" in kind:     # Synthesis, Moonlight, Morning Sun with the weather (ev_log)
+        weather = to_id(kind.split("@", 1)[1])
+        share = 2732 if weather == "sun" else 2048 if weather == "none" else 1024
+        return max(1, (max_hp * share + 2047) // 4096)           # Showdown's modify(): 0.667, 0.5 or 0.25
     if kind.startswith("move:"):
         return (max_hp + 1) // 2 if what in _HALF_HEALS else None
     if what in ("leftovers", "grassyterrain", "sandstorm"):

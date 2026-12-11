@@ -502,6 +502,9 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     # badly poisoned: n/16 of max HP on its n-th turn in (the count restarts on switching in, gen 3+)
                     m.tox_stage = min(15, m.tox_stage + 1)
                     kind = f"tox{m.tox_stage}" if g.gen >= 3 else "tox"
+                if kind in ("move: Synthesis", "move: Moonlight", "move: Morning Sun") and g.gen >= 3 \
+                        and not weather_unknown and m.item != "Utility Umbrella":
+                    kind += "@" + (weather or "none")      # the weather sets its size
                 if kind == "Spikes" and spikes.get(m.side):
                     kind = f"spikes{spikes[m.side]}"     # its size depends on the layers
                 if kind:
