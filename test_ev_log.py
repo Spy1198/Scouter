@@ -293,3 +293,9 @@ class TestTrailSteps(unittest.TestCase):
         g = parse("|turn|1\n|-status|p1a: Heatran|brn\n|-heal|p1a: Heatran|386/386|[from] move: Healing Wish\n"
                   "|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|200/420\n|upkeep\n")
         self.assertIsNone(next(h for h in g.hits if h["move"] == "Earth Power")["att"]["status"])
+
+    def test_gender_comes_from_the_switch_details(self):
+        head = HEADER.replace("p1a: Heatran|Heatran, M|386/386", "p1a: Nido|Nidoking, L84, F|300/300")
+        g = parse("|turn|1\n|move|p1a: Nido|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|200/420\n|upkeep\n", head)
+        hit = next(h for h in g.hits if h["move"] == "Earth Power")
+        self.assertEqual(hit["att"]["gender"], "F")

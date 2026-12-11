@@ -198,6 +198,7 @@ class Mon:
     pursuit: bool = False              # Pursuit catching a switch
     hp_type: Optional[str] = None      # Hidden Power's type, tried one at a time
     hit_no: int = 1                    # Triple Axel
+    gender: Optional[str] = None       # M / F, None when genderless: Rivalry
     exact_hp: Optional[Tuple[int, int]] = None   # (HP, max HP) when the log shows real numbers: Eruption / Water Spout
 
     def stat(self, gen: int, name: str) -> int:
@@ -259,7 +260,7 @@ SUPPORTED_ABILITIES = {"Huge Power", "Pure Power", "Guts", "Technician", "Adapta
                        "Turboblaze", "Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin",
                        "Pixilate", "Aerilate", "Refrigerate", "Galvanize", "Liquid Voice", "Punk Rock", "Water Bubble",
                        "Heatproof", "Purifying Salt", "Ice Scales", "Blaze", "Torrent", "Overgrow", "Swarm",
-                       "Sand Force", "Sheer Force", "Analytic", "Iron Fist"}
+                       "Sand Force", "Sheer Force", "Analytic", "Iron Fist", "Rivalry"}
 # only act after the log says so; the calculator reads that state from the Pokemon, not from the ability
 STATE_ABILITIES = {"Protosynthesis", "Quark Drive", "Flash Fire", "Supreme Overlord"}
 # a Pokemon with one of these says so as it enters: not announced means it does not have it
@@ -544,6 +545,8 @@ def _prepare(gen: int, atk: Mon, dfn: Mon, move: str, f: Field_, crit: bool, all
         bp_mods.append(8192)
     if atk.ability == "Technician" and power <= 60:
         bp_mods.append(_frac(1.5))
+    if atk.ability == "Rivalry" and atk.gender and dfn.gender:
+        bp_mods.append(5120 if atk.gender == dfn.gender else 3072)     # (after Technician, before items: Showdown's order)
     if atk.item in _TYPE_ITEMS and _TYPE_ITEMS[atk.item] == mtype:
         bp_mods.append(4915)
     if atk.item and atk.item.endswith(" Mask") and atk.species.startswith("Ogerpon"):
@@ -923,7 +926,7 @@ def _mon_of(side: dict, gen: int, item: Optional[str], ability: Optional[str], f
                forced_grounded=bool(side.get("forced_grounded")), lifted=bool(side.get("lifted")), tera=side.get("tera_type"),
                paradox=side.get("paradox"), flash_fire=bool(side.get("flash_fire")), fallen=side.get("fallen") or 0, pinch=_pinch_of(side),
                moved_last=bool(side.get("moved_last")), pursuit=bool(side.get("pursuit")), hp_type=side.get("hp_type"),
-               hit_no=side.get("hit_no") or 1, exact_hp=side.get("exact_hp"))
+               hit_no=side.get("hit_no") or 1, exact_hp=side.get("exact_hp"), gender=side.get("gender"))
 
 
 def _first_index(n: int, pred) -> int:

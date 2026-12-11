@@ -364,3 +364,19 @@ class EruptionExactHp(unittest.TestCase):
         self.assertEqual(powers, list(range(145, 149)))      # 97-99% of max HP: floor(150 * x)
         obs["exact"], obs["att"] = True, dict(obs["att"], hp=300, maxhp=386)
         self.assertEqual({prep.bp for prep, _ in ev_solve._setup(obs)[0]}, {116})
+
+
+class RivalryGender(unittest.TestCase):
+    """Real Pokemon Showdown rolls (gen 8): Timid 252 SpA Rivalry attacker, Earth Power, vs Calm 252 HP / 100 SpD."""
+    CASES = [('Nidoking', 'M', 'Clefable', 'F', None, [75, 76, 78, 79, 81, 82, 84, 85, 87, 88]), ('Nidoqueen', 'F', 'Clefable', 'F', None, [114, 115, 117, 118, 120, 121, 123, 124, 126, 127, 129, 130, 132, 133, 135]), ('Nidoking', 'M', 'Clefable', 'M', None, [123, 124, 126, 127, 129, 130, 132, 133, 135, 136, 138, 139, 141, 142, 144, 145]), ('Nidoqueen', 'F', 'Clefable', 'M', None, [67, 69, 70, 72, 73, 75, 76, 78, 79, 81]), ('Nidoking', 'M', 'Magnezone', None, None, [396, 400, 408, 412, 420, 424, 432, 436, 444, 448, 456, 460, 468]), ('Nidoqueen', 'F', 'Magnezone', None, None, [372, 376, 384, 388, 396, 400, 408, 412, 420, 424, 432, 436]), ('Nidoking', 'M', 'Clefable', 'F', 'Life Orb', [97, 99, 101, 103, 105, 107, 109, 110, 113, 114]), ('Nidoqueen', 'F', 'Clefable', 'F', 'Life Orb', [148, 149, 152, 153, 156, 157, 160, 161, 164, 165, 168, 169, 172, 173, 175])]
+
+    def test_power_follows_the_genders(self):
+        for asp, ag, dsp, dg, item, rolls in self.CASES:
+            att = E.Mon(species=asp, level=100, evs={"spa": 252}, ivs={}, nature="Timid", item=item, ability="Rivalry",
+                        boosts={}, full_hp=True, gender=ag)
+            dfn = E.Mon(species=dsp, level=100, evs={"hp": 252, "spd": 100}, ivs={}, nature="Calm", item=None,
+                        ability="Pressure", boosts={}, full_hp=True, gender=dg)
+            with self.subTest(att=ag, dfn=dg, item=item):
+                prep = ev_solve.prepare(8, att, dfn, "Earth Power", E.Field_(), False)
+                got = ev_solve.damage_values(prep, att.stat(8, prep.a_stat), dfn.stat(8, prep.d_stat))
+                self.assertEqual(sorted(set(got)), rolls)

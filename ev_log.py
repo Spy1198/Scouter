@@ -37,6 +37,11 @@ def _species(details: str) -> str:
     return details.split(",")[0].strip()
 
 
+def _gender(details: str) -> Optional[str]:
+    """M or F from a details string ("Nidoking, L84, M"); None for a genderless Pokemon (Showdown always shows one)."""
+    return next((t.strip() for t in details.split(",")[1:] if t.strip() in ("M", "F")), None)
+
+
 def _level(details: str) -> int:
     m = re.search(r", L(\d+)", details)
     return int(m.group(1)) if m else 100
@@ -108,6 +113,7 @@ class _Mon:
         self.ability: Optional[str] = None
         self.status: Optional[str] = None
         self.hp: Optional[int] = None
+        self.gender: Optional[str] = None  # M / F; None when genderless (Rivalry)
         self.hp_garbled = False          # the last HP line was unreadable: hp is stale until the next one
         self.maxhp: Optional[int] = None
         self.trail = Trail(species)                       # every HP reading in order, with what changed it (see Trail)
@@ -219,7 +225,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 "hp": None if m.hp_garbled else m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
                 "forced_grounded": m.forced_grounded, "lifted": m.lifted, "paradox_spe": m.paradox_spe,
                 "paradox": m.paradox, "flash_fire": m.flash_fire, "fallen": m.fallen, "autotomized": m.autotomized, "tera_type": m.tera_type,
-                "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}
+                "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed, "gender": m.gender}
         views.append((seen, m))
         return seen
 
@@ -389,6 +395,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 mons[key] = m
             else:
                 m.species = sp
+            m.gender = _gender(details)
             by_nick[(side, nick)] = m
             old = active.get(side)
             if old is not None and old is not m:
