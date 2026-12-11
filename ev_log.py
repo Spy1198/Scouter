@@ -108,6 +108,7 @@ class _Mon:
         self.ability: Optional[str] = None
         self.status: Optional[str] = None
         self.hp: Optional[int] = None
+        self.hp_garbled = False          # the last HP line was unreadable: hp is stale until the next one
         self.maxhp: Optional[int] = None
         self.trail = Trail(species)                       # every HP reading in order, with what changed it (see Trail)
         self.reset_volatile()
@@ -400,6 +401,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
             hm = _HP.match(parts[4].strip())
             if hm:
                 m.hp, m.maxhp = int(hm.group(1)), int(hm.group(2))
+                m.hp_garbled = False
                 m.status = hm.group(3)
                 # HP may have changed unseen while it was out (Regenerator); the same reading means it did not
                 last = m.trail[-1]["shown"] if m.trail else None
@@ -473,7 +475,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 continue
             ctx = {"att": att, "dfn": dfn, "move": move, "plain": [], "each": [], "crit_next": False, "crit": False, "hitcount": False,
                    "substitute": False, "endure": False, "weaken_berry": False, "disguise": False,
-                   "life_orb_recoil": False, "hp_before": dfn.hp, "att_view": view(att), "dfn_view": view(dfn),
+                   "life_orb_recoil": False, "hp_before": None if dfn.hp_garbled else dfn.hp, "att_view": view(att), "dfn_view": view(dfn),
                    "glaive": dfn.glaive, "knocked": None, "sticky": False, "att_hp0": att.hp, "att_maxhp0": att.maxhp,
                    # field state NOW: end-of-turn lines (terrain/weather/screens ending) arrive before the block closes
                    "field": {"weather": weather, "weather_unknown": weather_unknown, "terrain": terrain,
@@ -590,8 +592,10 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                         traps.append((g.passive[-1], m.trail, len(m.trail), trap,
                                       "none" if trap.item_gone else trap.item))
             if cmd == "-damage" and ctx is not None:
-                if from_tag is None and m is not None and m is ctx["dfn"]:
-                    ctx["each"].append({"hp0": m.hp, "hp1": hp if hp is not None else 0, "crit": ctx["crit_next"],
+                if from_tag is None and m is not None and m is ctx["dfn"] and hp is None:
+                    ctx["crit_next"] = False      # a garbled HP ("50/100g"): not a KO, and its size is unknown
+                elif from_tag is None and m is not None and m is ctx["dfn"]:
+                    ctx["each"].append({"hp0": None if m.hp_garbled else m.hp, "hp1": hp if hp is not None else 0, "crit": ctx["crit_next"],
                                         "maxhp": maxhp or m.maxhp, "trail": m.trail, "at": len(m.trail)})
                     ctx["crit_next"] = False
                     ctx["plain"].append((m, hp if hp is not None else 0, maxhp or (m.maxhp if m else None)))
@@ -603,13 +607,14 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                     and ctx["move"] in HALVING_MOVES and m.hp is not None and m.maxhp and not m.dynamaxed:
                 via = ("halved", False, None)     # half its current HP, rounded down (at least 1): chained exactly
             if m is not None and hp is not None:
-                m.hp = hp
+                m.hp, m.hp_garbled = hp, False
                 if maxhp is not None:
                     m.maxhp = maxhp
                 if cmd in ("-damage", "-heal", "-sethp"):
                     m.trail.append({"shown": hp, "via": via})
             elif m is not None and cmd in ("-damage", "-heal", "-sethp"):
                 m.trail.append({"shown": None, "via": None})    # an HP the log garbles ("50/100g"): the chain breaks
+                m.hp_garbled = True                              # and the next hit's starting HP is unknown
             if cmd == "-sethp" and len(parts) > 5 and _slot(parts[4]):
                 # old logs: |-sethp|TARGET|HP|USER|HP|[from] move: Pain Split sets both on one line
                 m2 = get_mon(*_slot(parts[4]))
@@ -617,7 +622,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if m2 is not None:
                     m2.trail.append({"shown": int(h2.group(1)) if h2 else None, "via": None})
                     if h2:
-                        m2.hp = int(h2.group(1))
+                        m2.hp, m2.hp_garbled = int(h2.group(1)), False
         elif cmd == "-enditem" and len(parts) > 3:
             s = _slot(parts[2])
             m = get_mon(*s) if s else None

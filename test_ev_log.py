@@ -283,3 +283,8 @@ class TestTrailSteps(unittest.TestCase):
         head = HEADER.replace("p1a: Heatran|Heatran, M|386/386", "p1a: Bronzong|Bronzong|300/300")
         g = parse("|turn|1\n|-damage|p1a: Bronzong|291/300 brn|[from] brn\n|upkeep\n", head)
         self.assertEqual([e["kind"] for e in g.passive], ["brn (Heatproof?)"])
+
+    def test_a_garbled_hit_is_not_a_ko_and_the_next_start_is_unknown(self):
+        g = parse("|turn|1\n|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|50/100g\n"
+                  "|turn|2\n|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|100/420\n|upkeep\n")
+        self.assertEqual([(h["hp_before"], h["hp_after"]) for h in g.hits if h["move"] == "Earth Power"], [])
