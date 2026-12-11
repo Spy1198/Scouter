@@ -100,7 +100,9 @@ Start it with `./scouter-start` (or as the systemd user service in `docs/scouter
 Google Drive needs `rclone` with a remote named `gdrive`. Rendering sheets as images needs LibreOffice (`soffice`)
 and `pdftoppm`.
 
-**Tests.** 1,788 unit tests, all passing. They use temporary databases and fixtures, with no network access:
+**Tests.** 1,788 unit tests, all passing. They use temporary databases and fixtures. The first run downloads a
+few Pokémon sprite images from Pokémon Showdown into `sprites_cache/` (placeholders are used if it is
+unreachable); after that the tests need no network access:
 
 ```bash
 .venv/bin/python -m unittest discover -q
