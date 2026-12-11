@@ -198,6 +198,7 @@ class Mon:
     pursuit: bool = False              # Pursuit catching a switch
     hp_type: Optional[str] = None      # Hidden Power's type, tried one at a time
     hit_no: int = 1                    # Triple Axel
+    exact_hp: Optional[Tuple[int, int]] = None   # (HP, max HP) when the log shows real numbers: Eruption / Water Spout
 
     def stat(self, gen: int, name: str) -> int:
         base = species_info(gen, self.species)[0][STATS.index(name)]
@@ -388,7 +389,9 @@ def _power_and_type(move: str, mv: dict, atk: Mon, dfn: Mon, weather: Optional[s
     elif move in ("Stored Power", "Power Trip"):
         bp += 20 * sum(v for v in atk.boosts.values() if v > 0)
     elif move in ("Eruption", "Water Spout"):
-        if not atk.full_hp:
+        if atk.exact_hp:
+            bp = max(1, bp * atk.exact_hp[0] // atk.exact_hp[1])    # floor(150 * HP / max HP), at least 1
+        elif not atk.full_hp:
             raise Unsupported(f"{move} below full HP: the power depends on the exact HP")
     elif move == "Acrobatics" and not atk.item:
         bp *= 2
@@ -920,7 +923,7 @@ def _mon_of(side: dict, gen: int, item: Optional[str], ability: Optional[str], f
                forced_grounded=bool(side.get("forced_grounded")), lifted=bool(side.get("lifted")), tera=side.get("tera_type"),
                paradox=side.get("paradox"), flash_fire=bool(side.get("flash_fire")), fallen=side.get("fallen") or 0, pinch=_pinch_of(side),
                moved_last=bool(side.get("moved_last")), pursuit=bool(side.get("pursuit")), hp_type=side.get("hp_type"),
-               hit_no=side.get("hit_no") or 1)
+               hit_no=side.get("hit_no") or 1, exact_hp=side.get("exact_hp"))
 
 
 def _first_index(n: int, pred) -> int:

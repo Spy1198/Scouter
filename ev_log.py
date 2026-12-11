@@ -216,7 +216,7 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
     def view(m: _Mon) -> dict:
         seen = {"species": m.species, "level": m.level, "item": m.item, "item_gone": m.item_gone,
                 "ability": m.ability, "status": m.status, "boosts": dict(m.boosts), "types": list(m.types) if m.types else None,
-                "hp": m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
+                "hp": None if m.hp_garbled else m.hp, "maxhp": m.maxhp, "repeat": m.repeat,
                 "forced_grounded": m.forced_grounded, "lifted": m.lifted, "paradox_spe": m.paradox_spe,
                 "paradox": m.paradox, "flash_fire": m.flash_fire, "fallen": m.fallen, "autotomized": m.autotomized, "tera_type": m.tera_type,
                 "boosts_known": m.boosts_known, "dynamaxed": m.dynamaxed, "transformed": m.transformed}

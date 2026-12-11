@@ -340,3 +340,27 @@ class TestKnownOpponent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EruptionExactHp(unittest.TestCase):
+    """Real Pokemon Showdown rolls: Modest 252 SpA / 4 HP attacker vs Careful 252 HP / 252 SpD Snorlax."""
+    CASES = [('Eruption', 'Heatran', None, 36, 324, [21, 22, 24, 25]), ('Water Spout', 'Kyogre', None, 36, 342, [21, 22, 24, 25]), ('Eruption', 'Heatran', 'Charcoal', 15, 324, [9, 10, 12]), ('Eruption', 'Heatran', 'Charcoal', 43, 324, [28, 30, 31, 33, 34]), ('Eruption', 'Heatran', 'Choice Specs', 155, 324, [129, 130, 132, 133, 135, 136, 138, 139, 141, 142, 144, 145, 147, 148, 150, 153]), ('Water Spout', 'Kyogre', 'Choice Specs', 155, 342, [135, 138, 139, 141, 142, 144, 145, 147, 148, 150, 151, 153, 154, 156, 157, 160]), ('Water Spout', 'Kyogre', None, 64, 342, [39, 40, 42, 43, 45, 46]), ('Water Spout', 'Kyogre', 'Mystic Water', 64, 342, [46, 48, 49, 51, 52, 54, 55]), ('Water Spout', 'Kyogre', 'Choice Specs', 64, 342, [58, 60, 61, 63, 64, 66, 67, 69])]
+
+    def test_power_follows_the_exact_hp(self):
+        for move, species, item, hp, maxhp, rolls in self.CASES:
+            att = E.Mon(species=species, level=100, evs={"spa": 252, "hp": 4}, ivs={}, nature="Modest", item=item,
+                        ability="Pressure", boosts={}, full_hp=hp == maxhp, exact_hp=(hp, maxhp))
+            dfn = E.Mon(species="Snorlax", level=100, evs={"hp": 252, "spd": 252}, ivs={}, nature="Careful",
+                        item=None, ability="Immunity", boosts={}, full_hp=True)
+            with self.subTest(move=move, item=item, hp=hp):
+                prep = ev_solve.prepare(9, att, dfn, move, E.Field_(), False)
+                got = ev_solve.damage_values(prep, att.stat(9, prep.a_stat), dfn.stat(9, prep.d_stat))
+                self.assertEqual(sorted(set(got)), rolls)
+
+    def test_a_percentage_allows_each_power_it_could_mean(self):
+        obs = KnockOff().obs(move="Eruption")
+        obs["att"] = dict(obs["att"], species="Heatran", hp=98)
+        powers = sorted({prep.bp for prep, _ in ev_solve._setup(obs)[0]})
+        self.assertEqual(powers, list(range(145, 149)))      # 97-99% of max HP: floor(150 * x)
+        obs["exact"], obs["att"] = True, dict(obs["att"], hp=300, maxhp=386)
+        self.assertEqual({prep.bp for prep, _ in ev_solve._setup(obs)[0]}, {116})

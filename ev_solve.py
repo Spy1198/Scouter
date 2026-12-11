@@ -37,7 +37,7 @@ import ev_log
 import ev_spreads
 from team_reveals import extract_reveals, family, to_id
 
-VERSION = 25
+VERSION = 27
 HEADER = "// INFERRED - best guess, not exact"
 STATS = E.STATS
 LABEL = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
@@ -377,13 +377,22 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
         dfn["item"], dfn["item_gone"] = knocked, not knocked
         obs = dict(obs, knock_off_item=knocked)
     att["attacking"], att["hit_no"] = True, obs.get("hit_no", 1)
+    powers: List[Any] = [None]
+    if name in ("Eruption", "Water Spout") and att.get("hp") and att.get("maxhp"):
+        if obs.get("exact") and att["maxhp"] != 100:
+            powers = [(att["hp"], att["maxhp"])]          # real numbers (a tournament log): the power is known
+        elif att["hp"] < att["maxhp"]:
+            # a percentage: shown rounded up (floored in a few replays; see hp_values). Every power the HP that
+            # could show it allows, as (power, 150) so that 150 * HP / max HP gives that power
+            low, high = max(0.0, (att["hp"] - 1) / 100), min((att["hp"] + 1) / 100, 0.999999)
+            powers = [(bp, 150) for bp in range(max(1, int(150 * low)), int(150 * high) + 1)]
     work = dict(obs, att=att, dfn=dfn)
     field_ = E._field_of(work)
     full = obs["hp_before"] >= obs["maxhp"]
     hidden = name == "Hidden Power"
     found: Dict[str, List[Any]] = {}                  # options that calculate the same are tried once
-    for hp_type in (_HP_TYPES if hidden else (None,)):
-        att["hp_type"] = hp_type
+    for hp_type, power in ((t, p) for t in (_HP_TYPES if hidden else (None,)) for p in powers):
+        att["hp_type"], att["exact_hp"] = hp_type, power
         a_opts, d_opts = E._variants(gen, work, dict(move, type=hp_type) if hp_type else move, physical)
         for a_item, a_abil, wa in a_opts:
             a = E._mon_of(att, gen, a_item, a_abil)
@@ -394,7 +403,7 @@ def _setup(obs: dict) -> Tuple[List[Tuple[Any, float]], bool]:
                     continue                          # the hit landed, so the target did not have this option
                 if hidden and (prep.steps > 0) - (prep.steps < 0) != obs.get("eff", 0):
                     continue                          # not what the log said about effectiveness
-                weight = wa * wd / (len(_HP_TYPES) if hidden else 1)
+                weight = wa * wd / (len(_HP_TYPES) if hidden else 1) / len(powers)
                 found.setdefault(repr(prep), [prep, 0.0])[1] += weight
     if not found:
         raise E.Unsupported("the calculator thinks the target is immune")
