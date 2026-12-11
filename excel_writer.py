@@ -278,7 +278,7 @@ def build_player_resume(ws, results: dict) -> None:
     tier = results.get("format") or ""
     alts = results.get("scouted_alts") or []
     tags = {c.get("name"): c["counted"] for c in results.get("alt_candidates") or [] if c.get("counted")}
-    tags.update({o.get("name"): "inferred (guard override)" for o in results.get("guard_overrides") or []})
+    tags.update({o.get("name"): o.get("label") or "inferred (guard override)" for o in results.get("guard_overrides") or []})
     if isinstance(alts, list):
         formatted_alts = []
         for a in alts:

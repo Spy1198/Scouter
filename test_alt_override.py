@@ -147,6 +147,9 @@ class FormerName(unittest.TestCase):
         self.assertEqual(len(res["confirmed"]), 2)
         self.assertTrue(all(m["why_it_counts"].startswith("former forum name") for m in res["confirmed"]))
         self.assertNotIn(self.OLD, self.db.get_player_alts("huzi"))
+        wb = openpyxl.load_workbook(build_workbook(res, out_dir=self.tmp.name))
+        cells = [str(c.value) for row in wb["Player Resume"].iter_rows() for c in row]
+        self.assertTrue(any("eeluwis8 [former forum name (formerly Eelu Wis 8)]" in c for c in cells))
 
     def test_without_the_title_it_stays_blocked(self):
         self.db.upsert_bot_alt("huzi", "Eelu Wis 8", "eeluwis8", "title", "removed", {})
