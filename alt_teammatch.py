@@ -96,6 +96,13 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                           for p in extract_pairings_from_text(post.get("text_raw") or post.get("content") or "")]
         return cache[tid]
 
+    side_cache: Dict[str, list] = {}
+
+    def sides_of(tid: str) -> list:
+        if tid not in side_cache:
+            side_cache[tid] = pairing_sides(pairings(tid))
+        return side_cache[tid]
+
     subs: Dict[str, Set[str]] = {}
 
     def subbed_for(tid: str) -> Set[str]:
@@ -106,7 +113,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
                 text = str(post.get("text_raw") or post.get("content") or "")
                 if widen({to_id(post.get("author") or "")}) & widen(anchors) and _SUB.search(text):
                     flat = to_id(text)
-                    for a, b in pairing_sides(pairings(tid)):
+                    for a, b in sides_of(tid):
                         out |= {x for x in a | b if len(x) >= 3 and x in flat and not {x} & widen(anchors)}
             subs[tid] = out
         return subs[tid]
@@ -146,7 +153,7 @@ def find_candidates(db: Any, target: str, confirmed: List[Dict[str, Any]], known
         by_target = bool(author_ids & wide)
         if not by_target and (tid not in mentioned or not author_ids):
             continue
-        thread_sides = pairing_sides(pairings(tid))
+        thread_sides = sides_of(tid)
         if by_target:
             if not any((a | b) & wide for a, b in thread_sides):
                 continue
