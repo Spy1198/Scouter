@@ -288,3 +288,8 @@ class TestTrailSteps(unittest.TestCase):
         g = parse("|turn|1\n|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|50/100g\n"
                   "|turn|2\n|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|100/420\n|upkeep\n")
         self.assertEqual([(h["hp_before"], h["hp_after"]) for h in g.hits if h["move"] == "Earth Power"], [])
+
+    def test_healing_wish_cures_a_burn(self):
+        g = parse("|turn|1\n|-status|p1a: Heatran|brn\n|-heal|p1a: Heatran|386/386|[from] move: Healing Wish\n"
+                  "|move|p1a: Heatran|Earth Power|p2a: Garchomp\n|-damage|p2a: Garchomp|200/420\n|upkeep\n")
+        self.assertIsNone(next(h for h in g.hits if h["move"] == "Earth Power")["att"]["status"])

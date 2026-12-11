@@ -533,6 +533,8 @@ def parse_game(log_text: str, game_id: Optional[str] = None) -> GameParse:
                 if m is not None:
                     m.status = hm.group(3) or m.status
             from_tag = tags.get("from")
+            if m is not None and hm and from_tag in ("move: Healing Wish", "move: Lunar Dance"):
+                m.status = hm.group(3)            # these cure status too (the log shows no -curestatus)
             if from_tag and from_tag.startswith(("item:", "ability:")):
                 h = holder(parts[2], tags)
                 name = from_tag.split(":", 1)[1].strip()
