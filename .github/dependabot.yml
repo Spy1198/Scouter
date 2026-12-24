@@ -8,3 +8,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # The CodeQL steps must all use the same version, so update them together
+    groups:
+      codeql:
+        patterns: ["github/codeql-action*"]
